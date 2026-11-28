@@ -126,7 +126,9 @@ pub(super) fn worker_image() -> UpdateResult<PathBuf> {
     let source = release.directory.join("nessie-executor-native");
     let digest = hash(&source)?;
     let output = retain_worker(&source, &digest)?;
-    store.save_worker_reference(&digest)?;
+    if store.worker_reference().as_deref() != Ok(digest.as_str()) {
+        store.save_worker_reference(&digest)?;
+    }
     Ok(output)
 }
 pub(super) fn verify_worker() -> UpdateResult<()> {

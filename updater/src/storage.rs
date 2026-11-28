@@ -32,7 +32,7 @@ impl Default for Preferences {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Journal {
     pub format: u32,
@@ -276,8 +276,11 @@ impl Store {
     ) -> UpdateResult<Journal> {
         let _lock = self.lock("journal.lock")?;
         let mut journal = self.journal()?;
+        let original = journal.clone();
         mutation(&mut journal)?;
-        self.save_journal(&journal)?;
+        if journal != original {
+            self.save_journal(&journal)?;
+        }
         Ok(journal)
     }
 

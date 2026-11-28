@@ -29,6 +29,13 @@ pub(in crate::updates) fn set_draining(draining: bool, restart_ready: bool) -> U
     let _barrier = crate::managed_machine_barrier::MachineBarrier::acquire().map_err(|_| "update.admission_busy")?;
     if draining && !restart_ready { unix_health::capture()?; }
     let mut state = admission_unix::read()?;
+    if state.draining == draining && state.restart_ready == restart_ready {
+        use std::os::unix::fs::PermissionsExt;
+        let path = super::root()?.join("maintenance.json");
+        if std::fs::symlink_metadata(path).is_ok_and(|entry| entry.permissions().mode() & 0o7777 == 0o644) {
+            return Ok(());
+        }
+    }
     state.draining = draining;
     state.restart_ready = restart_ready;
     admission_unix::write(&state)
