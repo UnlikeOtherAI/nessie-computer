@@ -476,3 +476,23 @@ fn a_newer_app_runtime_retires_the_stuck_transaction_and_ends_its_drain() {
 
 #[path = "coordinator_stale_tests.rs"]
 mod stale;
+
+#[cfg(unix)]
+#[test]
+fn idle_ticks_keep_the_journal_inode_until_a_control_request() {
+    use std::os::unix::fs::MetadataExt;
+    let (_directory, store, host, key, _manifest, _digest, now) = fixture();
+    store.mutate_preferences(|prefs| { prefs.automatic = false; Ok(()) }).unwrap();
+    store.mutate_journal(|journal| { journal.next_check_at = now + 60_000; Ok(()) }).unwrap();
+    let network = Network::default();
+    let worker = Coordinator { store: &store, network: &network, installer: &host, test_key: key };
+    let inode = || fs::metadata(store.root().join("journal.json")).unwrap().ino();
+    let original = inode();
+    for tick in 0..10 {
+        worker.tick(now + tick * 3000).unwrap();
+        assert_eq!(inode(), original);
+    }
+    worker.control(crate::protocol::Request::Check, now + 30_000).unwrap();
+    assert_ne!(inode(), original);
+    assert_eq!(store.journal().unwrap().check_requested_at, Some(now + 30_000));
+}

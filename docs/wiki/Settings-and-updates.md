@@ -27,6 +27,9 @@ unreachable, the update helper checks again automatically.
   **Update to {version}** or **Remind me in 24 hours**.
 - **Check for updates** checks now.
 
+On a Mac, the idle updater watches for requests and changes to the installed
+release. It can pick up **Check for updates** on its next three-second poll.
+
 On a Mac, updates need Nessie Computer's background helper. If Settings shows
 **Set up updates**, choose it and switch the helper on in System Settings.
 

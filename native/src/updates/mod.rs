@@ -23,6 +23,8 @@ mod broker_unix;
 #[cfg(target_os = "macos")]
 mod macos_applications;
 #[cfg(target_os = "macos")]
+mod macos_idle;
+#[cfg(target_os = "macos")]
 mod macos_bundle;
 #[cfg(target_os = "macos")]
 mod macos_disk;

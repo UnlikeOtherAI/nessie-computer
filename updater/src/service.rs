@@ -69,7 +69,7 @@ impl Coordinator<'_> {
             match result {
                 Ok(()) => {
                     current.install_failures = 0;
-                    current.next_install_attempt_at = now.saturating_add(1_000);
+                    current.next_install_attempt_at = if current.pending.is_some() { now.saturating_add(1_000) } else { 0 };
                     // A failure belongs to its transaction. Once none is
                     // accepted, a stale code must not keep status failed.
                     if current.pending.is_none() {

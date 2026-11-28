@@ -89,6 +89,15 @@ launcher is checked separately: an unrelated file or package-manager-owned
 prefix is preserved. Approving the helper is required before these commands
 can use the protected runtime.
 
+## Idle worker
+
+The broker and worker poll every three seconds. Between updates, they check
+for changes to the selected release and the worker’s local inputs. A catalogue
+deadline, install retry, accepted transaction or changed input wakes the worker.
+Both processes repeat their full reconciliation after five minutes even when
+the selection appears unchanged. Each launch and replacement still verifies
+the protected image. An unchanged journal or admission record keeps its inode.
+
 ## Completed daemon shutdown
 
 Application-runtime adoption can meet an older daemon whose shutdown finished
