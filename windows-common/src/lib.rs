@@ -13,6 +13,7 @@
 #[cfg(windows)]
 mod sid;
 
+pub mod app_presence;
 pub mod control_channel;
 pub mod custody;
 pub mod execution;

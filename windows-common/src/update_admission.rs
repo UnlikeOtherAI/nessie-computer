@@ -59,6 +59,34 @@ pub struct Maintenance {
     pub target: Option<String>,
 }
 
+impl Maintenance {
+    /// What maintenance last recorded, read without the admission lock, so a
+    /// reader never makes a daemon's admission wait. The record is replaced
+    /// whole, so this sees one complete record or the next.
+    pub fn peek() -> Result<Self, String> {
+        let mut bytes = Vec::new();
+        File::open(root()?.join("maintenance.json"))
+            .map_err(|_| REJECTED)?
+            .take(257)
+            .read_to_end(&mut bytes)
+            .map_err(|_| REJECTED)?;
+        if bytes.len() > 256 {
+            return Err(REJECTED.into());
+        }
+        let maintenance: Self = serde_json::from_slice(&bytes).map_err(|_| REJECTED)?;
+        if maintenance.format != 1 {
+            return Err(REJECTED.into());
+        }
+        Ok(maintenance)
+    }
+
+    /// Whether an update holds the computer: it is waiting for work to finish,
+    /// or it replaced the release and has not confirmed the new one yet.
+    pub fn holds(&self) -> bool {
+        self.draining || self.target.is_some()
+    }
+}
+
 fn validate_locked_marker(file: &mut File) -> Result<(), String> {
     let mut bytes = Vec::new();
     file.take(128)
@@ -230,6 +258,17 @@ impl Drop for Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_holds_the_computer_from_its_drain_until_the_new_release_is_confirmed() {
+        let record = |text: &str| serde_json::from_str::<Maintenance>(text).unwrap();
+        assert!(!record(r#"{"format":1,"draining":false,"restartReady":false,"target":null}"#).holds());
+        assert!(!record(r#"{"format":1,"target":null}"#).holds());
+        assert!(record(r#"{"format":1,"draining":true,"restartReady":false,"target":null}"#).holds());
+        // Replacing: every generation is fenced. Replaced: only the new release is admitted.
+        assert!(record(r#"{"format":1,"draining":false,"restartReady":false,"target":""}"#).holds());
+        assert!(record(r#"{"format":1,"draining":true,"restartReady":true,"target":"abc"}"#).holds());
+    }
 
     #[test]
     fn the_admission_marker_is_read_through_its_locked_handle() {

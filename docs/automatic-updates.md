@@ -549,8 +549,9 @@ ahead of it. `installSequenceProblems` in `packaging/windows/msi-plan.mjs` check
 that rule against the authoring. As an immediate action it runs as the
 installing account, SYSTEM for an automatic update. An account that cannot
 write the service's note of the closed apps (a manual install) still closes
-them, and the app opens at the next sign-in instead of straight after the
-install. A Windows app from this release quits when
+them. The updater service then opens the app about a minute after the install
+([staying open](../tray-windows/src-tauri/README.md#staying-open)) instead of
+straight after it. A Windows app from this release quits when
 the install event is set, and its daemons stop as their liveness pipes close.
 Other daemons get Ctrl+Break on their own console, which this release's daemon
 treats as a graceful stop. Whatever still runs after 30 seconds is terminated
@@ -559,7 +560,12 @@ before any file changes if something survives that. `--reopen-after-install`
 reopens each closed app in its own session, for the person signed in there,
 after the service starts again. A failed install does not reopen them: a
 rollback action would run before the previous release's files are restored. The
-restored service starts again, and the app at the next sign-in.
+restored services start again, and the restored updater service opens the app;
+no forced-failure install has exercised that yet.
+A restored release older than 1.1.18 has no such keeper, so its app stays
+closed until the next sign-in. On 28 November 2026 that left two computers
+offline for four days: a 1.1.17 install by hand failed, its retry found no app
+to reopen, and neither computer signed out.
 
 The deferred completion also retires positively stale PID-only connection locks
 for active Windows login profiles. WTS tokens supply the profile and SID; no

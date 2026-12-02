@@ -203,9 +203,30 @@ fn handle_menu(app: &AppHandle, id: &str) {
         }
         // Closing this process's liveness pipes stops its user-session daemons.
         // The independent Windows service retains its own connections.
-        MenuAction::Quit => app.exit(0),
+        MenuAction::Quit => {
+            note_closed_by_person(true);
+            app.exit(0)
+        }
         MenuAction::Unknown => {}
     }
+}
+
+/// Whether the person chose Quit. The updater service opens this app again
+/// when it closed any other way (`nessie_windows_common::app_presence`), so
+/// Quit is recorded here and forgotten the next time the app starts.
+fn note_closed_by_person(closed: bool) {
+    #[cfg(windows)]
+    {
+        use nessie_windows_common::app_presence::{CLOSED_BY_PERSON, SETTINGS_KEY};
+        use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+        let _ = if closed {
+            registry::write_string(HKEY_CURRENT_USER, SETTINGS_KEY, Some(CLOSED_BY_PERSON), "1")
+        } else {
+            registry::delete_value(HKEY_CURRENT_USER, SETTINGS_KEY, CLOSED_BY_PERSON)
+        };
+    }
+    #[cfg(not(windows))]
+    let _ = closed;
 }
 
 /// The icon appears before the first read of the teams, so it starts idle and
@@ -344,6 +365,7 @@ fn main() {
                 deep_link::register_if_missing();
             }
             build_tray(&handle)?;
+            note_closed_by_person(false);
             user_connections::start_paired();
             update_controls::start(handle.clone());
             if LAUNCH_LINK.lock().is_ok_and(|pending| pending.is_some()) {

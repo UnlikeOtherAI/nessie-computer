@@ -23,17 +23,18 @@ fn token_owner(token: HANDLE) -> Option<String> {
     crate::sid_to_string(user.User.Sid)
 }
 
+/// Each active login: its session, its owner's SID and the owner's token.
 /// No account name, profile path, SID or session is supplied by the caller.
-pub(super) fn active() -> BTreeSet<(PathBuf, String)> {
-    let mut profiles = BTreeSet::new();
+fn logins() -> Vec<(u32, String, Owned)> {
+    let mut logins = Vec::new();
     if Process::open(std::process::id()).map_or(true, |caller| caller.sid != "S-1-5-18") {
-        return profiles;
+        return logins;
     }
     let mut sessions = std::ptr::null_mut();
     let mut count = 0;
     if unsafe { WTSEnumerateSessionsW(std::ptr::null_mut(), 0, 1, &mut sessions, &mut count) } == 0
     {
-        return profiles;
+        return logins;
     }
     if count <= 1024 && !sessions.is_null() {
         for session in unsafe { std::slice::from_raw_parts(sessions, count as usize) } {
@@ -51,15 +52,27 @@ pub(super) fn active() -> BTreeSet<(PathBuf, String)> {
             if token_owner(token.0).as_deref() != Some(owner.as_str()) {
                 continue;
             }
-            if let Ok(profile) = process::token_profile(token.0) {
-                profiles.insert((profile, owner));
-            }
+            logins.push((session.SessionId, owner, token));
         }
     }
     if !sessions.is_null() {
         unsafe { WTSFreeMemory(sessions.cast()) };
     }
-    profiles
+    logins
+}
+
+pub(super) fn active() -> BTreeSet<(PathBuf, String)> {
+    logins()
+        .into_iter()
+        .filter_map(|(_, owner, token)| {
+            process::token_profile(token.0).ok().map(|profile| (profile, owner))
+        })
+        .collect()
+}
+
+/// The session and owner of each active login, for the app keeper.
+pub(super) fn sessions() -> Vec<(u32, String)> {
+    logins().into_iter().map(|(session, owner, _)| (session, owner)).collect()
 }
 
 #[cfg(test)]
