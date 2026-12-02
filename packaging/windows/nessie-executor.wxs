@@ -340,10 +340,11 @@
          Running first also leaves Restart Manager nothing in use to report. As
          an immediate action it runs as the installing account: SYSTEM for an
          automatic update. An account that cannot write the service's note of
-         the closed apps (a manual install) still closes them; the app then opens
-         at the next sign-in instead of straight after the install. There is no
-         rollback reopen: a rollback action would run before the previous
-         release's files are restored. -->
+         the closed apps (a manual install) still closes them; the updater
+         service then opens the app about a minute later instead of straight
+         after the install (windows-common app_presence). There is no rollback
+         reopen: a rollback action would run before the previous release's
+         files are restored, so the restored updater service opens the app. -->
     <Binary Id="ServiceSetup" SourceFile="$(var.StagingDir)\nessie-executor-service.exe" />
     <CustomAction Id="CloseForInstall" BinaryRef="ServiceSetup" ExeCommand="--close-for-install"
       Execute="immediate" Return="check" />

@@ -38,7 +38,8 @@ pub fn close_for_install() -> Result<(), Refusal> {
     let closing = install_handover::close(&folder, GRACE)
         .map_err(|_| Refusal::new("install_handover.still_running"))?;
     if !closing.apps.is_empty() {
-        // Losing the note only means the apps open at the next sign-in instead.
+        // Losing the note only means the updater service opens the apps a minute
+        // later instead (`nessie_windows_common::app_presence`).
         if let (Ok(root), Ok(bytes)) = (crate::paths::service_root(), serde_json::to_vec(&closing.apps)) {
             if root.is_dir() {
                 let _ = std::fs::write(root.join(RECORD), bytes);

@@ -495,15 +495,18 @@ mod tests {
 
     #[test]
     fn a_team_another_app_runs_shows_as_working_there_and_is_not_started_here() {
-        let now = Instant::now();
+        // Times run forward from the refusal: an `Instant` cannot go back past
+        // the computer's start, and this test once failed for an hour after one.
+        let refused = Instant::now();
+        let after = |elapsed: Duration| refused + elapsed;
         // Held elsewhere: working in another app, and the refusal stands however long ago it came.
-        assert_eq!(untracked(Some(now - Duration::from_secs(3_600)), true, now), (RUNNING_ELSEWHERE, true));
-        assert_eq!(untracked(None, true, now), (RUNNING_ELSEWHERE, false));
+        assert_eq!(untracked(Some(refused), true, after(Duration::from_secs(3_600))), (RUNNING_ELSEWHERE, true));
+        assert_eq!(untracked(None, true, refused), (RUNNING_ELSEWHERE, false));
         // Released: a recent refusal still stands, so a misread lease never restarts it every poll.
-        assert_eq!(untracked(Some(now - Duration::from_secs(10)), false, now), ("stopped", true));
+        assert_eq!(untracked(Some(refused), false, after(Duration::from_secs(10))), ("stopped", true));
         // Released for longer than the longest restart wait: this app may start it again.
-        assert_eq!(untracked(Some(now - RESTART_MAX), false, now), ("stopped", false));
-        assert_eq!(untracked(None, false, now), ("stopped", false));
+        assert_eq!(untracked(Some(refused), false, after(RESTART_MAX)), ("stopped", false));
+        assert_eq!(untracked(None, false, refused), ("stopped", false));
     }
 
     #[test]
