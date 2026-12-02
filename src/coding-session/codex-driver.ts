@@ -1,7 +1,4 @@
 import { SessionEffectRefused, type SessionEffectAuthority } from './session-effect-authority.js'
-import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 
 import {
   agentFailureReason,
@@ -12,31 +9,12 @@ import {
   type AgentDriverContext,
   type AgentProcess,
 } from './agent-process.js'
-import { CodexAppConnection, type CodexServerRequest } from './codex-app-connection.js'
+import { CodexAppConnection, CodexRequestFailed, type CodexServerRequest } from './codex-app-connection.js'
 import { codexAppServerArguments, codexPolicy, createCodexTurnState, type CodexSignals } from './codex-adapter.js'
 import { planCodexRequest } from './codex-requests.js'
 import { CODING_EVENT_LIMITS } from './projection.js'
 import type { FileChange } from './request-drafts.js'
 import { AGENT_SESSION_ID_PATTERN } from './types.js'
-
-/**
- * The ChatGPT account Codex is logged in as, for redaction: the model knows
- * who it works for and can repeat it, as Claude Code did. Read from the id
- * token's claims in Codex's own `auth.json`, held in memory only; no token is
- * ever used or kept.
- */
-export const codexAccountRedactions = async (env: NodeJS.ProcessEnv): Promise<string[]> => {
-  const home = env.CODEX_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.codex')
-  try {
-    const auth = JSON.parse(await readFile(join(home, 'auth.json'), 'utf8')) as { tokens?: { id_token?: unknown } }
-    const token = auth.tokens?.id_token
-    if (typeof token !== 'string') return []
-    const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<string, unknown>
-    return [claims.email, claims.name].filter((value): value is string => typeof value === 'string')
-  } catch {
-    return []
-  }
-}
 
 /** Told to Codex beside its own instructions: who drives, and how to ask for a secret. */
 export const CODEX_DEVELOPER_INSTRUCTIONS = [
@@ -255,6 +233,16 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       await effect?.consume()
       effect?.assertLive()
       await connection.notify('initialized', undefined, effect)
+      const identity = await connection.request('account/read', { refreshToken: false }, effect).catch((error: unknown) => {
+        if (error instanceof CodexRequestFailed && error.code === -32601) return undefined
+        throw error
+      })
+      if (record(identity)) {
+        if (identity.requiresOpenaiAuth === true && identity.account === null) {
+          throw new AgentStartError('agent_not_logged_in')
+        }
+        if (record(identity.account)) context.projector.redact([identity.account.email, identity.account.name])
+      }
       const secret = context.secretServer
       const params = {
         cwd: context.folder, sandbox: policy.sandbox, approvalPolicy: policy.approvalPolicy,

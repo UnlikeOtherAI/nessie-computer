@@ -9,7 +9,7 @@ import { buildAgentEnvironment } from './agent-env.js'
 import { createHostProcessControl } from './agent-guard.js'
 import { AgentStartError, type AgentDriver } from './agent-process.js'
 import { createClaudeDriver } from './claude-driver.js'
-import { codexAccountRedactions, createCodexDriver } from './codex-driver.js'
+import { createCodexDriver } from './codex-driver.js'
 import {
   codingSessionsDigestMatches,
   loadCodingSessionsConfig,
@@ -24,7 +24,7 @@ import type { CodingProcessControl } from './process-control.js'
 import { resolveProgramLaunch } from './program-launch.js'
 import { createProjector, SECRET_NAME, type Projector } from './projection.js'
 import { gitStartSnapshot } from './review.js'
-import { findCodingRoot, resolveCodingFolder, resolveCodingRoots } from './roots.js'
+import { CodingRootError, findCodingRoot, resolveCodingFolder, resolveCodingRoots } from './roots.js'
 import { runCodingSelfCheck, runsUnderWindowsService } from './self-check.js'
 import { createTerminalDriver } from './terminal-driver.js'
 import { openEventLog } from './session-events.js'
@@ -226,14 +226,16 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (!configured) throw new AgentStartError(terminal ? 'terminal_command_missing' : 'agent_unavailable')
     const folder = terminal ? await terminalFolderOf(meta)
       : await resolveCodingFolder(findCodingRoot(context.roots, meta.rootName), meta.path)
-        .catch(() => { throw new AgentStartError('root_unavailable') })
+        .catch((error: unknown) => {
+          if (error instanceof CodingRootError) throw new AgentStartError(error.code, error.detail)
+          throw error
+        })
     const env = await buildAgentEnvironment({ config: loaded.config.agentEnv })
     // What the host hands the agent as a credential never comes back out in its events.
     context.projector.redactSecrets([
       ...Object.values(loaded.config.agentEnv.set),
       ...Object.entries(env).filter(([name]) => SECRET_NAME.test(name)).map(([, value]) => value),
     ])
-    if (meta.agent === 'codex') context.projector.redact(await codexAccountRedactions(env))
     // Once, from the absolute PATH entries only: every probe, the help cache and every agent start run this
     // path, never a program of the same name in the session's folder (`program-path.ts`).
     const command = await resolveProgramLaunch(configured.command, env)
@@ -242,7 +244,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     const choice = terminal ? {} : launchChoice(configured, meta)
     if (choice === undefined) throw new AgentStartError('agent_choice_withdrawn')
     const agent: CodingAgentLaunch = { ...configured, command, ...choice }
-    const check = terminal ? { ok: true as const } : await runCodingSelfCheck({
+    const check = terminal || process.platform === 'darwin' ? { ok: true as const } : await runCodingSelfCheck({
       agent: meta.agent, config: agent, cwd: folder, env, helpCacheFile: codingAgentHelpCache(loaded.stateDir),
       ...(loaded.config.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: loaded.config.maxBudgetUsd }),
     })
@@ -295,7 +297,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       if (reason === 'host_superseded') throw new HostSuperseded()
       log(`the agent could not start: ${reason}`)
       if (meta.agent === 'terminal' && !(error instanceof AgentStartError)) log(String(error))
-      emit({ kind: 'system', subtype: 'agent_failed', reason })
+      const detail = error instanceof AgentStartError ? error.detail : undefined
+      emit({ kind: 'system', subtype: 'agent_failed', reason, ...(detail ? { message: detail } : {}) })
       update({ status: state.agentSessionStarted ? 'interrupted' : 'failed', reason, turnStartedAt: undefined })
     }
   }

@@ -176,6 +176,21 @@ a decline is told to the agent (Claude's deny message; Codex's running turn via
 
 ## Claude Code
 
+On macOS, the session host restores your login name and shell from the OS
+account. It picks up the executable path, locale and supported tool
+settings from the interactive login shell. Claude and Codex use their own
+sign-ins on the Mac. The host does not open their credential stores.
+
+For a directly configured Claude executable, the official Claude Agent SDK
+opens the session and streams messages through the session's process guard.
+The host's request book still handles questions and permission requests.
+Existing configurations with custom launch wrappers or CLI flags still use
+the stream protocol.
+
+On Mac, a blocked or missing working folder is reported separately from a
+missing provider executable or a provider sign-in error. The folder error
+includes its OS error code.
+
 Managed Claude runs with `--permission-prompts host --permission-prompt-tool
 stdio` (verified on 2.1.319). A `can_use_tool` control request becomes a
 request (`src/coding-session/claude-requests.ts`): `Bash` a `command`, `Write`,
@@ -192,15 +207,16 @@ for Bash, the exact command the owner read (not when it contains `*`, which
 would make it a pattern). Modes, removals and replacements are never added.
 `cancel` denies with `interrupt: true`. The appended system prompt no longer
 says prompts are denied. `--permission-prompt-tool` is the Agent SDK's own
-option and `--help` never lists it, so the capability check requires
-`--permission-prompts`, which names it.
+option and `--help` never lists it. Where the host still checks CLI capabilities
+before launch, it looks for `--permission-prompts`.
 
 ## Codex
 
 Managed Codex runs one `codex app-server` per live host (verified on 0.166.0):
 `thread/start` for the first message, `thread/resume` in a later process,
 `turn/start` per message and `turn/interrupt` for interrupt. A message sent
-during a turn starts the next one. The reviewed arguments become the thread's
+during a turn starts the next one. The host reads account status through
+`account/read` without asking Codex to refresh its token. The reviewed arguments become the thread's
 parameters (`codexPolicy` in `src/coding-session/codex-adapter.ts`):
 
 | Reviewed arguments | `sandbox` | `approvalPolicy` |

@@ -81,6 +81,14 @@ Under **For developers**:
   run Claude Code so Nessie can message it. Claude Code still asks for your
   permission as usual.
 
+### Coding sessions on Mac
+
+When a ticket starts a new session, Claude Code or Codex uses its own sign-in on
+your Mac. If the session reports a sign-in error, open that provider on the Mac
+and check its account. If Nessie Computer cannot enter the folder, check that
+the folder is available and that the app has access in **System Settings →
+Privacy & Security → Files and Folders**.
+
 ### Model and thinking effort
 
 When an agent starts Claude Code or Codex for work, such as a ticket, it can

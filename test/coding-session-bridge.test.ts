@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -23,6 +23,48 @@ const started = async (harness: CodingHarness, args: Record<string, unknown>): P
 }
 
 const lastResultText = (body: Record<string, unknown>): string => (body.lastResult as { text: string } | undefined)?.text ?? ''
+
+test('macOS starts the configured Claude executable through the SDK and keeps the same agent for a follow-up', {
+  skip: process.platform !== 'darwin', timeout: 120_000,
+}, async () => {
+  const harness = await createCodingHarness()
+  try {
+    const executable = join(harness.dir, 'claude')
+    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+    const script = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(SCRIPTED_AGENT)} "$@"\n`
+    await writeFile(executable, script, { mode: 0o700 })
+    const config = JSON.parse(await readFile(harness.configPath, 'utf8'))
+    config.codingSessions.agents.claude = { command: [executable], permissionMode: 'plan' }
+    await writeFile(harness.configPath, JSON.stringify(config))
+    const sessionId = await started(harness, { prompt: 'first SDK message' })
+    const first = await harness.waitForStatus(sessionId, body => body.status === 'waiting_for_input' || body.status === 'failed')
+    assert.equal(first.status, 'waiting_for_input', JSON.stringify(first))
+    assert.match(lastResultText(first), /first SDK message/u)
+    const launch = (await harness.agents()).find(event => event.event === 'start')
+    assert.ok(Array.isArray(launch?.argv) && launch.argv.some(arg => String(arg).startsWith('--include-partial-messages')))
+    assert.ok(launch.argv.some(arg => String(arg).includes('plan')))
+    await harness.call('session_send', { sessionId, message: 'SDK follow-up' })
+    await harness.waitForStatus(sessionId, body => lastResultText(body).includes('SDK follow-up'))
+    assert.equal((await harness.agents()).filter(event => event.event === 'start').length, 1)
+    await harness.call('session_close', { sessionId })
+    await harness.waitForStatus(sessionId, body => body.status === 'closed')
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('Codex reports sign-in failure from app-server without opening a thread', { timeout: 120_000 }, async () => {
+  const harness = await createCodingHarness({ agentEnv: { inheritUserSession: false,
+    set: { NESSIE_SCRIPTED_CODEX_SIGNED_OUT: '1' } } })
+  try {
+    const sessionId = await started(harness, { agent: 'codex', prompt: 'check provider sign-in' })
+    const failed = await harness.waitForStatus(sessionId, body => body.status === 'failed')
+    assert.equal(failed.reason, 'agent_not_logged_in')
+    assert.equal((await harness.agents()).some(event => event.event === 'thread'), false)
+  } finally {
+    await harness.cleanup()
+  }
+})
 
 test('a session survives bridge restarts, and its turn ends in a result', { timeout: 120_000 }, async () => {
   const harness = await createCodingHarness({ idleTimeoutMs: 200 })
@@ -303,10 +345,15 @@ test('a start chooses a model and an effort the owner allowed for its agent, and
   }
 })
 
-test('a CLI whose --help lacks a flag the adapter passes is refused before it starts', { timeout: 120_000 }, async () => {
+test('CLI help is probed before launch except on macOS', { timeout: 120_000 }, async () => {
   const harness = await createCodingHarness({ agentEnv: { inheritUserSession: false, set: { NESSIE_SCRIPTED_HELP: 'older' } } })
   try {
     const sessionId = await started(harness, { prompt: 'anything' })
+    if (process.platform === 'darwin') {
+      const done = await harness.waitForStatus(sessionId, (body) => body.status === 'waiting_for_input')
+      assert.match(lastResultText(done), /anything/u)
+      return
+    }
     const failed = await harness.waitForStatus(sessionId, (body) => body.status === 'failed')
     assert.equal(failed.reason, 'agent_outdated')
     assert.deepEqual((await harness.agents()).filter((entry) => entry.event === 'start'), [], 'no agent process started')

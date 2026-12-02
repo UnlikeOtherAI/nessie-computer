@@ -207,6 +207,10 @@ if (argv.includes('app-server')) {
     }
     const { id, method, params = {} } = message
     if (method === 'initialize') reply(id, { userAgent: 'scripted' })
+    else if (method === 'account/read') {
+      const account = process.env.NESSIE_SCRIPTED_CODEX_SIGNED_OUT === '1' ? null : { type: 'chatgpt', email: 'person@example.com' }
+      reply(id, { account, requiresOpenaiAuth: true })
+    }
     else if (method === 'thread/start' || method === 'thread/resume') {
       threadId = method === 'thread/resume' ? params.threadId : randomUUID()
       config = params.config ?? {}

@@ -20,6 +20,8 @@ import {
   type ClaudeStreamState,
 } from './claude-adapter.js'
 import { CLAUDE_NO_OWNER_MESSAGE, planClaudeRequest } from './claude-requests.js'
+import { startMacClaudeSdk, supportsMacClaudeSdk } from './mac-claude-sdk.js'
+import { SessionEffectRefused } from './session-effect-authority.js'
 import { AGENT_SESSION_ID_PATTERN, type CodingSessionResult } from './types.js'
 
 /**
@@ -47,11 +49,13 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
   let agent: AgentProcess | undefined
   let agentExit: Promise<void> | undefined
   let stream: ClaudeStreamState | undefined
+  let sdk: ReturnType<typeof startMacClaudeSdk> | undefined
   let starting: Promise<AgentProcess> | undefined
   let interruptRequested = false
   let interruptReason: string | undefined
   let ending = false
   let stopDebt: AgentProcessStopUnproved | undefined
+  let providerFailure: string | undefined
   const replyFailed = (): void => {
     context.update({ status: 'interrupted', reason: 'provider_reply_unknown' })
     void stop().catch(() => context.log('Provider cleanup failed; retaining the process identity.'))
@@ -67,7 +71,7 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
     const state = context.state()
     context.update({
       status: interruptRequested ? 'interrupted' : 'waiting_for_input',
-      reason: interruptRequested ? interruptReason : undefined,
+      reason: interruptRequested ? interruptReason : result.isError ? providerFailure : undefined,
       lastResult: result,
       permissionDenials: [...state.permissionDenials, ...result.permissionDenials].slice(-20),
       ...(result.costUsd === undefined ? {} : { totalCostUsd: (state.totalCostUsd ?? 0) + result.costUsd }),
@@ -75,12 +79,14 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
     })
     interruptRequested = false
     interruptReason = undefined
+    providerFailure = undefined
   }
 
   const handle = async (
     signals: ClaudeSignals, ready: { resolve: () => void; reject: (error: Error) => void },
   ): Promise<void> => {
     for (const event of signals.events) context.emit(event)
+    if (signals.providerFailure) providerFailure = signals.providerFailure
     if (signals.ready) ready.resolve()
     if (signals.initializeFailed) ready.reject(new AgentStartError('agent_exited'))
     // It becomes `--resume <id>` for every later process, so only an id of the documented shape is kept.
@@ -151,15 +157,22 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       resolveReady = resolve
       rejectReady = reject
     })
+    void ready.catch(() => undefined)
     const readyHooks = { resolve: () => resolveReady(), reject: (error: Error) => rejectReady(error) }
-    const spawned = await startAgentProcess(context, [
+    const onLine = (line: string): void => { void handle(current.accept(line), readyHooks).catch(replyFailed) }
+    providerFailure = undefined
+    const currentSdk = supportsMacClaudeSdk(context.agent)
+      ? startMacClaudeSdk(context, sessionId, resume, onLine, effect) : undefined
+    sdk = currentSdk
+    const spawned = await (currentSdk?.process ?? startAgentProcess(context, [
       context.agent.command[0]!,
       ...claudeArguments(context.agent, {
         sessionId, resume, ...(context.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: context.maxBudgetUsd }),
         ...(context.secretServer ? { mcpServer: context.secretServer } : {}),
       }),
-    ], (line) => { void handle(current.accept(line), readyHooks).catch(replyFailed) }, effect)
+    ], onLine, effect))
       .catch(error => {
+        currentSdk?.close()
         if (error instanceof AgentProcessStopUnproved) {
           stopDebt = error
           if (error.identity) context.update({ agentIdentity: error.identity })
@@ -170,7 +183,9 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
     context.update({ agentIdentity: spawned.identity })
     agentExit = spawned.exited.then(async ({ code }) => {
       if (agent === spawned) agent = undefined
-      const reason = agentFailureReason(spawned.stderrTail())
+      currentSdk?.close()
+      if (sdk === currentSdk) sdk = undefined
+      const reason = providerFailure ?? agentFailureReason(spawned.stderrTail())
       rejectReady(new AgentStartError(reason))
       // Nothing is left to answer what this process asked.
       for (const id of asked.values()) await context.requests.withdraw(id, 'expired', 'provider_exited')
@@ -187,12 +202,21 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       }
     })
     void agentExit.catch(replyFailed)
-    await effect?.consume()
-    effect?.assertLive()
-    await spawned.write(claudeControlLine('initialize'), effect)
-    const timer = setTimeout(() => rejectReady(new AgentStartError('agent_exited')), READY_TIMEOUT_MS)
+    const timer = setTimeout(() => rejectReady(new AgentStartError('agent_start_timeout')), READY_TIMEOUT_MS)
     try {
-      await ready
+      if (!currentSdk) {
+        await effect?.consume()
+        effect?.assertLive()
+        await spawned.write(claudeControlLine('initialize'), effect)
+        await ready
+      } else {
+        await Promise.race([ready, currentSdk.ready])
+      }
+    } catch (error) {
+      const reason = providerFailure ?? agentFailureReason(spawned.stderrTail())
+      await stop()
+      if (error instanceof AgentStartError || error instanceof SessionEffectRefused) throw error
+      throw new AgentStartError(reason)
     } finally {
       clearTimeout(timer)
     }
@@ -230,6 +254,8 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       if (current?.alive()) throw new AgentProcessStopUnproved(identity)
       // The observer must finish before a new process or stop reason owns this state.
       await onExit
+      sdk?.close()
+      sdk = undefined
       stopDebt = undefined
       agent = undefined
       // An interrupt the ended process never answered belongs to it, not to the next turn.
@@ -252,7 +278,8 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       effect?.assertLive()
       stream?.noteSent(uuid)
       beginTurn()
-      await running.write(claudeUserLine(uuid, text), effect)
+      if (sdk) await sdk.send(text, uuid, effect)
+      else await running.write(claudeUserLine(uuid, text), effect)
     },
     interrupt: async (reason, effect) => {
       if (!agent?.alive() || !stream?.busy()) return

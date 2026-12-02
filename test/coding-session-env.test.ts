@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { copyFile, mkdir, mkdtemp, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
+import { tmpdir, userInfo } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 
@@ -16,6 +16,7 @@ import {
   type CommandRunner,
 } from '../src/coding-session/agent-env.js'
 import { resolveProgramPath } from '../src/coding-session/program-path.js'
+import { agentSpawnFailure } from '../src/coding-session/folder-access.js'
 import { runCodingSelfCheck } from '../src/coding-session/self-check.js'
 
 /**
@@ -129,19 +130,52 @@ test('Windows: an expandable value naming itself reads what came before its key,
 })
 
 test('macOS: launchctl supplies the agent socket, the login shell the rest, past a noisy profile', async () => {
-  const login = `Last login: today\nwelcome!\n__NESSIE_LOGIN_ENVIRONMENT__\0LANG=en_GB.UTF-8\0PATH=/opt/homebrew/bin:/usr/bin\0BAD NAME=x\0MULTI=a\nb\0`
-  const env = await captureUserSessionEnvironment('darwin', { HOME: '/Users/ondre', SHELL: '/bin/zsh', PATH: '/usr/bin' }, runner({
-    'launchctl getenv SSH_AUTH_SOCK': { stdout: '/private/tmp/com.apple.launchd.x/Listeners\n' },
-    'launchctl getenv TMPDIR': { stdout: '' },
-    'zsh -lc': { stdout: login },
-  }))
+  const login = 'welcome!\n__NESSIE_LOGIN_ENVIRONMENT__\0LANG=en_GB.UTF-8\0PATH=/opt/homebrew/bin:/usr/bin'
+    + '\0MULTI=a\nb\0CODEX_HOME=/profiles/codex\0'
+  const user = userInfo()
+  const env = await captureUserSessionEnvironment('darwin', { HOME: '/Users/ondre', SHELL: '/bin/fake', PATH: '/usr/bin' },
+    async (file, args, options) => {
+      assert.equal(options?.env?.USER, user.username)
+      assert.equal(options?.env?.LOGNAME, user.username)
+      if (file === '/bin/launchctl') {
+        const stdout = args[1] === 'SSH_AUTH_SOCK' ? '/private/tmp/com.apple.launchd.x/Listeners\n' : ''
+        return { code: 0, missing: false, stdout }
+      }
+      assert.equal(file, user.shell || '/bin/sh')
+      assert.equal(args[0], '-ilc')
+      assert.equal(options?.timeoutMs, 5_000)
+      return { code: 0, missing: false, stdout: login }
+    })
   assert.equal(env.SSH_AUTH_SOCK, '/private/tmp/com.apple.launchd.x/Listeners')
   assert.equal(env.LANG, 'en_GB.UTF-8')
   assert.equal(env.PATH, '/opt/homebrew/bin:/usr/bin')
-  assert.equal(env.MULTI, 'a\nb')
-  assert.equal(env['BAD NAME'], undefined)
+  assert.equal(env.CODEX_HOME, '/profiles/codex')
+  assert.equal(env.MULTI, undefined)
+  assert.equal(env.LC_CTYPE, 'UTF-8')
   assert.equal(env.TMPDIR, undefined)
   assert.deepEqual(parseLoginEnvironment('no marker at all'), {})
+})
+
+test('macOS: a failed login shell gets one slower retry, then launchd supplies PATH', async () => {
+  const shellTimeouts: number[] = []
+  const env = await captureUserSessionEnvironment('darwin', { PATH: '/usr/bin' }, async (file, args, options) => {
+    if (file !== '/bin/launchctl') shellTimeouts.push(options!.timeoutMs!)
+    return { code: null, missing: false, stdout: args[1] === 'PATH' ? '/usr/local/bin:/usr/bin\n' : '' }
+  })
+  assert.deepEqual(shellTimeouts, [5_000, 20_000])
+  assert.equal(env.PATH, '/usr/local/bin:/usr/bin')
+})
+
+test('spawn ENOENT distinguishes a missing working folder from a missing executable', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'nessie-working-folder-'))
+  try {
+    assert.deepEqual(await agentSpawnFailure(folder, 'ENOENT'), { reason: 'agent_missing' })
+    assert.deepEqual(await agentSpawnFailure(join(folder, 'deleted'), 'ENOENT'),
+      { reason: 'folder_unreachable', detail: 'ENOENT' })
+    assert.deepEqual(await agentSpawnFailure(folder, 'EACCES'), { reason: 'agent_launch_failed' })
+  } finally {
+    await rmdir(folder)
+  }
 })
 
 test('Linux: the systemd user manager, then the login shell', async () => {

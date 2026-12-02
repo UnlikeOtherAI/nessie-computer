@@ -72,6 +72,7 @@
     "test:process-lease-recovery": "node scripts/run-tests.mjs --test-concurrency=1 test/process-lease-recovery.test.ts test/daemon-lease.test.ts test/personal-admission-lock.test.ts test/cli-user-commands.test.ts test/cli-service-teams.test.ts"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.316",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@nessie/local-inference-host": "workspace:*",
     "@xterm/addon-serialize": "0.13.0",

@@ -99,9 +99,12 @@ export const codingSessionOwnerKey = (executorId: string, owner: ExecutorMcpCall
 export const withDaemonSupervisor = (
   servers: readonly ExecutorLocalMcpServer[], environment: NodeJS.ProcessEnv = process.env,
 ): ExecutorLocalMcpServer[] => {
-  const supervisor = environment[SUPERVISOR_ENVIRONMENT_VARIABLE]
-  return servers.map((server) => (supervisor && isBuiltinCodingSessionsServer(server)
-    ? { ...server, env: { ...server.env, [SUPERVISOR_ENVIRONMENT_VARIABLE]: supervisor } }
+  const inherited = Object.fromEntries([
+    SUPERVISOR_ENVIRONMENT_VARIABLE,
+    ...(process.platform === 'darwin' ? ['USER', 'LOGNAME', 'SHELL', 'LANG', '__CF_USER_TEXT_ENCODING', 'TMPDIR'] : []),
+  ].flatMap((name) => environment[name] ? [[name, environment[name]]] : []))
+  return servers.map((server) => (isBuiltinCodingSessionsServer(server) && Object.keys(inherited).length > 0
+    ? { ...server, env: { ...server.env, ...inherited } }
     : server))
 }
 

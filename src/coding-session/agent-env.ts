@@ -3,6 +3,7 @@ import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { CodingSessionsConfig } from './config.js'
+import { captureMacAgentEnvironment, macLoginIdentity } from './mac-agent-env.js'
 import { resolveProgramLaunch } from './program-launch.js'
 
 /**
@@ -20,8 +21,8 @@ import { resolveProgramLaunch } from './program-launch.js'
  *   until nothing changes, so the order a key lists them in makes no
  *   difference, plus `PATHEXT`, `ComSpec`,
  *   `windir`, `ProgramData` and `TMP` where those are still missing.
- * - macOS: `launchctl getenv` for `SSH_AUTH_SOCK` and `TMPDIR`, then the login
- *   shell's `env -0`.
+ * - macOS: the OS account's login identity and selected values from its
+ *   interactive login shell, with launchd fallbacks.
  * - Linux: `systemctl --user show-environment` (with `XDG_RUNTIME_DIR` and the
  *   user bus derived from `/run/user/<uid>`), then the login shell's `env -0`.
  *
@@ -39,6 +40,20 @@ export const PARENT_SESSION_VARIABLES = [
   'CLAUDE_CODE_SSE_PORT',
   'CLAUDE_CODE_MESSAGING_SOCKET',
   'CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH',
+  'CLAUDE_CODE_SESSION_ID',
+  'CLAUDE_CODE_HOST_SESSION_ID',
+  'CLAUDE_CODE_CHILD_SESSION',
+  'CLAUDE_CODE_SESSION_ATTENDED',
+  'CLAUDE_CODE_MESSAGING_TOKEN',
+  'CLAUDE_CODE_EXECPATH',
+  'CLAUDE_CODE_DESKTOP_APP_VERSION',
+  'CLAUDE_CODE_PARENT_SESSION_ID',
+  'CLAUDE_CODE_REMOTE',
+  'CLAUDE_CODE_REMOTE_SESSION_ID',
+  'CLAUDE_EFFORT',
+  'CLAUDE_PID',
+  'CLAUDE_AGENT_SDK_VERSION',
+  'ELECTRON_RUN_AS_NODE',
 ] as const
 
 const EXECUTOR_MARKERS = [
@@ -237,12 +252,7 @@ const capturePosix = async (
   platform: NodeJS.Platform, received: NodeJS.ProcessEnv, run: CommandRunner,
 ): Promise<Record<string, string>> => {
   let env: Record<string, string> = environmentMap(platform, received).toObject()
-  if (platform === 'darwin') {
-    for (const name of ['SSH_AUTH_SOCK', 'TMPDIR']) {
-      const value = (await run('/bin/launchctl', ['getenv', name])).stdout.trim()
-      if (value) env[name] = value
-    }
-  } else {
+  if (platform !== 'darwin') {
     const uid = process.getuid?.()
     const runtime = uid === undefined ? undefined : `/run/user/${uid}`
     if (runtime && await access(runtime).then(() => true, () => false)) {
@@ -257,9 +267,14 @@ const capturePosix = async (
 
 export const captureUserSessionEnvironment = (
   platform: NodeJS.Platform, received: NodeJS.ProcessEnv, run: CommandRunner = runCommand,
-): Promise<Record<string, string>> => (
-  platform === 'win32' ? captureWindows(received, run) : capturePosix(platform, received, run)
-)
+): Promise<Record<string, string>> => {
+  if (platform === 'win32') return captureWindows(received, run)
+  if (platform === 'darwin') {
+    return captureMacAgentEnvironment(macLoginIdentity(received), run, parseLoginEnvironment)
+      .then((environment) => environmentMap(platform, environment).toObject())
+  }
+  return capturePosix(platform, received, run)
+}
 
 export const buildAgentEnvironment = async (input: {
   config: CodingSessionsConfig['agentEnv']
@@ -271,7 +286,7 @@ export const buildAgentEnvironment = async (input: {
   const received = input.received ?? process.env
   const base = input.config.inheritUserSession
     ? await captureUserSessionEnvironment(platform, received, input.run ?? runCommand)
-    : received
+    : platform === 'darwin' ? macLoginIdentity(received) : received
   const env = environmentMap(platform, base)
   for (const name of [...PARENT_SESSION_VARIABLES, ...EXECUTOR_MARKERS]) env.delete(name)
   const receivedMap = environmentMap(platform, received)
@@ -281,5 +296,9 @@ export const buildAgentEnvironment = async (input: {
   }
   env.set('CLAUDE_CODE_DISABLE_AUTO_MEMORY', '1')
   for (const [name, value] of Object.entries(input.config.set)) env.set(name, value)
+  if (platform === 'darwin') {
+    for (const name of PARENT_SESSION_VARIABLES) env.delete(name)
+    for (const name of ['USER', 'LOGNAME', 'SHELL']) env.set(name, base[name]!)
+  }
   return env.toObject()
 }

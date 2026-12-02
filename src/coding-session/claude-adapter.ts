@@ -88,6 +88,7 @@ export type ClaudeSignals = {
   backgroundTasks?: number
   endAcknowledged?: true
   agentSessionId?: string
+  providerFailure?: string
   /** The agent is working on a turn, whether or not we asked it to. */
   active?: true
   turnFinished?: CodingSessionResult
@@ -150,6 +151,7 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
   let backgroundTasks = 0
   let active = false
   let pendingResult: CodingSessionResult | undefined
+  let turnFailure: string | undefined
   let processCostUsd = 0
   let lastInit = ''
 
@@ -157,6 +159,7 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
     if (!pendingResult || commands.size > 0) return
     signals.turnFinished = pendingResult
     pendingResult = undefined
+    turnFailure = undefined
     active = false
     toolNames.clear()
     testCommands.clear()
@@ -192,6 +195,10 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
   }
 
   const acceptAssistant = (event: Record<string, unknown>, signals: ClaudeSignals): void => {
+    if (event.error === 'authentication_failed' || event.error === 'oauth_org_not_allowed'
+      || event.error === 'cloud_credential_error') turnFailure = 'agent_not_logged_in'
+    if (event.error === 'rate_limit') turnFailure = 'agent_quota_exhausted'
+    if (turnFailure) signals.providerFailure = turnFailure
     const content = record(event.message) && Array.isArray(event.message.content) ? event.message.content : []
     for (const block of content) {
       if (!record(block)) continue
@@ -243,12 +250,15 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
   }
 
   const acceptResult = (event: Record<string, unknown>, signals: ClaudeSignals): void => {
+    if (event.startup_failure_reason === 'cwd_unavailable') signals.providerFailure = 'folder_unreachable'
+    if (event.startup_failure_reason === 'gateway_signin_required') signals.providerFailure = 'agent_not_logged_in'
     const total = typeof event.total_cost_usd === 'number' ? event.total_cost_usd : undefined
     const costUsd = total === undefined ? undefined : Math.max(0, Math.round((total - processCostUsd) * 1e6) / 1e6)
     if (total !== undefined) processCostUsd = total
     const origin = record(event.origin) && typeof event.origin.kind === 'string' ? projector.line(event.origin.kind, 40) : undefined
+    const errors = Array.isArray(event.errors) ? event.errors.filter((error) => typeof error === 'string') : []
     const result: CodingSessionResult = {
-      text: projector.text(event.result, CODING_EVENT_LIMITS.result),
+      text: projector.text(event.result ?? errors.join('\n'), CODING_EVENT_LIMITS.result),
       isError: event.is_error === true,
       subtype: projector.line(event.subtype, 60) || 'unknown',
       ...(typeof event.num_turns === 'number' ? { turns: event.num_turns } : {}),
@@ -258,6 +268,9 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
       ...(origin ? { origin } : {}),
     }
     signals.events.push({ kind: 'result', ...result })
+    const answered = Array.isArray(event.user_message_uuids) ? event.user_message_uuids : [event.user_message_uuid]
+    for (const uuid of answered) if (typeof uuid === 'string') commands.delete(uuid)
+    if (result.isError && turnFailure === 'agent_not_logged_in') commands.clear()
     for (const [uuid, state] of commands) if (state === 'started') commands.delete(uuid)
     pendingResult = result
     finish(signals)
