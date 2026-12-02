@@ -29,6 +29,7 @@ pub enum Command {
     UpdateUninstall,
     UpdateWorker,
     UpdateApplicationReopen,
+    UpdateApplicationKeepOpen,
     PersonalChatgptBrowser,
     /// Run one program â€” a coding agent â€” inside a Job Object that kills the
     /// whole tree when the helper exits, passing stdio through and exiting
@@ -140,6 +141,7 @@ pub fn parse_command(arguments: &[String]) -> Result<Command, NativeError> {
         [command] if command == "update-uninstall" => Ok(Command::UpdateUninstall),
         [command] if command == "update-worker" => Ok(Command::UpdateWorker),
         [command] if command == "update-application-reopen" => Ok(Command::UpdateApplicationReopen),
+        [command] if command == "update-application-keep-open" => Ok(Command::UpdateApplicationKeepOpen),
         [command] if command == "personal-chatgpt-browser" => Ok(Command::PersonalChatgptBrowser),
         [command] if command == "managed-protection-status" => Ok(Command::ManagedProtectionStatus),
         [command] if command == "managed-protection-cleanup" => {
@@ -246,6 +248,15 @@ mod tests {
 
     fn parse(values: &[&str]) -> Result<Command, &'static str> {
         parse_command(&arguments(values)).map_err(|error| error.code)
+    }
+
+    #[test]
+    fn the_app_keeper_names_no_app_and_no_account() {
+        assert_eq!(
+            parse(&["update-application-keep-open"]),
+            Ok(Command::UpdateApplicationKeepOpen)
+        );
+        assert!(parse(&["update-application-keep-open", "/Applications/Other.app"]).is_err());
     }
 
     #[test]

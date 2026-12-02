@@ -104,7 +104,7 @@ Linux updater images use root-owned immutable libexec paths with the standard SE
 
 Windows runtime admission uses its own fixed local pipe; keep pairing-control ACLs and kernel custody proofs separate. See [runtime admission](docs/automatic-updates.md#runtime-admission-and-pairing-control).
 
-A person's teams run inside the Windows app, so the updater service reopens an app that closed without the person choosing Quit; its waits, its Quit record and its event log lines follow [staying open](tray-windows/src-tauri/README.md#staying-open).
+A person's teams run inside the Windows app, so the updater service reopens an app that closed without the person choosing Quit; its waits, its Quit record and its event log lines follow [staying open](tray-windows/src-tauri/README.md#staying-open). The Mac app keeps a launch agent of the person's own for the same purpose; its waits, what Quit does and its log follow [staying open on a Mac](menubar-macos/README.md#staying-open).
 
 The shared AI tab, named ChatGPT profiles and local/LAN inference connections follow
 [local AI connections](docs/local-ai-connections.md); use the public Turbo

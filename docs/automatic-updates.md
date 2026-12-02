@@ -563,7 +563,10 @@ rollback action would run before the previous release's files are restored. The
 restored services start again, and the restored updater service opens the app;
 no forced-failure install has exercised that yet.
 A restored release older than 1.1.18 has no such keeper, so its app stays
-closed until the next sign-in. On 28 November 2026 that left two computers
+closed until the next sign-in. On a Mac the app's own launch agent does the
+same job and waits while an update is draining or not yet confirmed
+([staying open](../menubar-macos/README.md#staying-open)); the update's own
+agent still reopens the app after a replacement. On 28 November 2026 that left two computers
 offline for four days: a 1.1.17 install by hand failed, its retry found no app
 to reopen, and neither computer signed out.
 

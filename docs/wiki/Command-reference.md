@@ -271,9 +271,9 @@ nessie-computer settings logs                  # prints where the logs are
 and **Restart a team if it stops**: change either here or in the app's
 Settings. Where no app runs the teams (Linux, and Macs without the app),
 `auto-restart` sets each command-line service, and `login` isn't available. The
-Windows background service always starts its own teams again. On Windows,
-`login on` also reopens the app about a minute after it closes while you're
-signed in, unless you chose **Quit**.
+Windows background service always starts its own teams again. On Windows and
+on a Mac, `login on` also reopens the app about a minute after it closes while
+you're signed in, unless you chose **Quit**.
 
 ---
 

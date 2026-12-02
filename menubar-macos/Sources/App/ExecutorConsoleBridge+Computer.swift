@@ -94,6 +94,7 @@ extension ExecutorConsoleBridge {
         if command == "executor_set_autostart" {
             guard let enabled = args["enabled"] as? Bool else { throw ExecutorRefusal(.invalidRequest) }
             if let refusal = LaunchAtLogin.set(enabled) { throw refusal }
+            AppKeeperAgent.sync(enabled: LaunchAtLogin.isEnabled)
             return NSNull()
         }
         return ["enabled": LaunchAtLogin.isEnabled]

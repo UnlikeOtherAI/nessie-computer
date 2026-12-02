@@ -18,9 +18,9 @@ running finishes; to stop that too, quit Nessie Computer.
 
 **Does it keep working when I close the window?**
 Yes. Closing the window leaves Nessie Computer running in the menu bar or
-notification area. **Quit** closes it. On Windows, if it closes any other way
-(a crash, or an installer that closed it), it reopens by itself in about a
-minute.
+notification area. **Quit** closes it. On Windows and on a Mac, if it closes
+any other way (a crash, or an installer that closed it), it reopens by itself
+in about a minute.
 
 **Does it run when I'm logged out?**
 On Linux, yes: a connected team runs at boot. On a Mac, it runs while you're

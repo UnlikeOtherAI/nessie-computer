@@ -60,9 +60,9 @@ on the network. `nessie-computer access local-apps --json` shows, under
 
 ### Nessie says the computer is offline
 - The computer may be asleep. Work waits until it wakes.
-- Nessie Computer may not be running. Open it. On Windows it reopens by itself
-  about a minute after it closes, unless you chose **Quit** or switched off
-  **Open Nessie Computer when I log in**.
+- Nessie Computer may not be running. Open it. On Windows and on a Mac it
+  reopens by itself about a minute after it closes, unless you chose **Quit**
+  or switched off **Open Nessie Computer when I log in**.
 - If it says **Paused**, Nessie shows **Paused on the computer** instead of
   offline; choose **Resume**.
 

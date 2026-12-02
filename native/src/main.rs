@@ -235,6 +235,7 @@ fn run(command: &Command) -> Result<(), NativeError> {
         Command::UpdateUninstall => updates::uninstall(),
         Command::UpdateWorker => updates::worker(),
         Command::UpdateApplicationReopen => updates::reopen_application(),
+        Command::UpdateApplicationKeepOpen => updates::keep_application_open(),
         Command::PersonalChatgptBrowser => chatgpt_browser::open(),
         Command::KernelProcessContext(pid) => kernel_context::respond(*pid),
         Command::VerifyServiceContext => {
@@ -399,7 +400,8 @@ fn reject(command: Option<&Command>, error: &NativeError) {
             | Command::UpdateInstall
             | Command::UpdateUninstall
             | Command::UpdateWorker
-            | Command::UpdateApplicationReopen,
+            | Command::UpdateApplicationReopen
+            | Command::UpdateApplicationKeepOpen,
         ) => {
             println!("{}", serde_json::json!({"error":error.code}));
         }

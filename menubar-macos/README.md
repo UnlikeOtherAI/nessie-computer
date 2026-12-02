@@ -98,6 +98,42 @@ login`: run as the app's own executable, it changes `SMAppService.mainApp`
 (`LoginItemCommand`), prints `{"enabled":…}` or `{"error":"needsApproval"|"failed"}`
 and exits before any status item, window or daemon exists.
 
+## Staying open
+
+A person's teams run inside this app, so a closed app is a Mac Nessie shows as
+offline, and macOS opens the app only at login. While **Open Nessie Computer
+when I log in** is on, the app keeps one launch agent of the person's own,
+`~/Library/LaunchAgents/com.unlikeotherai.nessie.executor.app-keeper.plist`
+(`AppKeeper`, `AppKeeperAgent`), which runs the app's signed helper once a
+minute: `nessie-executor-native update-application-keep-open`
+(`native/src/updates/macos_app_keeper.rs`).
+
+- The helper opens `/Applications/Nessie Executor.app` once it has been missing
+  for 60 seconds, without bringing it forward. A copy nested in Nessie Desktop
+  counts as the app running: a second launch would only show its window. After an attempt it waits 1
+  minute before the next, doubling to 15. It opens only that app, and only
+  after verifying its publisher.
+- It waits while an update is draining or not yet confirmed. The 60 seconds
+  start again when that ends.
+- For 10 minutes after a login it leaves the app to macOS, which opens it from
+  the login item. Opening it a second time would show its window.
+- **Quit Nessie Computer** removes the launch agent before the app ends, so the
+  app stays closed, and moving the app to the Trash after a Quit leaves nothing
+  behind. Starting the app puts the agent back. Switching the login setting
+  off removes it too.
+- Each run ends within a moment. What it remembers between runs is in
+  `~/Library/Application Support/Nessie Executor/app-keeper.json`, and each
+  attempt writes one line to `~/Library/Logs/Nessie Computer/app-keeper.log`:
+  `<time> app_presence.opened`, or `<time> app_presence.not_opened
+  reason=<code>`.
+
+It is the person's own launch agent rather than one registered from the bundle
+because macOS unloads a bundle's registered items when the bundle is replaced:
+an install by hand that never reopened the app is the case this exists for. A
+development build, the helper nested in Nessie Desktop and an app outside
+`/Applications` keep no agent. macOS may announce the agent once as a
+background item.
+
 Each daemon's output goes to `~/Library/Logs/Nessie Computer/<team-directory>.log`
 (owner-only). A log over 5 MB becomes `.previous.log` at the next start.
 Settings → Help → open logs folder opens that folder.
