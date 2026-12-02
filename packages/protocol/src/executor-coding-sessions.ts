@@ -196,7 +196,8 @@ export const ExecutorCodingSessionsFactsSchema = z
      * from a descriptor an older daemon signed, whose bridge takes no model:
      * a session there runs only the machine's default.
      */
-    models: z.record(ExecutorCodingAgentNameSchema, z.array(ExecutorCodingModelNameSchema).max(EXECUTOR_CODING_AGENT_MODELS_MAXIMUM)
+    models: z.record(ExecutorCodingAgentNameSchema, z.array(ExecutorCodingModelNameSchema)
+      .max(EXECUTOR_CODING_AGENT_MODELS_MAXIMUM)
       .refine(distinct, 'Each model is named once.')).optional(),
     /**
      * Per offered Claude Code and Codex: the thinking efforts a session may be
