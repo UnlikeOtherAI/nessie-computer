@@ -72,6 +72,10 @@ sign-in** on and did not choose **Quit Nessie Computer**
 - It waits while Windows Installer runs any installation, while this product's
   installer is closing the app, and while an update is draining or not yet
   confirmed. The 60 seconds start again when that ends.
+- For 10 minutes after a sign-in it leaves the app to Windows, which opens it
+  from the person's sign-in entry in its own time (five minutes on a busy
+  computer). Opening it first would make Windows' launch the second copy,
+  which shows the window.
 - Quit is the value `ClosedByPerson` under
   `HKCU\Software\UnlikeOtherAI\Nessie Executor`. The app removes it when it
   starts, so opening the app or signing in again ends it.

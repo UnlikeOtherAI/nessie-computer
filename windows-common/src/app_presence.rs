@@ -10,7 +10,9 @@
 //! few seconds it reads the facts below and opens the app again in each
 //! signed-in session where it should be open: the person keeps "Open at
 //! sign-in" on and did not choose Quit. It waits while an installer or an
-//! update holds the app closed, and for [`SETTLE`] after that.
+//! update holds the app closed, and for [`SETTLE`] after that. For
+//! [`SIGN_IN_GRACE`] after a sign-in it leaves the app to Windows, which opens
+//! it then in its own time.
 //!
 //! The decision is portable and tested on any host. The facts are Win32.
 
@@ -26,9 +28,15 @@ pub const SETTINGS_KEY: &str = r"Software\UnlikeOtherAI\Nessie Executor";
 pub const CLOSED_BY_PERSON: &str = "ClosedByPerson";
 
 /// How long the app must be missing, with nothing holding it closed, before it
-/// is opened. Sign-in opens the app itself a little after the session starts,
-/// and a second copy would raise the first one's window.
+/// is opened.
 pub const SETTLE: Duration = Duration::from_secs(60);
+
+/// How long after a sign-in the app is left to Windows. Windows opens the
+/// apps set to open at sign-in in its own time: on 2 December 2026 a busy
+/// computer opened this one five minutes after its person signed in. Opening
+/// it first would make Windows' launch the second copy, which raises the
+/// window.
+pub const SIGN_IN_GRACE: Duration = Duration::from_secs(600);
 
 /// The wait after an attempt before the next one. It doubles up to the longest
 /// wait, so an app that cannot stay open is not started every minute.
@@ -47,6 +55,8 @@ pub struct Presence {
     pub closed_by_person: bool,
     /// The person has the app open in that session.
     pub running: bool,
+    /// The person signed in less than [`SIGN_IN_GRACE`] ago.
+    pub just_signed_in: bool,
 }
 
 impl Presence {
@@ -92,7 +102,7 @@ impl Watch {
                 seen.missing_since = None;
                 continue;
             }
-            if held || !presence.wanted() {
+            if held || !presence.wanted() || presence.just_signed_in {
                 seen.missing_since = None;
                 continue;
             }
@@ -120,7 +130,7 @@ impl Watch {
 
 #[cfg(windows)]
 mod facts {
-    use super::{Presence, Seat, CLOSED_BY_PERSON, SETTINGS_KEY};
+    use super::{Presence, Seat, CLOSED_BY_PERSON, SETTINGS_KEY, SIGN_IN_GRACE};
     use crate::{
         install_handover::{install_signalled, TRAY},
         installed::executable,
@@ -196,6 +206,10 @@ mod facts {
             opens_at_sign_in: opens_at_sign_in(sid, app)?,
             closed_by_person: closed_by_person(sid)?,
             running: running(*session, sid)?,
+            // A sign-in time Windows does not report is not a recent one: the
+            // cost of being wrong is a raised window, not an offline computer.
+            just_signed_in: interactive_profiles::signed_in_for(*session)
+                .is_some_and(|elapsed| elapsed < SIGN_IN_GRACE),
         })
     }
 
@@ -256,8 +270,12 @@ mod tests {
     use super::{Presence, Seat, Watch, RETRY_INITIAL, RETRY_MAX, SETTLE};
     use std::time::{Duration, Instant};
 
-    const MISSING: Presence =
-        Presence { opens_at_sign_in: true, closed_by_person: false, running: false };
+    const MISSING: Presence = Presence {
+        opens_at_sign_in: true,
+        closed_by_person: false,
+        running: false,
+        just_signed_in: false,
+    };
     const OPEN: Presence = Presence { running: true, ..MISSING };
 
     fn seat() -> Seat {
@@ -303,6 +321,21 @@ mod tests {
         assert!(!look(&mut watch, MISSING, false, released));
         assert!(!look(&mut watch, MISSING, false, released + SETTLE - Duration::from_secs(1)));
         assert!(look(&mut watch, MISSING, false, released + SETTLE));
+    }
+
+    /// Windows opens the app after a sign-in, sometimes minutes later. Until
+    /// the grace is over the keeper does not, and the settle period follows it.
+    #[test]
+    fn the_app_is_left_to_windows_while_the_person_has_just_signed_in() {
+        let (mut watch, start) = (Watch::default(), Instant::now());
+        let arriving = Presence { just_signed_in: true, ..MISSING };
+        assert!(!look(&mut watch, arriving, false, start));
+        assert!(!look(&mut watch, arriving, false, start + SETTLE * 5));
+        // Windows never opened it: once the grace ends, the settle period starts.
+        let over = start + SETTLE * 10;
+        assert!(!look(&mut watch, MISSING, false, over));
+        assert!(!look(&mut watch, MISSING, false, over + SETTLE - Duration::from_secs(1)));
+        assert!(look(&mut watch, MISSING, false, over + SETTLE));
     }
 
     #[test]

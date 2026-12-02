@@ -75,6 +75,36 @@ pub(super) fn sessions() -> Vec<(u32, String)> {
     logins().into_iter().map(|(session, owner, _)| (session, owner)).collect()
 }
 
+/// How long ago the person signed in to that session, from the two clock
+/// readings Windows keeps for it. `None` when Windows does not say.
+pub(super) fn signed_in_for(session: u32) -> Option<std::time::Duration> {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTSQuerySessionInformationW, WTSSessionInfo, WTSINFOW,
+    };
+    let mut pointer = std::ptr::null_mut();
+    let mut length = 0;
+    if unsafe {
+        WTSQuerySessionInformationW(
+            std::ptr::null_mut(),
+            session,
+            WTSSessionInfo,
+            &mut pointer,
+            &mut length,
+        )
+    } == 0
+        || pointer.is_null()
+    {
+        return None;
+    }
+    let elapsed = (length as usize >= size_of::<WTSINFOW>())
+        .then(|| unsafe { std::ptr::read_unaligned(pointer.cast::<WTSINFOW>()) })
+        .filter(|info| info.LogonTime > 0 && info.CurrentTime >= info.LogonTime)
+        // Both readings count 100-nanosecond intervals.
+        .map(|info| std::time::Duration::from_nanos((info.CurrentTime - info.LogonTime) as u64 * 100));
+    unsafe { WTSFreeMemory(pointer.cast()) };
+    elapsed
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
