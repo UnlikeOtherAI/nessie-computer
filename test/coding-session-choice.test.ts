@@ -48,6 +48,13 @@ test('models and efforts are refused unless they are distinct names and the agen
   refused({ codex: { command: ['codex'], efforts: ['max'] } }, /efforts names distinct levels from: minimal, low, medium, high, xhigh/)
   refused({ codex: { command: ['codex'], efforts: 'high' } }, /efforts must be a list/)
   refused({ claude: { command: ['claude'], effort: 'high' } }, /unknown keys: effort/)
+  const sixteen = Array.from({ length: 16 }, (_, index) => `model-${index}`)
+  refused({ claude: { command: ['claude'], model: 'opus', models: sixteen } }, /name at most 16 models together/)
+  const { claude } = normalizeCodingSessionsConfig(file({
+    claude: { command: ['claude'], model: 'model-0', models: sixteen },
+  })).agents
+  assert.ok(claude)
+  assert.equal(codingAgentChoices(claude).models.length, 16, 'a default among the models counts once')
 })
 
 test('a start may choose the configured model, a listed one and a listed effort; defaults when unset', () => {

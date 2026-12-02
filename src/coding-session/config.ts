@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import {
   canonicalExecutorJson,
   EXECUTOR_CODING_AGENT_EFFORTS,
+  EXECUTOR_CODING_AGENT_MODELS_MAXIMUM,
   executorWorkspaceFolderNameIsLegal,
   type ExecutorCodingEffort,
 } from '@nessie/executor-protocol'
@@ -221,9 +222,16 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
 const agentChoiceLists = (
   name: StructuredCodingAgentName, value: Record<string, unknown>, where: string,
 ): Pick<CodingAgentConfig, 'models' | 'efforts'> => {
-  const models = value.models === undefined ? undefined : stringList(value.models, `${where}.models`, 16, 100)
+  const models = value.models === undefined ? undefined
+    : stringList(value.models, `${where}.models`, EXECUTOR_CODING_AGENT_MODELS_MAXIMUM, 100)
   if (models && (models.some((model) => !MODEL_NAME.test(model)) || new Set(models).size !== models.length)) {
     refuse(`${where}.models names distinct model names or aliases.`)
+  }
+  // The facts state the default and these together (`codingAgentChoices`), so
+  // the limit applies to both: a file the facts cannot state is refused here.
+  if (models && new Set([...(typeof value.model === 'string' ? [value.model] : []), ...models]).size
+    > EXECUTOR_CODING_AGENT_MODELS_MAXIMUM) {
+    refuse(`${where}.model and ${where}.models name at most ${EXECUTOR_CODING_AGENT_MODELS_MAXIMUM} models together.`)
   }
   const levels = EXECUTOR_CODING_AGENT_EFFORTS[name]
   const efforts = value.efforts === undefined ? undefined : stringList(value.efforts, `${where}.efforts`, 6, 16)

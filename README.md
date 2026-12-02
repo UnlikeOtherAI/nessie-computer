@@ -61,6 +61,8 @@ can. Allow programs you trust. [How access works](https://github.com/UnlikeOther
 - **Coding sessions.** Claude Code and Codex sessions stay available between tool calls.
   A Windows app update or team-connection shutdown can interrupt them; history is kept.
   [Session recovery](docs/wiki/Troubleshooting.md#a-coding-session-stops-while-idle-on-windows)
+  Agents pick the model and thinking effort from the ones you allow.
+  [Model and thinking effort](docs/wiki/What-agents-can-use.md#model-and-thinking-effort)
 - **Several teams.** Add each one. In the window, pick a team from the
   **Team** list, then change its access, documents and AI.
   [Several teams](https://github.com/UnlikeOtherAI/nessie-computer/blob/main/docs/wiki/Several-teams-on-one-computer.md)

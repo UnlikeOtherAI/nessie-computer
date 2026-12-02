@@ -69,6 +69,12 @@ export const ExecutorCodingEffortSchema = z.enum(EXECUTOR_CODING_EFFORTS)
 export type ExecutorCodingEffort = z.infer<typeof ExecutorCodingEffortSchema>
 
 /** The levels each coding agent's own CLI takes. */
+/**
+ * How many models one agent's facts may state: its configured default and
+ * every further model the owner allowed, together.
+ */
+export const EXECUTOR_CODING_AGENT_MODELS_MAXIMUM = 16
+
 export const EXECUTOR_CODING_AGENT_EFFORTS: Record<'claude' | 'codex', readonly ExecutorCodingEffort[]> = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
@@ -190,7 +196,7 @@ export const ExecutorCodingSessionsFactsSchema = z
      * from a descriptor an older daemon signed, whose bridge takes no model:
      * a session there runs only the machine's default.
      */
-    models: z.record(ExecutorCodingAgentNameSchema, z.array(ExecutorCodingModelNameSchema).max(16)
+    models: z.record(ExecutorCodingAgentNameSchema, z.array(ExecutorCodingModelNameSchema).max(EXECUTOR_CODING_AGENT_MODELS_MAXIMUM)
       .refine(distinct, 'Each model is named once.')).optional(),
     /**
      * Per offered Claude Code and Codex: the thinking efforts a session may be

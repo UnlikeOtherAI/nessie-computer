@@ -81,6 +81,28 @@ Under **For developers**:
   run Claude Code so Nessie can message it. Claude Code still asks for your
   permission as usual.
 
+### Model and thinking effort
+
+When an agent starts Claude Code or Codex for work, such as a ticket, it can
+pick the model and the thinking effort. It picks only from what this team's
+coding-session settings allow: `codingSessions.agents.claude` and
+`codingSessions.agents.codex`, saved with `configure` (see the
+[Command reference](Command-reference.md#plumbing)).
+
+- `model` is the model a session uses when the agent picks none.
+- `models` lists further models the agent may pick. Leave it out, or empty, to
+  allow only `model`. `model` and `models` together name at most 16 models.
+- `efforts` lists the efforts the agent may pick: `low`, `medium`, `high`,
+  `xhigh` or `max` for Claude Code, and `minimal`, `low`, `medium`, `high` or
+  `xhigh` for Codex. Leave it out to allow `low`, `medium` and `high`. An empty
+  list allows no choice, so the program uses its own default.
+- If your own `args` already pass `--model` or `--effort`, that setting is
+  fixed and agents can't change it.
+
+Nessie Computer checks the choice again before each start, so a model or
+effort you remove stops being used at once. Settings saved before this version
+offer agents no choice until you save them again.
+
 ## Who decides what
 
 | Decided on this computer (Nessie Computer) | Decided in Nessie |

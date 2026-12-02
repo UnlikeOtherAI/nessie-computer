@@ -312,3 +312,7 @@ its local model host, and exits; `serve` then keeps the connection open.
 | `enable`, `disable`, `autorestart` | The Linux service |
 | `configure-browser`, `configure-codex` | Setting up the agents' browser and sandbox |
 | `serve-*`, `coding-session-host`, `deeptest-*` | Started by Nessie Computer itself |
+
+`configure` also saves the coding-session settings, under `codingSessions`.
+[What agents can use](What-agents-can-use.md#model-and-thinking-effort)
+describes the models and thinking efforts agents may pick.
