@@ -4,7 +4,7 @@
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Open Nessie Computer when I log in** | Starts it when you sign in to the computer. On Windows it also reopens Nessie Computer about a minute after it closes while you're signed in, unless you chose **Quit**. | On |
+| **Open Nessie Computer when I log in** | Starts it when you sign in to the computer. On Windows and on a Mac it also reopens Nessie Computer about a minute after it closes while you're signed in, unless you chose **Quit**. On a Mac, macOS may tell you once that Nessie Computer added a background item; that is this check. | On |
 | **Restart a team if it stops** | If a team's connection stops without you stopping it, Nessie Computer starts it again. A paused team stays paused. | On |
 | **Notifications** | Lets Nessie Computer tell you when an agent asks to run a program or something needs you | Asked the first time it's needed |
 | **Software updates** | See below | |

@@ -103,6 +103,18 @@ fn pids() -> Result<Vec<i32>, NativeError> {
     Ok(pids.into_iter().take(bytes as usize / 4).filter(|pid| *pid > 0).collect())
 }
 
+/// The image of every live process one account runs. A process that ends, or
+/// whose image cannot be read, while the list is taken is left out.
+pub fn images_of(uid: u32) -> Result<Vec<PathBuf>, NativeError> {
+    let mut pids = vec![0_i32; 16_384];
+    let capacity = (pids.len() * std::mem::size_of::<i32>()) as i32;
+    // libproc.h PROC_UID_ONLY
+    let bytes = unsafe { proc_listpids(4, uid, pids.as_mut_ptr().cast(), capacity) };
+    if bytes <= 0 || bytes >= capacity || bytes % 4 != 0 { return Err(refused()); }
+    Ok(pids.into_iter().take(bytes as usize / 4).filter(|pid| *pid > 0)
+        .filter_map(|pid| image(pid).ok()).collect())
+}
+
 /// The short record, readable for every account's process; `None` once it is gone.
 /// The full record is refused (EPERM) for other users, including Root daemons.
 fn short(pid: i32) -> Result<Option<libc::proc_bsdshortinfo>, NativeError> {
