@@ -106,6 +106,9 @@ test('configure generates the bridge entry itself and states its power facts', a
       terminalCommands: 'commandRules',
       // The person applying this reviews that the agents' own prompts come to them from Nessie.
       ownerAnswers: true,
+      // Neither names a model, so a start chooses none; the default efforts are stated, not implied.
+      models: { claude: [], codex: [] },
+      efforts: { claude: ['low', 'medium', 'high'], codex: ['low', 'medium', 'high'] },
     })
     assert.deepEqual(written, [], 'nothing is written before the whole policy is accepted')
     await assert.rejects(plan.persist(['file.read']), /enable both to offer them/u)

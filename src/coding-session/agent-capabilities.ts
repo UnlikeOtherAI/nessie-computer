@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path'
 import type { CommandRunner } from './agent-env.js'
 import { CLAUDE_PROMPT_TOOL_ARGUMENTS, claudeArguments } from './claude-adapter.js'
 import { codexAppServerArguments } from './codex-adapter.js'
-import type { CodingAgentConfig } from './config.js'
+import type { CodingAgentLaunch } from './config.js'
 import { resolveProgramLaunch } from './program-launch.js'
 import { readJson, writeJsonAtomic } from './session-files.js'
 import type { CodingAgentName } from './types.js'
@@ -20,7 +20,8 @@ import type { CodingAgentName } from './types.js'
  * `--session-id`, `--resume`, `--permission-prompts`, `--mcp-config` and
  * `--append-system-prompt`, then `--permission-mode`, `--allowedTools`,
  * `--disallowedTools`, `--model` and `--max-budget-usd` when the
- * configuration turns them on, and every flag in the owner's `args` (not
+ * configuration turns them on, `--model` and `--effort` when the session's
+ * start chose them, and every flag in the owner's `args` (not
  * `--permission-prompt-tool`, the Agent SDK's own option, which no help lists).
  * For Codex it is the `app-server` subcommand, whose help's `Usage:` line must
  * name it; the owner's reviewed `args` become that server's thread
@@ -144,7 +145,7 @@ const SAMPLE_ID = '00000000-0000-4000-8000-000000000000'
 
 type Requirement = { help: string; argv: string[] }
 
-const requirements = (agent: CodingAgentName, config: CodingAgentConfig, maxBudgetUsd?: number): Requirement[] => {
+const requirements = (agent: CodingAgentName, config: CodingAgentLaunch, maxBudgetUsd?: number): Requirement[] => {
   // The command's own prefix (`codex.js` after `node`) is not the CLI's to parse.
   const own = (argv: string[]): string[] => argv.slice(config.command.length - 1)
   if (agent === 'claude') {
@@ -170,7 +171,7 @@ const namesCommand = (usage: string, help: string): boolean => (
 
 export const checkAgentCapabilities = (input: {
   agent: CodingAgentName
-  config: CodingAgentConfig
+  config: CodingAgentLaunch
   capabilities: AgentCapabilities
   maxBudgetUsd?: number
 }): CapabilityCheck => {

@@ -58,6 +58,17 @@ test('Claude Code 2.1.280 offers every flag the adapter passes, the optional one
   assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: full, capabilities: { '': CLAUDE }, maxBudgetUsd: 2 }), { ok: true })
 })
 
+test('a session that chose an effort needs a Claude Code that takes --effort; one that chose none does not', () => {
+  const withoutEffort: AgentCapabilities = { '': { ...CLAUDE, flags: CLAUDE.flags.filter((flag) => flag !== '--effort') } }
+  assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: agent(), capabilities: withoutEffort }), { ok: true })
+  assert.deepEqual(checkAgentCapabilities({
+    agent: 'claude', config: { ...agent(), model: 'opus', effort: 'high' }, capabilities: withoutEffort,
+  }), { ok: false, reason: 'agent_outdated', missing: ['--effort'] })
+  assert.deepEqual(checkAgentCapabilities({
+    agent: 'claude', config: { ...agent(), model: 'opus', effort: 'high' }, capabilities: { '': CLAUDE },
+  }), { ok: true })
+})
+
 test('a flag the CLI does not list refuses the start as agent_outdated, naming what was missing', () => {
   assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: agent(), capabilities: { '': OLDER } }), {
     ok: false, reason: 'agent_outdated', missing: ['--permission-prompts'],

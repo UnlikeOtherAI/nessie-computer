@@ -2,9 +2,14 @@ import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 
-import { canonicalExecutorJson, executorWorkspaceFolderNameIsLegal } from '@nessie/executor-protocol'
+import {
+  canonicalExecutorJson,
+  EXECUTOR_CODING_AGENT_EFFORTS,
+  executorWorkspaceFolderNameIsLegal,
+  type ExecutorCodingEffort,
+} from '@nessie/executor-protocol'
 
-import { STRUCTURED_CODING_AGENT_NAMES, type CodingAgentName } from './types.js'
+import { STRUCTURED_CODING_AGENT_NAMES, type CodingAgentName, type StructuredCodingAgentName } from './types.js'
 
 /**
  * The owner's host-local coding-sessions configuration: which coding agents
@@ -14,7 +19,9 @@ import { STRUCTURED_CODING_AGENT_NAMES, type CodingAgentName } from './types.js'
  * rather than ignored, and the digest below covers the normalised form with
  * its defaults filled in. A newer build whose defaults differ therefore
  * produces a different digest, and the bridge refuses to start hosts until a
- * person has reviewed what that change means.
+ * person has reviewed what that change means. The one exception is an agent's
+ * `models` and `efforts`, which arrived after files were reviewed: absent,
+ * they stay absent, so those files keep their digests (`DEFAULT_CODING_EFFORTS`).
  */
 
 /**
@@ -28,14 +35,33 @@ const PERMISSION_MODE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/u
 /** The daemon passes the reviewed digest here; a mismatch stops every host start. */
 export const CODING_SESSIONS_CONFIG_DIGEST_ENV = 'NESSIE_CODING_SESSIONS_CONFIG_DIGEST'
 
+export type CodingEffort = ExecutorCodingEffort
+
 export type CodingAgentConfig = {
   command: string[]
   args: string[]
   permissionMode?: string
   allowedTools: string[]
   disallowedTools: string[]
+  /** The model a session runs when its start names none. */
   model?: string
+  /** Further models a session's start may choose, beside `model`. */
+  models?: string[]
+  /** The thinking efforts a session's start may choose; `DEFAULT_CODING_EFFORTS` when unset. */
+  efforts?: CodingEffort[]
 }
+
+/** What one session's agent runs with: the reviewed configuration, and the model and effort its start chose. */
+export type CodingAgentLaunch = CodingAgentConfig & { effort?: CodingEffort }
+
+/**
+ * The efforts a start may choose when the configuration names none. Kept out
+ * of the normalised form, unlike every other default: a file written before
+ * efforts existed keeps the digest its owner reviewed (and every DeepTest grant
+ * pinned to it), and the facts state these levels, for a person to review,
+ * whenever the configuration is next applied.
+ */
+export const DEFAULT_CODING_EFFORTS: readonly CodingEffort[] = ['low', 'medium', 'high']
 
 export type CodingSessionsConfig = {
   existingSessions?: true
@@ -81,8 +107,10 @@ const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/u
  * carries power the reviewed facts would not show — bypassing or widening
  * permissions, other directories, other settings or MCP servers — or would
  * break the protocol the bridge speaks. The typed fields (`permissionMode`,
- * `allowedTools`, `disallowedTools`, `model`) say the same things in a way
- * the review can show.
+ * `allowedTools`, `disallowedTools`, `model`, `models`, `efforts`) say the
+ * same things in a way the review can show. A session's chosen model and
+ * effort reach the CLI only from those lists (`--model`, `--effort`, Codex's
+ * thread and turn parameters), never as a `-c` override.
  */
 const CLAUDE_REFUSED_FLAGS = [
   '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--permission-mode',
@@ -146,8 +174,8 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
   const where = `codingSessions.agents.${name}`
   if (!record(value)) return refuse(`${where} must be an object.`)
   onlyKeys(value, name === 'claude'
-    ? ['command', 'args', 'permissionMode', 'allowedTools', 'disallowedTools', 'model']
-    : name === 'terminal' ? ['command', 'args'] : ['command', 'args', 'model'], where)
+    ? ['command', 'args', 'permissionMode', 'allowedTools', 'disallowedTools', 'model', 'models', 'efforts']
+    : name === 'terminal' ? ['command', 'args'] : ['command', 'args', 'model', 'models', 'efforts'], where)
   const command = stringList(value.command, `${where}.command`, 8, 4_096)
   if (command.length === 0) refuse(`${where}.command names the program to run.`)
   // Fixed npm .cmd forwarders resolve to an executable at launch; arbitrary shell scripts do not.
@@ -172,6 +200,7 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
   if (value.model !== undefined && (typeof value.model !== 'string' || !MODEL_NAME.test(value.model))) {
     refuse(`${where}.model must be a model name or alias.`)
   }
+  const choices = name === 'terminal' ? {} : agentChoiceLists(name, value, where)
   return {
     command,
     args,
@@ -179,6 +208,51 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
     allowedTools: stringList(value.allowedTools, `${where}.allowedTools`, 64, 200),
     disallowedTools: stringList(value.disallowedTools, `${where}.disallowedTools`, 64, 200),
     ...(value.model === undefined ? {} : { model: value.model as string }),
+    ...choices,
+  }
+}
+
+/**
+ * `models` and `efforts`, kept exactly as the file states them and absent
+ * when it states neither, so a file written before they existed keeps its
+ * digest. Each names what a session's start may choose; an empty list allows
+ * no choice. An effort must be a level the agent's own CLI takes.
+ */
+const agentChoiceLists = (
+  name: StructuredCodingAgentName, value: Record<string, unknown>, where: string,
+): Pick<CodingAgentConfig, 'models' | 'efforts'> => {
+  const models = value.models === undefined ? undefined : stringList(value.models, `${where}.models`, 16, 100)
+  if (models && (models.some((model) => !MODEL_NAME.test(model)) || new Set(models).size !== models.length)) {
+    refuse(`${where}.models names distinct model names or aliases.`)
+  }
+  const levels = EXECUTOR_CODING_AGENT_EFFORTS[name]
+  const efforts = value.efforts === undefined ? undefined : stringList(value.efforts, `${where}.efforts`, 6, 16)
+  if (efforts && (efforts.some((effort) => !levels.includes(effort as CodingEffort))
+    || new Set(efforts).size !== efforts.length)) {
+    refuse(`${where}.efforts names distinct levels from: ${levels.join(', ')}.`)
+  }
+  return {
+    ...(models === undefined ? {} : { models }),
+    ...(efforts === undefined ? {} : { efforts: efforts as CodingEffort[] }),
+  }
+}
+
+/**
+ * What a session's start may choose for an agent: its configured model first,
+ * then every further model the owner allowed, and the owner's efforts, or
+ * `DEFAULT_CODING_EFFORTS` when the configuration names none. The bridge
+ * refuses anything else, and the descriptor's facts state these lists. An
+ * owner whose own `args` pass `--model` or `--effort` has fixed it: those come
+ * last on the command line and would win, so a start may not choose it.
+ */
+export const codingAgentChoices = (
+  agent: Pick<CodingAgentConfig, 'args' | 'model' | 'models' | 'efforts'>,
+): { models: string[]; efforts: CodingEffort[] } => {
+  const fixed = (flag: string): boolean => agent.args.some((argument) => usesFlag(argument, flag))
+  return {
+    models: fixed('--model') ? []
+      : [...new Set([...(agent.model === undefined ? [] : [agent.model]), ...(agent.models ?? [])])],
+    efforts: fixed('--effort') ? [] : [...(agent.efforts ?? DEFAULT_CODING_EFFORTS)],
   }
 }
 
@@ -299,6 +373,8 @@ export const codingSessionsConfigInput = (config: CodingSessionsConfig): unknown
       disallowedTools: agent.disallowedTools,
     } : {}),
     ...(agent.model !== undefined ? { model: agent.model } : {}),
+    ...(agent.models !== undefined ? { models: agent.models } : {}),
+    ...(agent.efforts !== undefined ? { efforts: agent.efforts } : {}),
   }])),
 })
 

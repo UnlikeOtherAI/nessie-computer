@@ -197,3 +197,41 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 })
+
+test('a managed Codex session starts its thread on the chosen model and asks every turn for its effort', { timeout: 30_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nessie-codex-choice-'))
+  try {
+    const paths = codingSessionPaths(dir, SESSION)
+    await mkdir(paths.dir, { recursive: true })
+    const state: CodingSessionState = { ...initialCodingSessionState(new Date().toISOString()), status: 'starting' }
+    const context: AgentDriverContext = {
+      agent: {
+        command: [process.execPath, SCRIPTED_AGENT], args: [], allowedTools: [], disallowedTools: [],
+        model: 'gpt-5.5', effort: 'xhigh',
+      },
+      control: createCodingProcessControl(process.platform, {
+        jobHelper: process.platform === 'win32' ? codingJobHelper() : undefined,
+      }),
+      env: { ...process.env, NESSIE_SCRIPTED_RECORD_DIR: dir },
+      folder: dir, roots: [dir], paths, projector,
+      stillOwner: async () => true,
+      emit: () => undefined,
+      update: (patch) => { Object.assign(state, patch) },
+      state: () => state,
+      log: () => undefined,
+      requests: new SessionRequestBook(() => undefined),
+    }
+    const driver = createCodexDriver(context)
+    await driver.send('first', 'u-1')
+    await waitUntil(async () => (state.turn === 1 && state.status === 'waiting_for_input' ? true : undefined), 20_000, 'turn')
+    await driver.send('second', 'u-2')
+    await waitUntil(async () => (state.turn === 2 && state.status === 'waiting_for_input' ? true : undefined), 20_000, 'turn')
+    const lines = (await readFile(join(dir, 'agents.jsonl'), 'utf8')).split('\n').filter(Boolean)
+      .map((line) => JSON.parse(line) as { event: string; model?: string; effort?: string })
+    assert.deepEqual(lines.filter((entry) => entry.event === 'thread').map((entry) => entry.model), ['gpt-5.5'])
+    assert.deepEqual(lines.filter((entry) => entry.event === 'message').map((entry) => entry.effort), ['xhigh', 'xhigh'])
+    await driver.close('person')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})

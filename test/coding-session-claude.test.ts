@@ -61,6 +61,19 @@ test('the argv is the verified stream-json invocation, with the reviewed power p
   assert.match(CLAUDE_APPENDED_SYSTEM_PROMPT, /own git worktree/u)
 })
 
+test('a session\'s chosen model and effort follow the reviewed flags, before the owner\'s own args', () => {
+  const chosen = claudeArguments({
+    command: ['claude'], args: ['--verbose'], allowedTools: [], disallowedTools: [], model: 'sonnet', effort: 'max',
+  }, { sessionId: 'uuid-2', resume: false, maxBudgetUsd: 5 })
+  const at = chosen.indexOf('--model')
+  assert.deepEqual(chosen.slice(at, at + 6), ['--model', 'sonnet', '--effort', 'max', '--max-budget-usd', '5'])
+  assert.ok(chosen.indexOf('--effort') < chosen.lastIndexOf('--verbose'))
+  // No choice made: no flag at all, so the CLI's own default effort applies.
+  const plain = claudeArguments({ command: ['claude'], args: [], allowedTools: [], disallowedTools: [] },
+    { sessionId: 'uuid-3', resume: true })
+  assert.ok(!plain.includes('--effort') && !plain.includes('--model'))
+})
+
 test('stdin lines carry our uuid, and control requests are named ours', () => {
   assert.deepEqual(JSON.parse(claudeUserLine('u-1', 'hello')), {
     type: 'user', uuid: 'u-1', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] },

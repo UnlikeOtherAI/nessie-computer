@@ -1,3 +1,5 @@
+import { EXECUTOR_CODING_EFFORTS } from '@nessie/executor-protocol'
+
 import { offeredCodingAgents, type LoadedCodingSessionsConfig } from './config.js'
 import { CODING_SESSION_ID_PATTERN } from './types.js'
 
@@ -46,7 +48,8 @@ export const codingBridgeTools = (loaded: LoadedCodingSessionsConfig) => {
     })),
     {
       name: 'session_list',
-      description: 'List the folders and coding agents this machine offers, and your own coding sessions.',
+      description: 'List the folders and coding agents this machine offers, the models and efforts a start may '
+        + 'choose for each, and your own coding sessions.',
       inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
         provider: { type: 'string', enum: ['codex', 'claude'] }, cursor: { type: 'string', maxLength: 1_024 },
         search: { type: 'string', maxLength: 200 },
@@ -70,6 +73,16 @@ export const codingBridgeTools = (loaded: LoadedCodingSessionsConfig) => {
           },
           cwd: { type: 'string', maxLength: 4_096, description: 'terminal only: an absolute folder.' },
           title: { type: 'string', maxLength: 120 },
+          model: {
+            type: 'string', maxLength: 100,
+            description: 'Claude Code and Codex only: one of the models session_list allows for the agent; '
+              + 'its configured model when absent.',
+          },
+          effort: {
+            type: 'string', enum: [...EXECUTOR_CODING_EFFORTS],
+            description: 'Claude Code and Codex only: one of the efforts session_list allows for the agent; '
+              + 'the CLI\'s own default when absent.',
+          },
         },
       },
     },

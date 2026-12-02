@@ -58,6 +58,10 @@ export type CodingSessionMeta = {
   command?: string[]
   /** A terminal session's absolute working directory. */
   cwd?: string
+  /** The model this session's start chose from the owner's list; absent for the configured default. */
+  model?: string
+  /** The thinking effort this session's start chose from the owner's list; absent for the CLI's own default. */
+  effort?: import('@nessie/executor-protocol').ExecutorCodingEffort
 }
 
 export type CodingPermissionDenial = { tool: string; summary: string }

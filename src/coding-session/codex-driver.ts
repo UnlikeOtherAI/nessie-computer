@@ -314,8 +314,11 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       context.update({ status: 'working', reason: undefined, turn: state.turn + 1, turnStartedAt: new Date().toISOString() })
       turn.begin()
       turnActive = true
+      // The session's chosen effort rides every turn: the app server applies it to this turn and the
+      // ones after, and a resumed thread in a new process gets it again with its next turn.
       const answer = await rpc.request('turn/start', {
         threadId, input: [{ type: 'text', text, text_elements: [] }],
+        ...(context.agent.effort === undefined ? {} : { effort: context.agent.effort }),
       }, effect).catch(error => {
         if (error instanceof SessionEffectRefused) throw error
         return undefined

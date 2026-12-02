@@ -2,7 +2,7 @@ import { win32 } from 'node:path'
 
 import { agentVersionStamp, checkAgentCapabilities, readAgentCapabilities } from './agent-capabilities.js'
 import { runCommand, type CommandRunner } from './agent-env.js'
-import type { CodingAgentConfig } from './config.js'
+import type { CodingAgentLaunch } from './config.js'
 import type { CodingAgentName } from './types.js'
 
 /**
@@ -91,7 +91,7 @@ const loggedIn = (agent: CodingAgentName, outcome: { code: number | null; stdout
 
 export const runCodingSelfCheck = async (input: {
   agent: CodingAgentName
-  config: CodingAgentConfig
+  config: CodingAgentLaunch
   cwd: string
   env: NodeJS.ProcessEnv
   /** `codingSessions.maxBudgetUsd`, which adds `--max-budget-usd` to what the CLI must offer. */
