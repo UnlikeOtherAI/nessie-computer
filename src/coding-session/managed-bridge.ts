@@ -58,11 +58,13 @@ import { composeCodingStatus, deriveCodingStatus } from './status.js'
 import { costOf, reportCodingSessions } from './session-report.js'
 import { readSessionScreen, sessionScreenText } from './session-view.js'
 import { terminalLaunch } from './terminal-launch.js'
+import { startChoice, type CodingSessionChoice } from './session-choice.js'
 import {
   codingSessionIsLive,
   type CodingAgentName,
   type CodingSessionMeta,
   type CodingSessionState,
+  type StructuredCodingAgentName,
 } from './types.js'
 
 /**
@@ -123,8 +125,10 @@ const exitOf = (state: CodingSessionState | undefined): { exitCode?: number } =>
   state?.exitCode === undefined ? {} : { exitCode: state.exitCode }
 )
 
-/** Where a new session runs and what it is first given. */
-type StartTarget = { rootName: string; path: string; title: string; prompt: string; command?: string[]; cwd?: string }
+/** Where a new session runs, what it is first given, and the model and effort it chose. */
+type StartTarget = {
+  rootName: string; path: string; title: string; prompt: string; command?: string[]; cwd?: string
+} & CodingSessionChoice
 
 export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Promise<CodingBridge> => {
   const reviewed = codingSessionsDigestMatches(loaded)
@@ -205,15 +209,16 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     }
   }
 
-  /** Claude Code and Codex: a task, in a folder inside one of the reviewed roots. */
-  const structuredTarget = async (value: unknown): Promise<StartTarget> => {
-    const args = argumentsFor(value, ['agent', 'root', 'path', 'prompt', 'title'])
+  /** Claude Code and Codex: a task, in a folder inside one of the reviewed roots, with a model and effort allowed. */
+  const structuredTarget = async (value: unknown, agent: StructuredCodingAgentName): Promise<StartTarget> => {
+    const args = argumentsFor(value, ['agent', 'root', 'path', 'prompt', 'title', 'model', 'effort'])
+    const choice = startChoice(agent, loaded.config.agents[agent]!, args)
     const root = findCodingRoot(rootSet, args.root)
     const path = normalizeCodingPath(args.path)
     await resolveCodingFolder(root, path)
     const prompt = requiredText(args.prompt, 'prompt', 32_000)
     const title = args.title === undefined ? titleFrom(prompt) : requiredText(args.title, 'title', 120).trim()
-    return { rootName: root.name, path, title, prompt }
+    return { rootName: root.name, path, title, prompt, ...choice }
   }
 
   /** A terminal: the program the agent names, when this computer's command rules permit it, in any folder. */
@@ -243,7 +248,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const agent = (value && typeof value === 'object' ? (value as Record<string, unknown>).agent : undefined) as CodingAgentName
     const offered = offeredCodingAgents(loaded.config)
     if (typeof agent !== 'string' || !offered.includes(agent)) invalidArguments(`agent must be one of: ${offered.join(', ')}.`)
-    const target = agent === 'terminal' ? await terminalTarget(value, commandRules) : await structuredTarget(value)
+    const target = agent === 'terminal' ? await terminalTarget(value, commandRules) : await structuredTarget(value, agent)
     const live = []
     for (const meta of await listSessionMetas(stateDir)) {
       if (meta.ownerKey !== ownerKey) continue
@@ -275,6 +280,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         originalOwnerGeneration: authority.originalOwnerGeneration, startCommandId: commandId } } : {}),
       ...(personalAuthority ? { personalAuthority } : {}),
       ...(target.command ? { command: target.command, cwd: target.cwd! } : {}),
+      ...(target.model === undefined ? {} : { model: target.model }),
+      ...(target.effort === undefined ? {} : { effort: target.effort }),
     }
     const created = await createJsonExclusive(paths.meta, meta, effect)
     if (authority && !created) throw new CodingBridgeError('coding_session_start_outcome_unknown',
@@ -287,6 +294,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     if (authority && host !== 'spawned' && host !== 'live') throw new CodingBridgeError('coding_session_start_outcome_unknown',
       'The original host creation is unconfirmed. Reconcile the original command before starting again.')
     const result = { sessionId, status: 'starting', agent, ...(target.command ? {} : { root: rootName, path }), title,
+      ...(target.model === undefined ? {} : { model: target.model }),
+      ...(target.effort === undefined ? {} : { effort: target.effort }),
       ...(authority ? { startPhase: 'request_and_host_created' } : {}),
       ...(meta.originalManagedStart
         ? { startEvidence: managedSessionEvidence(meta.originalManagedStart, sessionId, ownerKey) } : {}) }

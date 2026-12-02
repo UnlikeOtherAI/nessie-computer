@@ -6,7 +6,7 @@ import { basename } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
-import type { CodingAgentConfig } from './config.js'
+import type { CodingAgentLaunch } from './config.js'
 import { codingProcessIsAlive, type CodingProcessControl } from './process-control.js'
 import type { Projector } from './projection.js'
 import { rotateLogIfLarge, type CodingSessionPaths } from './session-files.js'
@@ -26,7 +26,7 @@ import { isT3EffectScope } from './session-effect-scope.js'
  */
 
 export type AgentDriverContext = {
-  agent: CodingAgentConfig
+  agent: CodingAgentLaunch
   control: CodingProcessControl
   env: NodeJS.ProcessEnv
   folder: string

@@ -147,6 +147,8 @@ export const composeCodingStatus = async (input: {
       ...(derived.reason ? { reason: derived.reason } : {}),
       sessionId: meta.sessionId,
       agent: meta.agent,
+      ...(meta.model === undefined ? {} : { model: meta.model }),
+      ...(meta.effort === undefined ? {} : { effort: meta.effort }),
       root: meta.rootName,
       path: meta.path,
       title: meta.title,

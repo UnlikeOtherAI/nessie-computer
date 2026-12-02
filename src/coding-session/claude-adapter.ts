@@ -1,4 +1,4 @@
-import type { CodingAgentConfig } from './config.js'
+import type { CodingAgentLaunch } from './config.js'
 import { CODING_EVENT_LIMITS, exitCodeFromToolResult, looksLikeTestCommand, type Projector } from './projection.js'
 import { claudePromptOf, type ClaudePrompt } from './claude-requests.js'
 import type { CodingEventBody, CodingSessionResult } from './types.js'
@@ -35,7 +35,7 @@ const END_ID = 'nessie-end-session'
 export const CLAUDE_PROMPT_TOOL_ARGUMENTS = ['--permission-prompt-tool', 'stdio'] as const
 
 export const claudeArguments = (
-  agent: CodingAgentConfig,
+  agent: CodingAgentLaunch,
   input: {
     sessionId: string; resume: boolean; maxBudgetUsd?: number
     mcpServer?: { name: string; command: string; args: string[] }
@@ -51,6 +51,8 @@ export const claudeArguments = (
   ...(agent.allowedTools.length === 0 ? [] : ['--allowedTools', ...agent.allowedTools]),
   ...(agent.disallowedTools.length === 0 ? [] : ['--disallowedTools', ...agent.disallowedTools]),
   ...(agent.model === undefined ? [] : ['--model', agent.model]),
+  // The session's own choice from the owner's list; the capability check then requires the flag.
+  ...(agent.effort === undefined ? [] : ['--effort', agent.effort]),
   ...(input.maxBudgetUsd === undefined ? [] : ['--max-budget-usd', String(input.maxBudgetUsd)]),
   ...agent.args,
   // Variadic, so it goes right before another option: the session's `request_secret` server, beside the owner's own.

@@ -6,7 +6,7 @@ import { test } from 'node:test'
 
 import { identityNames } from '../src/coding-session/host-identity.js'
 import { createCodingProcessControl } from '../src/coding-session/process-control.js'
-import { alive, createCodingHarness, waitUntil, type CodingHarness } from './coding-session-harness.js'
+import { alive, createCodingHarness, SCRIPTED_AGENT, waitUntil, type CodingHarness } from './coding-session-harness.js'
 
 /**
  * The coding-sessions bridge as the daemon drives it: a real bridge process
@@ -259,6 +259,45 @@ test('an idle codex app-server is ended, and the next message resumes its thread
     const threads = (await harness.agents()).filter((entry) => entry.agent === 'codex' && entry.event === 'thread')
     assert.deepEqual(threads.map((entry) => entry.resume), [false, true])
     assert.equal(threads[1]!.threadId, threads[0]!.threadId)
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('a start chooses a model and an effort the owner allowed for its agent, and nothing else', { timeout: 120_000 }, async () => {
+  const agent = { command: [process.execPath, SCRIPTED_AGENT] }
+  const harness = await createCodingHarness({ codingSessions: { agents: {
+    claude: { ...agent, model: 'opus', models: ['sonnet'], efforts: ['high', 'max'] },
+    codex: { ...agent, efforts: [] },
+  } } })
+  try {
+    const listed = await harness.call('session_list', {})
+    assert.deepEqual(listed.body.choices, {
+      claude: { models: ['opus', 'sonnet'], efforts: ['high', 'max'] }, codex: { models: [], efforts: [] },
+    }, 'the list says what a start may choose')
+    const refusals = [
+      [{ model: 'haiku' }, /model must be one this computer allows for Claude Code: opus, sonnet/],
+      [{ effort: 'low' }, /effort must be one this computer allows for Claude Code: high, max/],
+      [{ agent: 'codex', effort: 'high' }, /allows no effort choice for Codex: leave effort out/],
+      [{ agent: 'codex', model: 'gpt-5.5' }, /allows no model choice for Codex/],
+    ] as const
+    for (const [args, message] of refusals) {
+      const refused = await harness.call('session_start', { agent: 'claude', root: 'work', prompt: 'x', ...args })
+      assert.equal(refused.code, 'coding_session_invalid_arguments', JSON.stringify(args))
+      assert.match(String(refused.body.message), message)
+    }
+    assert.deepEqual(await harness.agents(), [], 'a refused choice starts nothing')
+    const sessionId = await started(harness, { prompt: 'choose well', model: 'sonnet', effort: 'max' })
+    const done = await harness.waitForStatus(sessionId, (body) => body.status === 'waiting_for_input')
+    assert.deepEqual([done.model, done.effort], ['sonnet', 'max'])
+    const argv = (await harness.agents()).find((entry) => entry.event === 'start')!.argv as string[]
+    assert.deepEqual(argv.slice(argv.indexOf('--model'), argv.indexOf('--model') + 4), ['--model', 'sonnet', '--effort', 'max'])
+    // No choice: the configured model, and no effort flag at all.
+    const plain = await started(harness, { prompt: 'defaults' })
+    await harness.waitForStatus(plain, (body) => body.status === 'waiting_for_input')
+    const second = (await harness.agents()).filter((entry) => entry.event === 'start')[1]!.argv as string[]
+    assert.deepEqual(second.slice(second.indexOf('--model'), second.indexOf('--model') + 2), ['--model', 'opus'])
+    assert.equal(second.includes('--effort'), false)
   } finally {
     await harness.cleanup()
   }

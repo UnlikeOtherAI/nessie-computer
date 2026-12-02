@@ -14,8 +14,10 @@ import {
   codingSessionsDigestMatches,
   loadCodingSessionsConfig,
   type CodingAgentConfig,
+  type CodingAgentLaunch,
   type LoadedCodingSessionsConfig,
 } from './config.js'
+import { launchChoice } from './session-choice.js'
 import { ensureCodingSessionHost, executorRuntimeDigest, resolveExecutorEntry } from './host-spawn.js'
 import { stopOwnUserUnit } from './host-unit.js'
 import type { CodingProcessControl } from './process-control.js'
@@ -236,7 +238,10 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     // path, never a program of the same name in the session's folder (`program-path.ts`).
     const command = await resolveProgramLaunch(configured.command, env)
     if (command === undefined) throw new AgentStartError('agent_missing')
-    const agent = { ...configured, command }
+    // The model and effort the start chose, while the reviewed configuration still allows them.
+    const choice = terminal ? {} : launchChoice(configured, meta)
+    if (choice === undefined) throw new AgentStartError('agent_choice_withdrawn')
+    const agent: CodingAgentLaunch = { ...configured, command, ...choice }
     const check = terminal ? { ok: true as const } : await runCodingSelfCheck({
       agent: meta.agent, config: agent, cwd: folder, env, helpCacheFile: codingAgentHelpCache(loaded.stateDir),
       ...(loaded.config.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: loaded.config.maxBudgetUsd }),

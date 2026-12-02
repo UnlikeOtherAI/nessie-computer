@@ -51,6 +51,38 @@ const sameMembers = (left: readonly string[], right: readonly string[]): boolean
   [...left].sort().join(',') === [...right].sort().join(',')
 )
 
+/**
+ * A model a coding session may be started with: a name or an alias, exactly
+ * as its CLI takes it (`--model opus`, Codex's `model`). The executor's own
+ * configuration grammar, so a name one side accepts the other does too.
+ */
+export const ExecutorCodingModelNameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/)
+
+/**
+ * How hard a coding session's model thinks. Claude Code's `--effort` takes
+ * low, medium, high, xhigh and max; Codex's reasoning effort takes minimal,
+ * low, medium, high and xhigh. One vocabulary, so a choice reads the same for
+ * both; the executor refuses a level its agent does not take.
+ */
+export const EXECUTOR_CODING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export const ExecutorCodingEffortSchema = z.enum(EXECUTOR_CODING_EFFORTS)
+export type ExecutorCodingEffort = z.infer<typeof ExecutorCodingEffortSchema>
+
+/** The levels each coding agent's own CLI takes. */
+/**
+ * How many models one agent's facts may state: its configured default and
+ * every further model the owner allowed, together.
+ */
+export const EXECUTOR_CODING_AGENT_MODELS_MAXIMUM = 16
+
+export const EXECUTOR_CODING_AGENT_EFFORTS: Record<'claude' | 'codex', readonly ExecutorCodingEffort[]> = {
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+}
+
+/** The coding agents among those offered that take a task: everything but the terminal. */
+const structuredAgents = (agents: readonly string[]): string[] => agents.filter((agent) => agent !== 'terminal')
+
 /* -------------------------------------------------------------------------- */
 /* The reviewed power facts                                                    */
 /* -------------------------------------------------------------------------- */
@@ -58,7 +90,8 @@ const sameMembers = (left: readonly string[], right: readonly string[]): boolean
 /**
  * What the bridge may do, stated in the signed descriptor and so inside
  * `localPolicyDigest`: which coding agents, in which standing permission mode,
- * with how many pre-allowed tools, in which named folders. `configDigest`
+ * with how many pre-allowed tools, in which named folders, and with which
+ * models and thinking efforts a session may choose. `configDigest`
  * covers the whole host-local configuration those facts summarise, and the
  * bridge refuses to start an agent while the file on disk hashes to anything
  * else — editing it changes nothing until a person reviews the new revision.
@@ -115,7 +148,8 @@ export const ExecutorCodingSessionsFactsSchema = z
      * being asked: all of them under `bypassPermissions`, otherwise those an
      * `allowedTools` entry covers (`Bash`, `Bash(git *)`, `Bash(gh pr:*)`, …)
      * and no `disallowedTools` entry does. Empty when Claude Code is not
-     * offered, since a Codex turn has no budget and so never works a ticket.
+     * offered: a machine works tickets only with Claude Code's per-turn budget,
+     * whichever agent a ticket's session then chooses.
      * Absent from a descriptor an older daemon signed: a machine that has not
      * said, which a merge check reads as unable to merge.
      */
@@ -154,6 +188,25 @@ export const ExecutorCodingSessionsFactsSchema = z
      * never adds it.
      */
     ownerAnswers: z.literal(true).optional(),
+    /**
+     * Per offered Claude Code and Codex: the models a session may be started
+     * with — the configured default first when one is set, then every other
+     * model the owner allowed. Empty when the owner allowed no choice: the
+     * agent then runs its configured model, or the CLI's own default. Absent
+     * from a descriptor an older daemon signed, whose bridge takes no model:
+     * a session there runs only the machine's default.
+     */
+    models: z.record(ExecutorCodingAgentNameSchema, z.array(ExecutorCodingModelNameSchema)
+      .max(EXECUTOR_CODING_AGENT_MODELS_MAXIMUM)
+      .refine(distinct, 'Each model is named once.')).optional(),
+    /**
+     * Per offered Claude Code and Codex: the thinking efforts a session may be
+     * started with. Empty when the owner allowed none. Absent from an older
+     * daemon's descriptor, whose bridge takes no effort: a session there runs
+     * at the CLI's own default.
+     */
+    efforts: z.record(ExecutorCodingAgentNameSchema, z.array(ExecutorCodingEffortSchema)
+      .max(EXECUTOR_CODING_EFFORTS.length).refine(distinct, 'Each effort is named once.')).optional(),
   })
   .strict()
   .refine((facts) => facts.existingSessions || (facts.agents.length > 0 && facts.rootNames.length > 0),
@@ -170,7 +223,29 @@ export const ExecutorCodingSessionsFactsSchema = z
     (facts) => facts.maxBudgetUsd === undefined || sameMembers(Object.keys(facts.maxBudgetUsd), facts.agents),
     'Every offered coding agent states its turn budget, and only those do.',
   )
+  .refine(
+    (facts) => facts.models === undefined || sameMembers(Object.keys(facts.models), structuredAgents(facts.agents)),
+    'Every offered Claude Code and Codex states its models, and only those do.',
+  )
+  .refine(
+    (facts) => facts.efforts === undefined || (sameMembers(Object.keys(facts.efforts), structuredAgents(facts.agents))
+      && Object.entries(facts.efforts).every(([agent, efforts]) => efforts.every((effort) => (
+        EXECUTOR_CODING_AGENT_EFFORTS[agent as 'claude' | 'codex']?.includes(effort))))),
+    'Every offered Claude Code and Codex states its efforts, only those do, and each takes its own levels.',
+  )
 export type ExecutorCodingSessionsFacts = z.infer<typeof ExecutorCodingSessionsFactsSchema>
+
+/**
+ * What one start on a machine may choose for an agent, from its reviewed
+ * facts: `undefined` for an older daemon that states no choice (its bridge
+ * takes neither argument), otherwise the lists, either of which may be empty.
+ */
+export const executorCodingSessionChoices = (
+  facts: Pick<ExecutorCodingSessionsFacts, 'models' | 'efforts'>, agent: ExecutorCodingAgentName,
+): { models?: readonly string[]; efforts?: readonly ExecutorCodingEffort[] } => ({
+  ...(facts.models === undefined ? {} : { models: facts.models[agent] ?? [] }),
+  ...(facts.efforts === undefined ? {} : { efforts: facts.efforts[agent] ?? [] }),
+})
 
 /* -------------------------------------------------------------------------- */
 /* Owners                                                                      */

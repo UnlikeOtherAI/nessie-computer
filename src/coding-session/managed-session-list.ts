@@ -1,10 +1,10 @@
 import type { ExecutorCodingSessionAuthority } from '@nessie/executor-protocol'
-import { offeredCodingAgents, type LoadedCodingSessionsConfig } from './config.js'
+import { codingAgentChoices, offeredCodingAgents, type LoadedCodingSessionsConfig } from './config.js'
 import type { CodingRootSet } from './roots.js'
 import { codingSessionPaths, readJsonPatiently } from './session-files.js'
 import { listSessionMetas, readSessionMeta } from './session-requests.js'
 import { deriveCodingStatus } from './status.js'
-import type { CodingSessionState } from './types.js'
+import { STRUCTURED_CODING_AGENT_NAMES, type CodingSessionState } from './types.js'
 import { requireManagedSessionEvidence } from './session-authority.js'
 
 /** Bound lists read only the canonical selected identities; an empty page reads no history. */
@@ -24,11 +24,19 @@ export const listManagedSessions = async (
     const state = await readJsonPatiently<CodingSessionState>(paths.state)
     const derived = await deriveCodingStatus(paths, state)
     sessions.push({ sessionId: meta.sessionId, title: meta.title, status: derived.status,
-      ...(derived.reason ? { reason: derived.reason } : {}), agent: meta.agent, root: meta.rootName,
+      ...(derived.reason ? { reason: derived.reason } : {}), agent: meta.agent,
+      ...(meta.model === undefined ? {} : { model: meta.model }),
+      ...(meta.effort === undefined ? {} : { effort: meta.effort }), root: meta.rootName,
       path: meta.path, turn: state?.turn ?? 0, updatedAt: state?.updatedAt ?? meta.createdAt })
   }
   if (!authority) sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
   return { roots: roots.roots.map(root => ({ name: root.name, available: root.canonical !== undefined })),
-    agents: offeredCodingAgents(loaded.config), sessions: authority ? sessions : sessions.slice(0, 30),
+    agents: offeredCodingAgents(loaded.config),
+    // What a start may choose for each agent: the models and efforts the owner allowed.
+    choices: Object.fromEntries(STRUCTURED_CODING_AGENT_NAMES.flatMap((name) => {
+      const configured = loaded.config.agents[name]
+      return configured ? [[name, codingAgentChoices(configured)]] : []
+    })),
+    sessions: authority ? sessions : sessions.slice(0, 30),
     ...(authority?.nextCursor ? { nextCursor: authority.nextCursor } : {}) }
 }

@@ -128,6 +128,8 @@ const validMeta = (value: unknown): value is CodingSessionMeta => {
     && typeof meta.path === 'string' && typeof meta.title === 'string' && typeof meta.createdAt === 'string'
     && (meta.command === undefined || (Array.isArray(meta.command) && meta.command.every((arg) => typeof arg === 'string')))
     && (meta.cwd === undefined || typeof meta.cwd === 'string')
+    && (meta.model === undefined || typeof meta.model === 'string')
+    && (meta.effort === undefined || typeof meta.effort === 'string')
 }
 
 export const readSessionMeta = async (paths: CodingSessionPaths): Promise<CodingSessionMeta | undefined> => {

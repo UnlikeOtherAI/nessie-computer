@@ -211,11 +211,11 @@ if (argv.includes('app-server')) {
       threadId = method === 'thread/resume' ? params.threadId : randomUUID()
       config = params.config ?? {}
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
-        approvalPolicy: params.approvalPolicy, configKeys: Object.keys(config) })
+        approvalPolicy: params.approvalPolicy, configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
       reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''
-      record({ agent: 'codex', event: 'message', text: prompt })
+      record({ agent: 'codex', event: 'message', text: prompt, ...(params.effort ? { effort: params.effort } : {}) })
       const current = { id: randomUUID(), interrupted: false, wake: undefined }
       reply(id, { turn: { id: current.id, status: 'inProgress', items: [] } })
       const startDelay = Number(process.env.NESSIE_SCRIPTED_TURN_START_DELAY_MS ?? 0)

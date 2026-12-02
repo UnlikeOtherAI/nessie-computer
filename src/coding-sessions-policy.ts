@@ -10,6 +10,7 @@ import {
 
 import {
   CODING_SESSIONS_CONFIG_DIGEST_ENV,
+  codingAgentChoices,
   CodingSessionConfigError,
   codingSessionsConfigDigest,
   loadCodingSessionsConfig,
@@ -18,6 +19,7 @@ import {
   type CodingSessionsConfig,
 } from './coding-session/config.js'
 import { resolveExecutorEntry } from './coding-session/host-spawn.js'
+import { STRUCTURED_CODING_AGENT_NAMES, type StructuredCodingAgentName } from './coding-session/types.js'
 import { claudeMergeCommands, claudeUnaskedCommands } from './coding-session/merge-commands.js'
 import { EXECUTOR_DEBUG_ENV, executorDebugMode } from './debug-mode.js'
 import { canonicalOrDeclared, codingPathsOverlap, resolveCodingRoots } from './coding-session/roots.js'
@@ -111,8 +113,20 @@ export const codingSessionsFacts = (
     terminalCommands: 'commandRules',
     // The coding agents' own prompts go to the owner; a terminal has none.
     ...(ownerAnswers && prompting ? { ownerAnswers: true } : {}),
+    // What a start may choose, per agent, defaults included: the review shows what the bridge accepts.
+    models: choicesOf(config, 'models'),
+    efforts: choicesOf(config, 'efforts'),
   })
 }
+
+const choicesOf = <Key extends 'models' | 'efforts'>(
+  config: CodingSessionsConfig, key: Key,
+): Partial<Record<StructuredCodingAgentName, ReturnType<typeof codingAgentChoices>[Key]>> => Object.fromEntries(
+  STRUCTURED_CODING_AGENT_NAMES.flatMap((agent) => {
+    const configured = config.agents[agent]
+    return configured ? [[agent, codingAgentChoices(configured)[key]]] : []
+  }),
+)
 
 /** The one launch spec `coding-sessions` may have: this executor's own entry, pinned to the reviewed digest. */
 export const codingSessionsServer = (
