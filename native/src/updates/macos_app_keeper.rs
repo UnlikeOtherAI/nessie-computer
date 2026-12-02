@@ -15,7 +15,7 @@
 //!
 //! The decision is plain arithmetic over seconds and is tested on any Mac. The
 //! facts are read from the kernel, the login record and the update's state.
-use super::admission_unix;
+use super::{admission_unix, macos_bundle::APPLICATIONS};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::CStr,
@@ -27,8 +27,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const APPLICATION: &str = "/Applications/Nessie Executor.app";
-const EXECUTABLE: &str = "/Applications/Nessie Executor.app/Contents/MacOS/Nessie Executor";
+/// The one app this keeper opens. The copies nested in Nessie Desktop are
+/// opened by that app, and only count here as the app already running.
+const APPLICATION: &str = APPLICATIONS[0];
 
 /// The app's own folder under the person's home.
 const FOLDER: &str = "Library/Application Support/Nessie Executor";
@@ -189,11 +190,24 @@ fn remember(folder: &Path, seen: &Seen) {
     }
 }
 
+/// Whether `image` is the menu bar app, from any place it is installed: the
+/// app itself or the copy nested in Nessie Desktop. One copy runs per person
+/// and a second launch only shows the first one's window, so a running nested
+/// copy must never read as a missing app.
+fn menu_app(image: &Path) -> bool {
+    APPLICATIONS.iter().any(|app| {
+        Path::new(app)
+            .join("Contents/MacOS/Nessie Executor")
+            .as_os_str()
+            .eq_ignore_ascii_case(image.as_os_str())
+    })
+}
+
 fn facts(uid: u32, name: &str, now: u64) -> Option<Facts> {
     let running = crate::macos_processes::images_of(uid)
         .ok()?
         .iter()
-        .any(|image| image.as_os_str().eq_ignore_ascii_case(EXECUTABLE));
+        .any(|image| menu_app(image));
     Some(Facts {
         running,
         // A state that cannot be read counts as held; the next run reads it again.
@@ -328,6 +342,27 @@ mod tests {
         // Still running once the longest wait has passed: forgotten.
         assert!(!due(&mut seen, OPEN, START + 120 + RETRY_MAX));
         assert_eq!(seen, Seen::default());
+    }
+
+    #[test]
+    fn a_copy_nested_in_nessie_desktop_counts_as_the_app_running() {
+        for image in [
+            "/Applications/Nessie Executor.app/Contents/MacOS/Nessie Executor",
+            "/Applications/Nessie.app/Contents/Library/LoginItems/Nessie Executor.app/Contents/MacOS/Nessie Executor",
+            "/Applications/Nessie Desktop.app/Contents/Library/LoginItems/Nessie Executor.app/Contents/MacOS/Nessie Executor",
+            "/applications/nessie executor.app/contents/macos/nessie executor",
+        ] {
+            assert!(menu_app(Path::new(image)), "{image}");
+        }
+        for image in [
+            "/Users/ada/Downloads/Nessie Executor.app/Contents/MacOS/Nessie Executor",
+            "/Applications/Nessie Executor.app/Contents/Resources/executor-runtime/nessie-executor-native",
+            "/Applications/Nessie.app/Contents/MacOS/nessie-desktop",
+            "",
+        ] {
+            assert!(!menu_app(Path::new(image)), "{image}");
+        }
+        assert_eq!(APPLICATION, "/Applications/Nessie Executor.app");
     }
 
     #[test]

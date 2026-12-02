@@ -109,7 +109,8 @@ minute: `nessie-executor-native update-application-keep-open`
 (`native/src/updates/macos_app_keeper.rs`).
 
 - The helper opens `/Applications/Nessie Executor.app` once it has been missing
-  for 60 seconds, without bringing it forward. After an attempt it waits 1
+  for 60 seconds, without bringing it forward. A copy nested in Nessie Desktop
+  counts as the app running: a second launch would only show its window. After an attempt it waits 1
   minute before the next, doubling to 15. It opens only that app, and only
   after verifying its publisher.
 - It waits while an update is draining or not yet confirmed. The 60 seconds
