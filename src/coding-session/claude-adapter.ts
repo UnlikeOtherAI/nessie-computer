@@ -1,7 +1,7 @@
 import type { CodingAgentLaunch } from './config.js'
 import { CODING_EVENT_LIMITS, exitCodeFromToolResult, looksLikeTestCommand, type Projector } from './projection.js'
 import { claudePromptOf, type ClaudePrompt } from './claude-requests.js'
-import type { CodingEventBody, CodingSessionResult } from './types.js'
+import { AGENT_SESSION_ID_PATTERN, type CodingEventBody, type CodingSessionResult } from './types.js'
 
 /**
  * Claude Code's `-p` stream-json protocol, as verified against 2.1.280
@@ -224,12 +224,14 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
     const message = record(event.message) ? event.message : {}
     if (event.isReplay === true) {
       // The echo proves the CLI took the message into a turn, lifecycle event or not.
-      if (typeof event.uuid === 'string' && commands.has(event.uuid)) commands.set(event.uuid, 'started')
+      const uuid = typeof event.uuid === 'string' && commands.has(event.uuid) ? event.uuid : undefined
+      if (uuid) commands.set(uuid, 'started')
       const content = message.content
       const text = typeof content === 'string' ? content : Array.isArray(content)
         ? content.map((block: unknown) => (record(block) && typeof block.text === 'string' ? block.text : '')).join('\n')
         : ''
-      signals.events.push({ kind: 'user', text: projector.text(text, CODING_EVENT_LIMITS.user) })
+      signals.events.push({ kind: 'user', text: projector.text(text, CODING_EVENT_LIMITS.user),
+        ...(uuid && AGENT_SESSION_ID_PATTERN.test(uuid) ? { inputId: uuid } : {}) })
       return
     }
     if (!Array.isArray(message.content)) return

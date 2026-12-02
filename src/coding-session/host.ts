@@ -47,6 +47,7 @@ import { readSessionRequests, writeSessionRequests } from './session-request-fil
 import { createSecretAskWatcher } from './session-secret-asks.js'
 import { sessionSecretServer } from './session-secret-server.js'
 import {
+  AGENT_SESSION_ID_PATTERN,
   initialCodingSessionState,
   type CodingEventBody,
   type CodingSessionMeta,
@@ -272,7 +273,9 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     return driver
   }
 
-  const deliver = async (text: string, kind: 'start' | 'send', effect?: SessionEffectAuthority): Promise<void> => {
+  const deliver = async (
+    text: string, kind: 'start' | 'send', effect?: SessionEffectAuthority, inputId?: string,
+  ): Promise<void> => {
     if (!context.mayRunAgent) {
       emit({ kind: 'system', subtype: 'refused', reason: 'config_changed' })
       if (!state.agentSessionStarted) update({ status: 'failed', reason: 'config_changed' })
@@ -283,14 +286,14 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     // confirmed its session, so they went with it. A start delivered again (its host died before it
     // left the inbox) is that first message itself, never a second copy of it.
     const unconfirmed = meta.agent !== 'terminal' && state.agentSessionStarted !== true
-    const held = !effect && kind === 'send' && unconfirmed ? state.firstPrompt : undefined
+    const held = !effect && !inputId && kind === 'send' && unconfirmed ? state.firstPrompt : undefined
     const lost = held !== undefined && !driver?.running()
     if (lost) log('sending the earlier messages again: the agent that had them never confirmed its session')
     const message = lost ? `${held}\n\n${text}` : text
     // However many agents are lost before one confirms, the next gets all of it.
-    if (unconfirmed && !effect) update({ firstPrompt: held === undefined ? text : `${held}\n\n${text}` })
+    if (unconfirmed && !effect && !inputId) update({ firstPrompt: held === undefined ? text : `${held}\n\n${text}` })
     try {
-      await (await prepare()).send(message, randomUUID(), effect)
+      await (await prepare()).send(message, inputId ?? randomUUID(), effect)
     } catch (error) {
       if (error instanceof SessionEffectRefused) throw error
       const reason = error instanceof AgentStartError ? error.reason : 'agent_exited'
@@ -331,7 +334,9 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     } else if (request.kind === 'start' && state.turn > 0) {
       // A start this session already acted on (a replay the bridge let through); nothing to do.
     } else if (request.kind === 'start' || request.kind === 'send') {
-      await deliver(request.text ?? '', request.kind, effect)
+      const inputId = 'inputId' in request && typeof request.inputId === 'string'
+        && AGENT_SESSION_ID_PATTERN.test(request.inputId) ? request.inputId : undefined
+      await deliver(request.text ?? '', request.kind, effect, inputId)
     }
     if (intent) await recordHostEffectAccepted(intent, request.id)
   }

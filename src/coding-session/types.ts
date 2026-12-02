@@ -136,7 +136,7 @@ export type CodingSessionState = {
  * `events.jsonl`: the raw agent stream is parsed in memory and dropped.
  */
 export type CodingEventBody =
-  | { kind: 'user'; text: string }
+  | { kind: 'user'; text: string; inputId?: string }
   | { kind: 'assistant'; text: string }
   | { kind: 'tool'; name: string; summary: string }
   | { kind: 'tool_result'; name?: string; summary: string; isError?: true; exitCode?: number }

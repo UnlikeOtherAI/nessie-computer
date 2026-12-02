@@ -137,6 +137,19 @@ test('a turn ends on its result even when the completed lifecycle arrives after 
   assert.equal(state.accept(lifecycle('u-1', 'completed')).turnFinished, undefined)
 })
 
+test('only a provider echo for the exact Claude user UUID confirms input', () => {
+  const state = createClaudeStreamState(projector)
+  const inputId = '949cdc90-a5af-47a4-82d4-e1bd68c381b5'
+  const user = { type: 'user', message: { role: 'user', content: 'a queued message' }, uuid: inputId }
+  state.noteSent(inputId)
+  assert.deepEqual(state.accept(lifecycle(inputId, 'queued')).events, [])
+  assert.deepEqual(state.accept(line(user)).events, [])
+  assert.deepEqual(state.accept(line({ ...user, isReplay: true, uuid: '949cdc90-a5af-47a4-82d4-e1bd68c381b6' })).events,
+    [{ kind: 'user', text: 'a queued message' }])
+  assert.deepEqual(state.accept(line({ ...user, isReplay: true })).events,
+    [{ kind: 'user', text: 'a queued message', inputId }])
+})
+
 test('a follow-up folded into the running turn ends with that one result', () => {
   const state = createClaudeStreamState(projector)
   state.noteSent('u-1')
