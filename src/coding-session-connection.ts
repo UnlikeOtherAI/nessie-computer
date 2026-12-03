@@ -93,6 +93,7 @@ export const createCodingSessionConnection = (input: {
       }
       const active = () => current === target
       return {
+        active,
         heartbeatGuard: () => {
           const before = revocations
           return () => active() && revocations === before

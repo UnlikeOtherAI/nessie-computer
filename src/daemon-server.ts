@@ -192,7 +192,7 @@ export const serveExecutor = async (
     })
     const readSoftware = heartbeatSoftwareReader()
     const heartbeat = createNonOverlappingExecutorTask(async () => {
-      const attempt = beginCodingSessionHeartbeat(toolbox, live)
+      let inFlight: ReturnType<typeof beginCodingSessionHeartbeat> | undefined
       try {
         const software = await readSoftware()
         if (software?.canInstall && software.draining !== undefined) {
@@ -201,7 +201,10 @@ export const serveExecutor = async (
         }
         // Closing never delays the next heartbeat: it runs beside it, serialised on its own,
         // and every heartbeat retries whatever an earlier one could not carry out.
-        const report = reportForServer(tools().localMcp.current(), ownerRequestsGate.understood())
+        const attempt = beginCodingSessionHeartbeat(toolbox, live)
+        inFlight = attempt
+        const report = attempt.current()
+          ? reportForServer(tools().localMcp.current(), ownerRequestsGate.understood()) : undefined
         const close = await heartbeatExecutor(
           attempt.state, report, async (allowed) => {
             await attempt.accepted(allowed)
@@ -218,6 +221,7 @@ export const serveExecutor = async (
         void attempt.close(close).catch(() => undefined)
         await liveApply.retry().catch(() => undefined)
       } catch (error) {
+        const attempt = inFlight ?? beginCodingSessionHeartbeat(toolbox, live)
         if (!await attempt.failed(error, async () => {
           monitor.connected(false)
           await reportConnecting(true)

@@ -20,6 +20,7 @@ import {
   DISCONNECT_CLOSE_MS,
   withDaemonSupervisor,
 } from '../src/coding-sessions-daemon.js'
+import { createCodingSessionConnection } from '../src/coding-session-connection.js'
 import { ownerRequestsLeaseIsLive } from '../src/coding-session/owner-requests-lease.js'
 import { executeExecutorCommand, heartbeatExecutor } from '../src/daemon.js'
 import { createLocalMcpReporter } from '../src/local-mcp-report.js'
@@ -454,6 +455,37 @@ test('hosts may ask the owner only while the reviewed facts say so and this conn
     await start(facts).connectionHealthy()
     assert.equal(await ownerRequestsLeaseIsLive(stateDir), false, 'a review without owner answers withdraws the live lease')
   } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('queued heartbeat close instructions expire with their bridge generation', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nessie-bridge-generation-'))
+  const connection = createCodingSessionConnection({ log: () => undefined })
+  const busy = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const seen: string[] = []
+  const sessions = { ...recording().sessions,
+    callTool: async (_server: string, tool: string) => {
+      seen.push(tool)
+      started.resolve()
+      await busy.promise
+      return { success: true, content: [{ text: '{"sessions":[]}' }] }
+    },
+  }
+  try {
+    const daemon = createCodingSessionsDaemon({ executorId, commandRules, facts, sessions, connection,
+      servers: [bridgeSpec(join(dir, 'coding-sessions.json'))] })
+    const report = daemon.report()
+    await started.promise
+    const close = daemon.close([{ ownerKey: codingSessionOwnerKey(executorId, { agentId, actorUserId }), reason: 'lease_ended' }])
+    createCodingSessionsDaemon({ executorId, commandRules, facts: undefined, sessions, connection, servers: [] })
+    busy.resolve()
+    await Promise.all([report, close])
+    assert.deepEqual(seen, ['session_list_all'])
+  } finally {
+    busy.resolve()
+    await connection.stop()
     await rm(dir, { recursive: true, force: true })
   }
 })

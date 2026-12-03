@@ -347,7 +347,7 @@ export const createCodingSessionsDaemon = (input: {
     connectionHealthy: health.connectionHealthy,
     ownerRequestsChanged: health.ownerRequestsChanged,
     close: (instructions) => serially(async () => {
-      if (!bridge) return
+      if (!bridge || !health.active()) return
       // The heartbeat lists every close the API still has open, and absent
       // means none. One it no longer lists is done, a day old, or withdrawn by
       // the owner's relaunch — whose new session a retried owner-wide close
@@ -367,6 +367,7 @@ export const createCodingSessionsDaemon = (input: {
         }
       }
       for (const [key, entry] of pending) {
+        if (!health.active()) return
         const closed = await daemonCall('session_close_all', {
           ownerKey: entry.ownerKey, reason: entry.reason, ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
         })
