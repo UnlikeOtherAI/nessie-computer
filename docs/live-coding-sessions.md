@@ -141,8 +141,11 @@ settled requests age out as new ones settle. A request ends unanswered with:
 | `expired` | `executor_restarted` | no host is alive to answer it (read time), or a new host found it on disk |
 | `expired` | `answer_unreadable` | its answer reached the host sealed for another host's key |
 
-Time a turn spends waiting on its owner does not count against
-`maxTurnMinutes`.
+Owners can set `maxLiveSessionsPerOwner` and `maxTurnMinutes` when configuring
+coding sessions. A new review records each omitted limit as `null`. An older
+review keeps its three-session and 45-minute defaults until the owner applies
+a new configuration. Time spent waiting on the owner is excluded from the
+turn limit. The host still ends an idle provider after `idleMinutes`.
 
 ### What an approval may reach
 

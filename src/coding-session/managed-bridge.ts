@@ -259,17 +259,19 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const offered = offeredCodingAgents(loaded.config)
     if (typeof agent !== 'string' || !offered.includes(agent)) invalidArguments(`agent must be one of: ${offered.join(', ')}.`)
     const target = agent === 'terminal' ? await terminalTarget(value, commandRules) : await structuredTarget(value, agent)
-    const live = []
-    for (const meta of await listSessionMetas(stateDir)) {
-      if (meta.ownerKey !== ownerKey) continue
-      const paths = codingSessionPaths(stateDir, meta.sessionId)
-      if (codingSessionIsLive((await deriveCodingStatus(paths, await readState(paths))).status)) live.push(meta)
-    }
-    if (live.length >= loaded.config.maxLiveSessionsPerOwner) {
-      throw new CodingBridgeError(
-        'coding_session_quota_exceeded',
-        `You already have ${live.length} open coding sessions on this machine, the most it allows. Close one first.`,
-      )
+    if (loaded.config.maxLiveSessionsPerOwner !== null) {
+      let live = 0
+      for (const meta of await listSessionMetas(stateDir)) {
+        if (meta.ownerKey !== ownerKey) continue
+        const paths = codingSessionPaths(stateDir, meta.sessionId)
+        if (codingSessionIsLive((await deriveCodingStatus(paths, await readState(paths))).status)) live += 1
+      }
+      if (live >= loaded.config.maxLiveSessionsPerOwner) {
+        throw new CodingBridgeError(
+          'coding_session_quota_exceeded',
+          `You already have ${live} open coding sessions on this machine, the most it allows. Close one first.`,
+        )
+      }
     }
     const original = authority ? await claimManagedStart(stateDir, authority, effect) : undefined
     if (original?.replay) { await effect?.consume(); return original.replay }

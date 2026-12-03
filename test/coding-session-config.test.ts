@@ -26,9 +26,9 @@ const minimal = (overrides: Record<string, unknown> = {}) => ({
 
 test('defaults are filled in, so the digest covers what actually runs', () => {
   const config = normalizeCodingSessionsConfig(minimal())
-  assert.equal(config.maxLiveSessionsPerOwner, 3)
+  assert.equal(config.maxLiveSessionsPerOwner, null)
   assert.equal(config.idleMinutes, 30)
-  assert.equal(config.maxTurnMinutes, 45)
+  assert.equal(config.maxTurnMinutes, null)
   assert.equal(config.maxBudgetUsd, undefined)
   assert.deepEqual(config.agentEnv, { inheritUserSession: true, pass: [], set: {} })
   assert.deepEqual(config.agents.claude, { command: ['/usr/local/bin/claude'], args: [], allowedTools: [], disallowedTools: [] })
@@ -92,6 +92,8 @@ test('an older build\'s terminal program still loads with its reviewed digest, a
     const loaded = await loadCodingSessionsConfig(configPath)
     // What the build that wrote it computed, and what its descriptor was signed with.
     assert.equal(loaded.digest, LEGACY_TERMINAL_DIGEST)
+    assert.equal(loaded.config.maxLiveSessionsPerOwner, 3)
+    assert.equal(loaded.config.maxTurnMinutes, 45)
     assert.deepEqual(loaded.config.agents.terminal, {
       command: ['/usr/bin/claude'], args: ['--verbose'], allowedTools: [], disallowedTools: [],
     }, 'the older normalised form, so the digest a person reviewed is unchanged')

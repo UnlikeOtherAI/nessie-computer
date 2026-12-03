@@ -146,7 +146,7 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
     let probed = false
     const observed: { running: boolean; busy: boolean }[] = []
     const context: AgentDriverContext = {
-      agent: { command: [process.execPath, SCRIPTED_AGENT], args: [], allowedTools: [], disallowedTools: [] },
+      agent: { command: [process.execPath, SCRIPTED_AGENT], args: ['--approve-for-me'], allowedTools: [], disallowedTools: [] },
       control: createCodingProcessControl(process.platform, {
         jobHelper: process.platform === 'win32' ? codingJobHelper() : undefined,
       }),
@@ -187,6 +187,11 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
     await driver.send('after idle', 'u-4')
     await waitUntil(async () => state.turn === 4 && state.status === 'waiting_for_input' ? true : undefined,
       40_000, 'resumed turn')
+    const threads = (await readFile(join(dir, 'agents.jsonl'), 'utf8')).trim().split('\n')
+      .map(line => JSON.parse(line)).filter(entry => entry.event === 'thread')
+    assert.deepEqual(threads.map(entry => [entry.resume, entry.sandbox, entry.approvalPolicy, entry.approvalsReviewer]), [
+      [false, 'workspace-write', 'on-request', 'auto_review'], [true, 'workspace-write', 'on-request', 'auto_review'],
+    ])
     await driver.send('#sleep=1000 interrupt this turn', 'u-5')
     await driver.interrupt('person')
     await waitUntil(async () => state.status === 'interrupted' ? true : undefined, 10_000, 'early interrupt')

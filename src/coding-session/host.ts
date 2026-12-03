@@ -431,7 +431,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   // limit applies, and it ends when its program exits or the session closes.
   const enforceLimits = async (): Promise<void> => {
     const now = Date.now()
-    const limitMs = loaded.config.maxTurnMinutes * 60_000
+    const limitMs = loaded.config.maxTurnMinutes === null ? Infinity : loaded.config.maxTurnMinutes * 60_000
     if (pendingInterrupt) {
       // A new turn is not the one interrupted; a follow-up folded into that one is.
       if (!driver?.busy() || state.turn !== pendingInterrupt.turn) {

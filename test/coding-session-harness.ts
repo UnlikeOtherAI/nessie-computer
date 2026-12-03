@@ -164,7 +164,8 @@ export const createCodingHarness = async (options: {
       roots: [{ name: 'work', path: options.rootsInsideState ? configDir : root }],
       agents: { claude: agent, codex: agent },
       idleMinutes: 5,
-      maxTurnMinutes: 10,
+      maxLiveSessionsPerOwner: null,
+      maxTurnMinutes: null,
       ...options.codingSessions,
       agentEnv: {
         ...agentEnv,
