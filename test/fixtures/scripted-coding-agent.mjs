@@ -227,6 +227,7 @@ if (argv.includes('app-server')) {
     if (method === 'initialize') reply(id, { userAgent: 'scripted' })
     else if (profile && method === 'model/list') reply(id, { nextCursor: null,
       data: [{ model: profile.model, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] })
+    else if (profile && method === 'account/rateLimits/read' && profile.quotaTimeout) return
     else if (profile && method === 'account/rateLimits/read' && profile.quotaError) {
       send({ id, error: { code: -1, message: 'Quota unavailable' } })
     } else if (profile && method === 'account/rateLimits/read') reply(id, {

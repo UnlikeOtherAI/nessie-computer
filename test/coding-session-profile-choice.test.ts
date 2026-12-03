@@ -146,9 +146,11 @@ test('a managed start ranks eligible profiles on the computer and keeps its conn
     assert.equal(resumed.resolvedModel, 'role-model-resolved')
     assert.ok((await harness.agents()).some(row => row.event === 'profile-thread' && row.method === 'thread/resume'
       && row.name === 'fixture-second' && row.threadId === prior.threadId))
+    await setUsage(2, 0, { quotaTimeout: true })
     const one = await harness.call('session_start', { agent: 'codex', root: 'work', model: 'different-model',
       effort: 'high', prompt: 'A role offered by only one route' })
     assert.equal(one.body.connectionSelection, 'only_eligible')
+    await setUsage(2, 0)
     await setUsage(0, null)
     const uncertain = await harness.call('session_start', { agent: 'codex', root: 'work', model: 'role-model',
       effort: 'high', prompt: 'A comparison has incomplete readings' })

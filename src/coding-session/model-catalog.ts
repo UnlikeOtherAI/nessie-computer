@@ -159,16 +159,17 @@ export const readProviderCatalog = async (
   }
   const rpc = new CodexRpc(program, env, { prefix, timeoutMs: 3_000 })
   try {
+    const entries = await readCodexModelPages((method, params) => rpc.call(method, params))
     if (configured.accountProfiles) {
-      const account = await rpc.call('account/read', {})
+      const account = await rpc.call('account/read', { refreshToken: false })
       if (!record(account) || !record(account.account) || account.account.type !== 'chatgpt') return UNKNOWN
       if (observe) {
+        // Optional quota comes last. Its timeout may close the metadata process.
         const limits = await rpc.call('account/rateLimits/read', null).catch(() => null)
         const reading = codexSubscription(account, limits, checkedAt, { signedIn: true })
         observe(codexProfileObservation(account, limits, reading))
       }
     }
-    const entries = await readCodexModelPages((method, params) => rpc.call(method, params))
     return projectCodingModels(agent, entries, configured)
   } finally { rpc.close() }
 }
