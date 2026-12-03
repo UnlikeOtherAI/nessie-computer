@@ -2,6 +2,7 @@ import { SessionEffectRefused, type SessionEffectAuthority } from './session-eff
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { CodingModelIdSchema } from '@nessie/executor-protocol'
 
 import {
   agentFailureReason,
@@ -12,7 +13,7 @@ import {
   type AgentDriverContext,
   type AgentProcess,
 } from './agent-process.js'
-import { CodexAppConnection, type CodexServerRequest } from './codex-app-connection.js'
+import { CodexAppConnection, CodexRequestFailed, type CodexServerRequest } from './codex-app-connection.js'
 import { codexAppServerArguments, codexPolicy, createCodexTurnState, type CodexSignals } from './codex-adapter.js'
 import { planCodexRequest } from './codex-requests.js'
 import { CODING_EVENT_LIMITS } from './projection.js'
@@ -76,6 +77,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   let turnActive = false
   let turnBeginning = false
   let turnId: string | undefined
+  let threadModel: string | undefined
   let interrupt: { reason?: string; sent: boolean; effect?: SessionEffectAuthority } | undefined
   let closing = false
   let ending = false
@@ -106,15 +108,17 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
 
   const finishTurn = async (ended: NonNullable<CodexSignals['turnEnded']>): Promise<void> => {
     const { status, ...result } = ended
+    const model = context.state().resolvedModel
+    const lastResult = { ...result, ...(model ? { resolvedModel: model } : {}) }
     // Whatever Codex still asked belongs to the turn that just ended.
     await withdrawAsked('expired', 'turn_ended')
     turnActive = false
     turnId = undefined
-    context.emit({ kind: 'result', ...result })
+    context.emit({ kind: 'result', ...lastResult })
     const interrupted = status === 'interrupted' || interrupt !== undefined
     context.update({
       status: closing ? 'closed' : interrupted ? 'interrupted' : 'waiting_for_input',
-      reason: interrupted ? interrupt?.reason : undefined, lastResult: result, turnStartedAt: undefined,
+      reason: interrupted ? interrupt?.reason : undefined, lastResult, turnStartedAt: undefined,
     })
     interrupt = undefined
     if (closing || queue.length === 0) return
@@ -180,6 +184,11 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     const { notification, request } = rpc?.accept(line) ?? {}
     if (request) await serve(request)
     if (!notification) return
+    if (notification.method === 'model/rerouted' && turnActive && notification.params.threadId === threadId
+      && (turnId === undefined || notification.params.turnId === turnId)) {
+      const resolvedModel = CodingModelIdSchema.safeParse(notification.params.toModel).data
+      if (resolvedModel) context.update({ resolvedModel })
+    }
     const item = notification.params.item
     const started = notification.method === 'item/started' && record(item) && item.type === 'fileChange'
     if (started && typeof item.id === 'string') {
@@ -281,10 +290,18 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
         throw new AgentStartError('agent_session_id_invalid')
       }
       threadId = thread.id
+      threadModel = CodingModelIdSchema.safeParse(record(answer) ? answer.model : undefined).data
+      context.update({ providerFailure: undefined, resolvedModel: threadModel })
       if (!state.agentSessionStarted) context.update({ agentSessionId: thread.id, agentSessionStarted: true })
     } catch (error) {
       await stop()
       if (error instanceof AgentStartError || error instanceof SessionEffectRefused) throw error
+      const providerReason = error instanceof CodexRequestFailed
+        ? context.projector.line(error.providerReason, CODING_EVENT_LIMITS.system) : ''
+      if (providerReason) {
+        context.update({ providerFailure: providerReason })
+        context.emit({ kind: 'system', subtype: 'error', message: providerReason })
+      }
       throw new AgentStartError(resumeFailed(error) ? 'agent_resume_failed' : agentFailureReason(spawned.stderrTail()))
     }
   }
@@ -311,7 +328,8 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       if (closing || !rpc || !threadId) return
       const state = context.state()
       context.emit({ kind: 'user', text: context.projector.text(text, CODING_EVENT_LIMITS.user) })
-      context.update({ status: 'working', reason: undefined, turn: state.turn + 1, turnStartedAt: new Date().toISOString() })
+      context.update({ status: 'working', reason: undefined, turn: state.turn + 1, resolvedModel: threadModel,
+        turnStartedAt: new Date().toISOString() })
       turn.begin()
       turnActive = true
       // The session's chosen effort rides every turn: the app server applies it to this turn and the
@@ -319,8 +337,12 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       const answer = await rpc.request('turn/start', {
         threadId, input: [{ type: 'text', text, text_elements: [] }],
         ...(context.agent.effort === undefined ? {} : { effort: context.agent.effort }),
-      }, effect).catch(error => {
+      }, effect).catch(async error => {
         if (error instanceof SessionEffectRefused) throw error
+        if (turnActive && error instanceof CodexRequestFailed && error.providerReason) {
+          await finishTurn({ status: 'failed', text: context.projector.text(error.providerReason, CODING_EVENT_LIMITS.result),
+            isError: true, subtype: 'error', permissionDenials: [] })
+        }
         return undefined
       })
       if (!answer) {

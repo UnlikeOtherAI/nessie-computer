@@ -83,6 +83,8 @@ export const codingBridgeTools = (loaded: LoadedCodingSessionsConfig) => {
             description: 'Claude Code and Codex only: one of the efforts session_list allows for the agent; '
               + 'the CLI\'s own default when absent.',
           },
+          selectionReason: { type: 'string', maxLength: 500,
+            description: 'Why the chosen model and effort suit this task, based on the computer’s catalog.' },
         },
       },
     },

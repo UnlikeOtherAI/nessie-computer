@@ -37,6 +37,14 @@ const agent: CodingAgentConfig = {
   allowedTools: ['Bash(git *)', 'Bash(pnpm *)'], disallowedTools: ['WebFetch'], model: 'opus',
 }
 
+test('Claude retains the projected provider reason when a previously listed model is denied', () => {
+  const stream = createClaudeStreamState(projector)
+  const answer = stream.accept(result({ subtype: 'error_during_execution', is_error: true,
+    result: 'Provider request failed.', errors: ['Selected model is unavailable for this account.'] }))
+  assert.equal(answer.turnFinished?.isError, true)
+  assert.equal(answer.turnFinished?.text, 'Selected model is unavailable for this account.')
+})
+
 test('the argv is the verified stream-json invocation, with the reviewed power passed through', () => {
   const mcpServer = { name: 'nessie_session', command: '/opt/nessie-executor', args: ['serve-session-secrets'] }
   const argv = claudeArguments(agent, { sessionId: 'uuid-1', resume: false, maxBudgetUsd: 20, mcpServer })

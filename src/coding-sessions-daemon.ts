@@ -144,6 +144,7 @@ export type CodingSessionsDaemon = {
   shutdown: () => Promise<void>
   /** The open sessions for the local-MCP report, or undefined when the bridge could not say. */
   report: () => Promise<ExecutorCodingSessionSummary[] | undefined>
+  modelCatalog: () => Promise<import('@nessie/executor-protocol').ExecutorCodingModelCatalog | undefined>
   /** The file every session host replaces when a session changes, or undefined without a bridge. */
   changeMarker: () => string | undefined
   /**
@@ -389,6 +390,10 @@ export const createCodingSessionsDaemon = (input: {
       if (optedIn) await serially(async () => { await daemonCall('session_close_all', { reason: 'daemon_shutdown' }) })
     },
     report: () => sessionReport('session_list_all'),
+    modelCatalog: async () => {
+      const result = await daemonCall('session_model_catalog', {})
+      return ExecutorCodingModelCatalogSchema.safeParse(result?.modelCatalog).data
+    },
     changeMarker: () => changeMarker,
     refreshExisting: async () => {
       if (!bridge || !input.facts?.existingSessions) return false

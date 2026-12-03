@@ -2,6 +2,7 @@ import {
   EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
   EXECUTOR_KELPIE_MCP_SERVER_NAME,
   ExecutorLocalMcpReportSchema,
+  type ExecutorCodingModelCatalog,
   type ExecutorCodingSessionSummary,
   type ExecutorLocalMcpReport,
   type ExecutorLocalMcpStatus,
@@ -35,12 +36,14 @@ export type LocalMcpReporter = {
 export type CodingSessionsReport = () => Promise<ExecutorCodingSessionSummary[] | undefined>
 
 type DescribeKelpie = typeof describeKelpie
+type CodingModelReport = () => Promise<ExecutorCodingModelCatalog | undefined>
 
 const statusForServer = async (
   spec: ExecutorLocalMcpServer,
   sessions: ExecutorMcpSessionManager,
   codingSessions: CodingSessionsReport | undefined,
   describe: DescribeKelpie,
+  codingModelCatalog: CodingModelReport | undefined,
 ): Promise<ExecutorLocalMcpStatus> => {
   const observedAt = new Date().toISOString()
   const probe = await sessions.probe(spec.name)
@@ -58,8 +61,11 @@ const statusForServer = async (
   if (spec.name === EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME && codingSessions) {
     // Titles, statuses and owners only — never a transcript. A bridge that
     // could not answer leaves the field absent, which reads "not asked".
-    const open = await codingSessions().catch(() => undefined)
-    return open === undefined ? base : { ...base, codingSessions: open }
+    const [open, models] = await Promise.all([
+      codingSessions().catch(() => undefined), codingModelCatalog?.().catch(() => undefined),
+    ])
+    return { ...base, ...(open === undefined ? {} : { codingSessions: open }),
+      ...(models === undefined ? {} : { codingModelCatalog: models }) }
   }
   if (spec.name !== EXECUTOR_KELPIE_MCP_SERVER_NAME) return base
   // Only Kelpie is enumerated, because only Kelpie states a contract for what
@@ -89,6 +95,7 @@ export const createLocalMcpReporter = (
   sessions: ExecutorMcpSessionManager,
   options: {
     codingSessions?: CodingSessionsReport
+    codingModelCatalog?: CodingModelReport
     describe?: DescribeKelpie
     intervalMs?: number
     now?: () => number
@@ -103,7 +110,9 @@ export const createLocalMcpReporter = (
     // Servers are probed in parallel: one Kelpie taking its full discovery
     // timeout must not delay the answer about an unrelated server.
     const statuses = await Promise.all(
-      servers.map(async (spec) => statusForServer(spec, sessions, options.codingSessions, describe)),
+      servers.map(spec => statusForServer(
+        spec, sessions, options.codingSessions, describe, options.codingModelCatalog,
+      )),
     )
     const report = ExecutorLocalMcpReportSchema.parse(statuses)
     last = report

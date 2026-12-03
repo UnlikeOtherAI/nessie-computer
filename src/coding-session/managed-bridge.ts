@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { ExecutorCodingSessionCloseSchema, type PersonalInferenceAuthority,
   type ExecutorCodingSessionAuthority } from '@nessie/executor-protocol'
 import { listManagedSessions } from './managed-session-list.js'
+import { createCodingModelCatalog } from './model-catalog.js'
 import { claimManagedStart, recordManagedStartOutcome, reconcileManagedStart } from './managed-session-start.js'
 import { managedSessionEvidence, preparedManagedSessionAuthority, originalManagedEffectScope,
   readSessionPairingSource, requireManagedSessionEvidence } from './session-authority.js'
@@ -58,7 +59,7 @@ import { composeCodingStatus, deriveCodingStatus } from './status.js'
 import { costOf, reportCodingSessions } from './session-report.js'
 import { readSessionScreen, sessionScreenText } from './session-view.js'
 import { terminalLaunch } from './terminal-launch.js'
-import { startChoice, type CodingSessionChoice } from './session-choice.js'
+import { startDiscoveredChoice, type CodingSessionChoice } from './session-choice.js'
 import {
   codingSessionIsLive,
   type CodingAgentName,
@@ -128,9 +129,11 @@ const exitOf = (state: CodingSessionState | undefined): { exitCode?: number } =>
 /** Where a new session runs, what it is first given, and the model and effort it chose. */
 type StartTarget = {
   rootName: string; path: string; title: string; prompt: string; command?: string[]; cwd?: string
+  selectionReason?: string
 } & CodingSessionChoice
 
 export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Promise<CodingBridge> => {
+  const modelCatalog = createCodingModelCatalog(loaded)
   const reviewed = codingSessionsDigestMatches(loaded)
   const rootSet: CodingRootSet = await resolveCodingRoots(
     reviewed ? loaded : { ...loaded, config: { ...loaded.config, roots: [] } },
@@ -211,14 +214,16 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
 
   /** Claude Code and Codex: a task, in a folder inside one of the reviewed roots, with a model and effort allowed. */
   const structuredTarget = async (value: unknown, agent: StructuredCodingAgentName): Promise<StartTarget> => {
-    const args = argumentsFor(value, ['agent', 'root', 'path', 'prompt', 'title', 'model', 'effort'])
-    const choice = startChoice(agent, loaded.config.agents[agent]!, args)
+    const args = argumentsFor(value, ['agent', 'root', 'path', 'prompt', 'title', 'model', 'effort', 'selectionReason'])
     const root = findCodingRoot(rootSet, args.root)
     const path = normalizeCodingPath(args.path)
     await resolveCodingFolder(root, path)
     const prompt = requiredText(args.prompt, 'prompt', 32_000)
     const title = args.title === undefined ? titleFrom(prompt) : requiredText(args.title, 'title', 120).trim()
-    return { rootName: root.name, path, title, prompt, ...choice }
+    const selectionReason = args.selectionReason === undefined ? undefined
+      : rootSet.rewriter.rewrite(requiredText(args.selectionReason, 'selectionReason', 500))
+    const choice = await startDiscoveredChoice(agent, loaded.config.agents[agent]!, args, modelCatalog)
+    return { rootName: root.name, path, title, prompt, ...choice, ...(selectionReason ? { selectionReason } : {}) }
   }
 
   /** A terminal: the program the agent names, when this computer's command rules permit it, in any folder. */
@@ -282,6 +287,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       ...(target.command ? { command: target.command, cwd: target.cwd! } : {}),
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
+      ...(target.selectionReason ? { selectionReason: target.selectionReason } : {}),
     }
     const created = await createJsonExclusive(paths.meta, meta, effect)
     if (authority && !created) throw new CodingBridgeError('coding_session_start_outcome_unknown',
@@ -296,6 +302,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const result = { sessionId, status: 'starting', agent, ...(target.command ? {} : { root: rootName, path }), title,
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
+      ...(target.selectionReason ? { selectionReason: target.selectionReason } : {}),
       ...(authority ? { startPhase: 'request_and_host_created' } : {}),
       ...(meta.originalManagedStart
         ? { startEvidence: managedSessionEvidence(meta.originalManagedStart, sessionId, ownerKey) } : {}) }
@@ -451,6 +458,12 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         const effectScope = originalManagedEffectScope(meta)
         const effect = effectScope
           ? new SessionEffectAuthority(dirname(loaded.configPath), effectScope, meta.codingSessionReference) : undefined
+        if (tool === 'session_model_catalog') {
+          daemonOnly(meta)
+          requireReviewedConfig()
+          argumentsFor(args, [])
+          return { modelCatalog: await modelCatalog() }
+        }
         const system = meta.daemonControl && ['session_close_all', 'session_list_all', 'session_inventory'].includes(tool)
         if (!system) await readSessionPairingSource(dirname(loaded.configPath), meta.sessionPairingSource)
         if (meta.sessionPairingSource?.kind === 'bound' && !authority
@@ -473,8 +486,9 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
           }
         }
         if (tool === 'session_list') {
-          argumentsFor(args, authority ? ['provider', 'cursor', 'search'] : [])
-          return await listManagedSessions(loaded, rootSet, ownerKey, authority)
+          argumentsFor(args, authority ? ['provider', 'cursor', 'search', 'managedOnly'] : [])
+          const listed = await listManagedSessions(loaded, rootSet, ownerKey, authority)
+          return { ...listed, modelCatalog: await modelCatalog(true) }
         }
         if (tool === 'session_start') {
           return await start(args, ownerKey, commandId, meta.commandRules, meta.personalAuthority, authority, effect)

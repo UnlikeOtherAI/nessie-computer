@@ -50,11 +50,11 @@ const EXECUTOR_MARKERS = [
 
 const LOGIN_SHELL_MARKER = '__NESSIE_LOGIN_ENVIRONMENT__'
 
-export type CommandOutcome = { code: number | null; missing: boolean; stdout: string }
+export type CommandOutcome = { code: number | null; missing: boolean; stdout: string; stderr?: string }
 
 export type CommandRunner = (
   file: string, args: string[],
-  options?: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number; maxBytes?: number },
+  options?: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number; maxBytes?: number; captureStderr?: boolean },
 ) => Promise<CommandOutcome>
 
 const runResolved: CommandRunner = (file, args, options = {}) => new Promise((settle) => {
@@ -64,12 +64,13 @@ const runResolved: CommandRunner = (file, args, options = {}) => new Promise((se
     timeout: options.timeoutMs ?? 15_000,
     windowsHide: true,
     maxBuffer: options.maxBytes ?? 4 * 1024 * 1024,
-  }, (error, stdout) => {
+  }, (error, stdout, stderr) => {
     const failure = error as (NodeJS.ErrnoException & { code?: number | string }) | null
     settle({
       code: failure ? typeof failure.code === 'number' ? failure.code : null : 0,
       missing: failure?.code === 'ENOENT',
       stdout: String(stdout ?? ''),
+      ...(options.captureStderr ? { stderr: String(stderr ?? '') } : {}),
     })
   })
 })

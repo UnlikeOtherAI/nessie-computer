@@ -59,6 +59,8 @@ can. Allow programs you trust. [How access works](https://github.com/UnlikeOther
   also retires proven stale process locks for active Windows accounts.
   [Troubleshooting](docs/wiki/Troubleshooting.md#windows-says-the-command-line-tool-did-not-answer-in-time)
 - **Coding sessions.** Claude Code and Codex sessions stay available between tool calls.
+  Nessie reads the model and thinking-effort choices from the signed-in CLI
+  and applies the computer owner’s reviewed limits.
   A Windows app update or team-connection shutdown can interrupt them; history is kept.
   [Session recovery](docs/wiki/Troubleshooting.md#a-coding-session-stops-while-idle-on-windows)
   Agents pick the model and thinking effort from the ones you allow.

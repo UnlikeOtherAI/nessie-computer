@@ -48,6 +48,8 @@ export type CodingAgentConfig = {
   model?: string
   /** Further models a session's start may choose, beside `model`. */
   models?: string[]
+  /** The owner explicitly permits provider-advertised choices when no list is set. */
+  discoverModels?: true
   /** The thinking efforts a session's start may choose; `DEFAULT_CODING_EFFORTS` when unset. */
   efforts?: CodingEffort[]
 }
@@ -175,8 +177,10 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
   const where = `codingSessions.agents.${name}`
   if (!record(value)) return refuse(`${where} must be an object.`)
   onlyKeys(value, name === 'claude'
-    ? ['command', 'args', 'permissionMode', 'allowedTools', 'disallowedTools', 'model', 'models', 'efforts']
-    : name === 'terminal' ? ['command', 'args'] : ['command', 'args', 'model', 'models', 'efforts'], where)
+    ? ['command', 'args', 'permissionMode', 'allowedTools', 'disallowedTools',
+      'model', 'models', 'efforts', 'discoverModels']
+    : name === 'terminal' ? ['command', 'args']
+      : ['command', 'args', 'model', 'models', 'efforts', 'discoverModels'], where)
   const command = stringList(value.command, `${where}.command`, 8, 4_096)
   if (command.length === 0) refuse(`${where}.command names the program to run.`)
   // Fixed npm .cmd forwarders resolve to an executable at launch; arbitrary shell scripts do not.
@@ -201,6 +205,9 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
   if (value.model !== undefined && (typeof value.model !== 'string' || !MODEL_NAME.test(value.model))) {
     refuse(`${where}.model must be a model name or alias.`)
   }
+  if (value.discoverModels !== undefined && typeof value.discoverModels !== 'boolean') {
+    refuse(`${where}.discoverModels must be true or false.`)
+  }
   const choices = name === 'terminal' ? {} : agentChoiceLists(name, value, where)
   return {
     command,
@@ -209,6 +216,7 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
     allowedTools: stringList(value.allowedTools, `${where}.allowedTools`, 64, 200),
     disallowedTools: stringList(value.disallowedTools, `${where}.disallowedTools`, 64, 200),
     ...(value.model === undefined ? {} : { model: value.model as string }),
+    ...(value.discoverModels === true ? { discoverModels: true } : {}),
     ...choices,
   }
 }
@@ -382,6 +390,7 @@ export const codingSessionsConfigInput = (config: CodingSessionsConfig): unknown
     } : {}),
     ...(agent.model !== undefined ? { model: agent.model } : {}),
     ...(agent.models !== undefined ? { models: agent.models } : {}),
+    ...(agent.discoverModels === true ? { discoverModels: true } : {}),
     ...(agent.efforts !== undefined ? { efforts: agent.efforts } : {}),
   }])),
 })
