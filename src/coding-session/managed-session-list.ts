@@ -31,6 +31,7 @@ export const listManagedSessions = async (
       ...(meta.effort === undefined ? {} : { effort: meta.effort }), root: meta.rootName,
       ...(state?.resolvedModel === undefined ? {} : { resolvedModel: state.resolvedModel }),
       ...(meta.selectionReason === undefined ? {} : { selectionReason: meta.selectionReason }),
+      ...(meta.profilePin ? { connectionSelection: meta.profilePin.selection } : {}),
       ...(observed ? { lastTurnModel: observed.resolvedModel,
         lastTurnDurationMs: observed.durationMs, lastTurnCostUsd: observed.costUsd } : {}),
       path: meta.path, turn: state?.turn ?? 0, updatedAt: state?.updatedAt ?? meta.createdAt })

@@ -24,6 +24,19 @@ const file = (agents: Record<string, unknown>) => ({
   codingSessions: { roots: [{ name: 'nessie', path: join(tmpdir(), 'nessie-root') }], agents },
 })
 
+test('CLI profile directories are reviewed locally and never published in capability facts', () => {
+  const accountProfiles = ['private-home-a', 'private-home-b'].map(name => join(tmpdir(), name))
+  const single = normalizeCodingSessionsConfig(file({ codex: { command: ['codex'] } }))
+  const pool = normalizeCodingSessionsConfig(file({ codex: { command: ['codex'], accountProfiles } }))
+  const digest = codingSessionsConfigDigest(pool)
+  assert.notEqual(digest, codingSessionsConfigDigest(single))
+  assert.deepEqual(normalizeCodingSessionsConfig({ codingSessions: codingSessionsConfigInput(pool) }), pool)
+  assert.doesNotMatch(JSON.stringify(codingSessionsFacts(pool, digest)), /private-home|accountProfiles/u)
+  assert.throws(() => normalizeCodingSessionsConfig(file({
+    codex: { command: ['codex'], accountProfiles: ['relative'] },
+  })))
+})
+
 test('a file that names no models or efforts keeps the digest it was reviewed with', () => {
   const older = normalizeCodingSessionsConfig(file({ claude: { command: ['/usr/local/bin/claude'], model: 'opus' } }))
   assert.deepEqual(older.agents.claude, {

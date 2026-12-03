@@ -1,5 +1,6 @@
 import {
-  CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE, CodingModelIdSchema, type ExecutorCodingModelCatalog,
+  CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE, CodingModelIdSchema,
+  type ExecutorCodingModel, type ExecutorCodingModelCatalog,
 } from '@nessie/executor-protocol'
 import { CodingBridgeError, invalidArguments } from './bridge-tools.js'
 import { codingAgentChoices, type CodingAgentConfig, type CodingEffort } from './config.js'
@@ -44,18 +45,33 @@ export const startChoice = (
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
 }
 
-/** Check before claiming or writing a start. Only a refusal here is safe to retry with a new choice. */
-export const startDiscoveredChoice = async (
+/** Check the owner's model and effort policy before probing any connection. */
+export const requestedCodingChoice = (
   agent: StructuredCodingAgentName, configured: CodingAgentConfig, args: Record<string, unknown>,
-  catalog: (refresh?: boolean) => Promise<ExecutorCodingModelCatalog>,
-): Promise<CodingSessionChoice> => {
+): CodingSessionChoice => {
   const policy = codingModelPolicy(configured)
   const model = policy.models === undefined
     ? (args.model === undefined ? undefined : CodingModelIdSchema.safeParse(args.model).data
       ?? invalidArguments('model must be a model ID from this computer’s catalog.'))
     : chosen(args.model, 'model', policy.models, agent)
   const effort = chosen(args.effort, 'effort', policy.efforts, agent) as CodingEffort | undefined
-  const selection = { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
+}
+
+export const offeredCodingModel = (models: readonly ExecutorCodingModel[], choice: CodingSessionChoice) => {
+  const row = choice.model === undefined ? models.find(entry => entry.isDefault)
+    : models.find(entry => entry.id === choice.model && entry.selectable)
+  return choice.effort && !row?.efforts?.some(entry => entry.level === choice.effort && entry.selectable !== false)
+    ? undefined : row
+}
+
+/** Check before claiming or writing a start. Only a refusal here is safe to retry with a new choice. */
+export const startDiscoveredChoice = async (
+  agent: StructuredCodingAgentName, configured: CodingAgentConfig, args: Record<string, unknown>,
+  catalog: (refresh?: boolean) => Promise<ExecutorCodingModelCatalog>,
+): Promise<CodingSessionChoice> => {
+  const selection = requestedCodingChoice(agent, configured, args)
+  const { model, effort } = selection
   const offered = (await catalog(true)).providers[agent]
   const reject = (): never => {
     throw new CodingBridgeError(CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE)
@@ -67,10 +83,10 @@ export const startDiscoveredChoice = async (
     if (!legacyCustom && (model || effort)) return reject()
     return selection
   }
-  const row = model === undefined ? offered.models.find(entry => entry.isDefault)
-    : offered.models.find(entry => entry.id === model && entry.selectable)
-  if (!row && (model || policy.defaultModel || effort)) return reject()
-  if (effort && !row?.efforts?.some(entry => entry.level === effort && entry.selectable !== false)) return reject()
+  const row = offeredCodingModel(offered.models, selection)
+  if (!row && (model || codingModelPolicy(configured).defaultModel || effort)) {
+    return reject()
+  }
   return selection
 }
 

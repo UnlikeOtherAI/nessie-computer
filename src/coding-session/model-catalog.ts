@@ -2,9 +2,12 @@ import { homedir } from 'node:os'
 import {
   CodingModelIdSchema, ExecutorCodingModelSchema, ExecutorCodingEffortSchema,
   type ExecutorCodingModel, type ExecutorCodingModelCatalog, type ExecutorCodingProviderCatalog,
+  type ExecutorSubscription,
 } from '@nessie/executor-protocol'
 import { probeClaudeAccount } from '../provider-process/claude-account.js'
 import { CodexRpc } from '../provider-process/codex-rpc.js'
+import { claudeSubscription, codexSubscription } from '../provider-process/cli-quota-projection.js'
+import { codingProfiles } from './profile-environment.js'
 import { buildAgentEnvironment, runCommand } from './agent-env.js'
 import { codingAgentChoices, type CodingAgentConfig, type LoadedCodingSessionsConfig } from './config.js'
 import { resolveProgramLaunch } from './program-launch.js'
@@ -114,9 +117,11 @@ const providerCommand = (agent: Agent, command: readonly string[]): boolean => {
       : /[/\\]@anthropic-ai[/\\]claude-code[/\\]cli\.js$/u).test(command[1]!)
 }
 
-const readProviderCatalog = async (
+export const readProviderCatalog = async (
   agent: Agent, configured: CodingAgentConfig, env: NodeJS.ProcessEnv,
+  observe?: (reading: ExecutorSubscription) => void,
 ): Promise<ExecutorCodingProviderCatalog> => {
+  const checkedAt = new Date().toISOString()
   const command = await resolveProgramLaunch(configured.command, env)
   if (!command) return { status: 'unavailable', reason: 'not_installed' }
   if (!providerCommand(agent, command)) return { status: 'unknown', reason: 'unsupported_interface' }
@@ -129,7 +134,21 @@ const readProviderCatalog = async (
     const account: unknown = JSON.parse(status.stdout)
     if (!record(account) || typeof account.loggedIn !== 'boolean') return UNKNOWN
     if (!account.loggedIn) return { status: 'unavailable', reason: 'signed_out' }
-    const { initialization } = await probeClaudeAccount(program, env, { prefix, usage: false })
+    if (configured.accountProfiles && (account.apiProvider !== 'firstParty' || account.authMethod !== 'claude.ai')) {
+      return UNKNOWN
+    }
+    const { initialization, usage } = await probeClaudeAccount(program, env, {
+      prefix, usage: !!observe, isolateMcp: true,
+    })
+    if (observe) {
+      const reading = claudeSubscription(initialization, usage, checkedAt,
+        typeof account.orgId === 'string' ? account.orgId : undefined)
+      // A subscription name alone can cover several allowance tiers.
+      observe({ ...reading,
+        status: record(usage) && usage.rate_limits_available === false ? 'unavailable' : reading.status,
+        plan: reading.plan && typeof account.planTier === 'string' && account.planTier
+        ? JSON.stringify([reading.plan, account.planTier]) : null })
+    }
     return projectCodingModels(agent, record(initialization) ? initialization.models : undefined, configured)
   }
   if (status.code !== 0) {
@@ -138,9 +157,43 @@ const readProviderCatalog = async (
   }
   const rpc = new CodexRpc(program, env, { prefix, timeoutMs: 3_000 })
   try {
+    if (configured.accountProfiles) {
+      const account = await rpc.call('account/read', {})
+      if (!record(account) || !record(account.account) || account.account.type !== 'chatgpt') return UNKNOWN
+      if (observe) {
+        const limits = await rpc.call('account/rateLimits/read', null).catch(() => null)
+        observe(codexSubscription(account, limits, checkedAt, { signedIn: true }))
+      }
+    }
     const entries = await readCodexModelPages((method, params) => rpc.call(method, params))
     return projectCodingModels(agent, entries, configured)
   } finally { rpc.close() }
+}
+
+/** A start rechecks the exact model/effort pair on the chosen profile. The
+ * catalog exposes model choices only, never profile identities or balances. */
+const profileCatalog = async (agent: Agent, configured: CodingAgentConfig, env: Record<string, string>) => {
+  if (!configured.accountProfiles) return readProviderCatalog(agent, configured, env)
+  const profiles = await codingProfiles(agent, configured.accountProfiles, env)
+  const catalogs = await Promise.all(profiles.map(profile =>
+    readProviderCatalog(agent, configured, profile.env).catch(() => UNKNOWN)))
+  const listed = catalogs.filter(catalog => catalog.status === 'listed')
+  if (!listed.length) {
+    return catalogs.length && catalogs.every(catalog => catalog.status === 'unavailable') ? catalogs[0]! : UNKNOWN
+  }
+  const rows = new Map<string, ExecutorCodingModel>()
+  const defaults = listed.map(catalog => catalog.models.find(row => row.isDefault)?.id)
+  for (const catalog of listed) for (const row of catalog.models) {
+    const prior = rows.get(row.id)
+    const efforts = new Map((prior?.efforts ?? []).map(effort => [effort.level, effort]))
+    for (const effort of row.efforts ?? []) {
+      if (efforts.get(effort.level)?.selectable !== true) efforts.set(effort.level, effort)
+    }
+    rows.set(row.id, { ...row, selectable: !!prior?.selectable || row.selectable,
+      resolvedModel: prior && prior.resolvedModel !== row.resolvedModel ? undefined : row.resolvedModel,
+      isDefault: defaults.every(id => id === row.id), efforts: [...efforts.values()] })
+  }
+  return rows.size > MAX_MODELS ? UNKNOWN : { status: 'listed' as const, models: [...rows.values()] }
 }
 
 /** Only the reviewed agents' native metadata, no prompts, credentials, repo settings or paid probes. */
@@ -156,7 +209,7 @@ export const createCodingModelCatalog = (loaded: LoadedCodingSessionsConfig) => 
       const entries = await Promise.all(STRUCTURED_CODING_AGENT_NAMES.flatMap(agent => {
         const configured = loaded.config.agents[agent]
         if (!configured) return []
-        const result = env ? readProviderCatalog(agent, configured, env).catch(() => UNKNOWN) : Promise.resolve(UNKNOWN)
+        const result = env ? profileCatalog(agent, configured, env).catch(() => UNKNOWN) : Promise.resolve(UNKNOWN)
         return [result.then(catalog => [agent, catalog] as const)]
       }))
       recent = { configDigest: loaded.digest, checkedAt, providers: Object.fromEntries(entries) }

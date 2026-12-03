@@ -18,6 +18,8 @@ import {
   type LoadedCodingSessionsConfig,
 } from './config.js'
 import { launchChoice } from './session-choice.js'
+import { codingProfiles } from './profile-environment.js'
+import { verifyPinnedProfile } from './profile-choice.js'
 import { ensureCodingSessionHost, executorRuntimeDigest, resolveExecutorEntry } from './host-spawn.js'
 import { stopOwnUserUnit } from './host-unit.js'
 import type { CodingProcessControl } from './process-control.js'
@@ -250,6 +252,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   if (state.agentSessionId !== undefined && state.agentSessionStarted !== true) update({ agentSessionId: undefined })
 
   let driver: AgentDriver | undefined
+  let verifyConnection: (() => Promise<boolean>) | undefined
   let retiring = false
   let superseded = false
   /** An interrupt still waiting for its turn to end, and which turn that is. */
@@ -269,7 +272,17 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
           if (error instanceof CodingRootError) throw new AgentStartError(error.code, error.detail)
           throw error
         })
-    const env = await buildAgentEnvironment({ config: loaded.config.agentEnv })
+    let env = await buildAgentEnvironment({ config: loaded.config.agentEnv })
+    if (meta.agent !== 'terminal' && (meta.profilePin || configured.accountProfiles)) {
+      const pin = meta.profilePin
+      const agent = meta.agent
+      const profiles = await codingProfiles(agent, configured.accountProfiles ?? [], env)
+      const profile = profiles.find(candidate => candidate.key === pin?.key)
+      if (!profile || !pin) throw new AgentStartError('agent_connection_changed')
+      env = profile.env
+      context.projector.redactSecrets([profile.directory])
+      verifyConnection = () => verifyPinnedProfile(agent, configured, env, pin)
+    }
     // What the host hands the agent as a credential never comes back out in its events.
     context.projector.redactSecrets([
       ...Object.values(loaded.config.agentEnv.set),
@@ -345,7 +358,9 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     // However many agents are lost before one confirms, the next gets all of it.
     if (unconfirmed && !effect && !inputId) update({ firstPrompt: held === undefined ? text : `${held}\n\n${text}` })
     try {
-      await (await prepare()).send(message, inputId ?? randomUUID(), effect)
+      const currentDriver = await prepare()
+      if (verifyConnection && !await verifyConnection()) throw new AgentStartError('agent_connection_changed')
+      await currentDriver.send(message, inputId ?? randomUUID(), effect)
     } catch (error) {
       if (error instanceof SessionEffectRefused) throw error
       const reason = error instanceof AgentStartError ? error.reason : 'agent_exited'

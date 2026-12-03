@@ -128,6 +128,12 @@ export const inboxHasRequests = async (paths: CodingSessionPaths): Promise<boole
 const validMeta = (value: unknown): value is CodingSessionMeta => {
   if (!value || typeof value !== 'object') return false
   const meta = value as Record<string, unknown>
+  if (meta.profilePin !== undefined) {
+    const pin = meta.profilePin as Partial<NonNullable<CodingSessionMeta['profilePin']>> | null
+    if (!pin || typeof pin.key !== 'string' || !/^[a-f0-9]{64}$/u.test(pin.key)
+      || typeof pin.identity !== 'string' || !/^[a-f0-9]{64}$/u.test(pin.identity)
+      || !['highest_comparable', 'only_eligible', 'unknown'].includes(pin.selection ?? '')) return false
+  }
   return meta.version === 1 && typeof meta.sessionId === 'string' && typeof meta.ownerKey === 'string'
     && (meta.agent === 'claude' || meta.agent === 'codex' || meta.agent === 'terminal') && typeof meta.rootName === 'string'
     && typeof meta.path === 'string' && typeof meta.title === 'string' && typeof meta.createdAt === 'string'

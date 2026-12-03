@@ -9,6 +9,7 @@ import {
 } from '@nessie/executor-protocol'
 import { listManagedSessions } from './managed-session-list.js'
 import { createCodingModelCatalog } from './model-catalog.js'
+import { startProfileChoice, type CodingProfilePin } from './profile-choice.js'
 import { claimManagedStart, recordManagedStartOutcome, reconcileManagedStart } from './managed-session-start.js'
 import { managedSessionEvidence, preparedManagedSessionAuthority, originalManagedEffectScope,
   readSessionPairingSource, requireManagedSessionEvidence } from './session-authority.js'
@@ -136,7 +137,7 @@ const exitOf = (state: CodingSessionState | undefined): { exitCode?: number } =>
 /** Where a new session runs, what it is first given, and the model and effort it chose. */
 type StartTarget = {
   rootName: string; path: string; title: string; prompt: string; command?: string[]; cwd?: string
-  selectionReason?: string
+  selectionReason?: string; profilePin?: CodingProfilePin; connectionSelection?: CodingProfilePin['selection']
 } & CodingSessionChoice
 
 export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Promise<CodingBridge> => {
@@ -229,8 +230,19 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const title = args.title === undefined ? titleFrom(prompt) : requiredText(args.title, 'title', 120).trim()
     const selectionReason = args.selectionReason === undefined ? undefined
       : rootSet.rewriter.rewrite(requiredText(args.selectionReason, 'selectionReason', 500))
-    const choice = await startDiscoveredChoice(agent, loaded.config.agents[agent]!, args, modelCatalog)
-    return { rootName: root.name, path, title, prompt, ...choice, ...(selectionReason ? { selectionReason } : {}) }
+    const configured = loaded.config.agents[agent]!
+    const target = { rootName: root.name, path, title, prompt, ...(selectionReason ? { selectionReason } : {}) }
+    if (configured.accountProfiles) {
+      const choice = await startProfileChoice(agent, loaded, configured, args)
+      return { ...target, ...choice, connectionSelection: choice.profilePin.selection }
+    }
+    let listed = false
+    const choice = await startDiscoveredChoice(agent, configured, args, async refresh => {
+      const catalog = await modelCatalog(refresh)
+      listed = catalog.providers[agent]?.status === 'listed'
+      return catalog
+    })
+    return { ...target, ...choice, connectionSelection: listed ? 'only_eligible' : 'unknown' }
   }
 
   /** A terminal: the program the agent names, when this computer's command rules permit it, in any folder. */
@@ -295,6 +307,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         originalOwnerGeneration: authority.originalOwnerGeneration, startCommandId: commandId } } : {}),
       ...(personalAuthority ? { personalAuthority } : {}),
       ...(target.command ? { command: target.command, cwd: target.cwd! } : {}),
+      ...(target.profilePin ? { profilePin: target.profilePin } : {}),
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
       ...(target.selectionReason ? { selectionReason: target.selectionReason } : {}),
@@ -313,6 +326,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
       ...(target.selectionReason ? { selectionReason: target.selectionReason } : {}),
+      ...(target.connectionSelection ? { connectionSelection: target.connectionSelection } : {}),
       ...(authority ? { startPhase: 'request_and_host_created' } : {}),
       ...(meta.originalManagedStart
         ? { startEvidence: managedSessionEvidence(meta.originalManagedStart, sessionId, ownerKey) } : {}) }
