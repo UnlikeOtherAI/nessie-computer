@@ -85,7 +85,7 @@ export const claimExecutor = async (
 export const heartbeatExecutor = async (
   state: ExecutorLocalState,
   localMcp?: ExecutorLocalMcpReport,
-  onExistingSessionAccess?: (allowed: boolean) => void,
+  onExistingSessionAccess?: (allowed: boolean) => void | Promise<void>,
   folderSync?: FolderSyncHeartbeatSummary,
   api: Pick<ExecutorApiClient, 'heartbeat'> = executorApi,
   updates?: { status: ExecutorSoftwareStatus | undefined;
@@ -138,7 +138,7 @@ const sendHeartbeat = async (
   state: ExecutorLocalState,
   ownerPaused: boolean,
   localMcp: ExecutorLocalMcpReport | undefined,
-  onExistingSessionAccess: ((allowed: boolean) => void) | undefined,
+  onExistingSessionAccess: ((allowed: boolean) => void | Promise<void>) | undefined,
   folderSync: FolderSyncHeartbeatSummary | undefined,
   api: Pick<ExecutorApiClient, 'heartbeat'>,
   updates: { status: ExecutorSoftwareStatus | undefined;
@@ -171,7 +171,7 @@ const sendHeartbeat = async (
   type HeartbeatBody = Omit<ExecutorDaemonHeartbeatWithFolderSyncRequest, 'executorId'> & { executorId: string }
   const body: HeartbeatBody = { ...signed, signature }
   const response = await api.heartbeat(state.apiBaseUrl, body)
-  onExistingSessionAccess?.(response.existingSessionsAllowed === true)
+  await onExistingSessionAccess?.(response.existingSessionsAllowed === true)
   imessage?.onSwitch(response.imessage)
   // Every answer, with replies or without: outcomes still owed are reported again.
   imessage?.onOutbox(response.imessageOutbox)

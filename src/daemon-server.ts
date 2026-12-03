@@ -1,3 +1,4 @@
+import { beginCodingSessionHeartbeat } from './daemon-session-heartbeat.js'
 import type { Readable, Writable } from 'node:stream'
 import { createRetainedDaemonRuntime } from './t3-session/runtime/daemon-handoff.js'
 import { attachRetainedParentHandoff } from './t3-session/runtime/parent-handoff.js'
@@ -191,19 +192,20 @@ export const serveExecutor = async (
     })
     const readSoftware = heartbeatSoftwareReader()
     const heartbeat = createNonOverlappingExecutorTask(async () => {
+      const attempt = beginCodingSessionHeartbeat(toolbox, live)
       try {
         const software = await readSoftware()
         if (software?.canInstall && software.draining !== undefined) {
           drainingForUpdate = software.draining && software.installedVersion !== software.targetVersion
           await settleLocalInference()
         }
-        const bridge = tools().codingBridge
         // Closing never delays the next heartbeat: it runs beside it, serialised on its own,
         // and every heartbeat retries whatever an earlier one could not carry out.
+        const report = reportForServer(tools().localMcp.current(), ownerRequestsGate.understood())
         const close = await heartbeatExecutor(
-          live.view, reportForServer(tools().localMcp.current(), ownerRequestsGate.understood()), (allowed) => {
-            bridge.connectionHealthy(allowed)
-            monitor.connected(true)
+          attempt.state, report, async (allowed) => {
+            await attempt.accepted(allowed)
+            if (attempt.current()) monitor.connected(true)
           }, folderSync.summary(), executorApi, { status: software, onRequest: async request => {
             await requestSoftwareUpdate(request)
           } }, monitor.current(), (request) => {
@@ -211,18 +213,20 @@ export const serveExecutor = async (
             if (monitor.request(request)) cadence.wake(['heartbeat'])
           }, pause.report(live.current.connectionEpoch), imessage.heartbeat(),
         )
+        if (!attempt.current()) return
         await reportConnecting(false)
-        void bridge.close(close).catch(() => undefined)
+        void attempt.close(close).catch(() => undefined)
         await liveApply.retry().catch(() => undefined)
       } catch (error) {
-        await reportConnecting(true)
-        await executingRuntime.stopCurrent()
-        await retainedRuntime.stopCurrent()
-        await browserSessions.stopAll()
-        await commandSessions.stopAll()
-        await codingSessions.stopAll()
-        monitor.connected(false)
-        await tools().codingBridge.connectionFailed('heartbeat_failed', error).catch(() => undefined)
+        if (!await attempt.failed(error, async () => {
+          monitor.connected(false)
+          await reportConnecting(true)
+          await executingRuntime.stopCurrent()
+          await retainedRuntime.stopCurrent()
+          await browserSessions.stopAll()
+          await commandSessions.stopAll()
+          await codingSessions.stopAll()
+        })) return
         if (!shuttingDown) {
           try {
             // The claim submits the saved revision itself, under its new epoch.
@@ -346,6 +350,7 @@ export const serveExecutor = async (
       await waitForExecutorDaemonShutdown(options.parentLiveness, updateReady)
     } finally {
       shuttingDown = true
+      const withdrawn = toolbox.stopConnection()
       imessage.bridge?.stop()
       tools().localMcp.stop()
       saved.stop()
@@ -367,7 +372,7 @@ export const serveExecutor = async (
         ...(commandPoll.current() ? [commandPoll.current()] : []),
         ...(heartbeat.current() ? [heartbeat.current()] : []),
         ...(screenPoll.current() ? [screenPoll.current()] : []),
-        commands.stop(),
+        withdrawn, commands.stop(),
       ])
       const { codingBridge, mcpSessions } = tools()
       await Promise.allSettled([

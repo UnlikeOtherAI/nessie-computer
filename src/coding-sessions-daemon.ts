@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
-import { existingAuthorityWriter } from './existing-session/authority.js'
+import { createCodingSessionConnection, type CodingSessionConnection } from './coding-session-connection.js'
+export { DISCONNECT_CLOSE_MS } from './coding-session-connection.js'
 
 import {
   EXISTING_CODING_SESSION_OWNER_KEY,
@@ -26,7 +27,6 @@ import {
 import type { LocalCommandPolicy } from './command-policy.js'
 import { loadCodingSessionsConfig } from './coding-session/config.js'
 import { codingSessionChangeMarker } from './coding-session/session-change-marker.js'
-import { ownerRequestsLeaseWriter } from './coding-session/owner-requests-lease.js'
 import { codingSessionPaths } from './coding-session/session-files.js'
 import { readSessionMeta } from './coding-session/session-requests.js'
 import { readSessionScreen } from './coding-session/session-view.js'
@@ -110,12 +110,6 @@ export const withDaemonSupervisor = (
     : server))
 }
 
-/** How long the daemon may go without a successful heartbeat before it closes every coding session. */
-export const DISCONNECT_CLOSE_MS = 10 * 60_000
-
-/** API answers that end this daemon's authority for good: the executor is gone, or its key no longer proves it. */
-const DEFINITIVE_FAILURES = new Set(['EXECUTOR_NOT_FOUND', 'EXECUTOR_DAEMON_PROOF_INVALID'])
-
 const PENDING_CLOSE_MAXIMUM = 64
 
 export type CodingSessionsDaemon = {
@@ -139,6 +133,7 @@ export type CodingSessionsDaemon = {
   closeAll: (reason: string) => Promise<void>
   /** A failed poll, heartbeat or claim: closes only when the failure is definitive or has lasted. */
   connectionFailed: (reason: string, error: unknown) => Promise<void>
+  heartbeatGuard: () => () => boolean
   /** A heartbeat the API accepted. The returned promise settles after publishing the owner-request lease. */
   connectionHealthy: (existingSessionsAllowed?: boolean) => Promise<void>
   /** Nessie's reading of requests may have changed (the doorbell said `ready`): tells the hosts at once. */
@@ -196,6 +191,7 @@ export const createCodingSessionsDaemon = (input: {
    * owner only while it has and the reviewed facts say the owner answers them.
    */
   serverReadsRequests?: () => boolean
+  connection?: CodingSessionConnection
   log?: (message: string) => void
   now?: () => number
 }): CodingSessionsDaemon => {
@@ -203,22 +199,13 @@ export const createCodingSessionsDaemon = (input: {
   const bridgeConfig = bridge ? codingSessionsServerConfigPath(bridge) : undefined
   const bridgeStateDir = bridgeConfig ? join(dirname(bridgeConfig), 'coding-sessions') : undefined
   const changeMarker = bridgeStateDir ? codingSessionChangeMarker(bridgeStateDir) : undefined
-  const writeAuthority = bridgeConfig && input.facts?.existingSessions
-    ? existingAuthorityWriter(dirname(bridgeConfig)) : async () => undefined
-  const writeOwnerRequests = bridgeStateDir ? ownerRequestsLeaseWriter(bridgeStateDir) : async () => undefined
-  const ownerRequests = (): boolean => input.facts?.ownerAnswers === true && input.serverReadsRequests?.() === true
   const log = input.log ?? ((message: string) => { console.error(`[nessie-executor] ${message}`) })
-  const tellHosts = (live: boolean): Promise<void> => writeOwnerRequests(live).catch(() => {
-    log('could not update the coding-session owner-request lease')
+  const connection = input.connection ?? createCodingSessionConnection({
+    epoch: input.connectionEpoch, readsRequests: input.serverReadsRequests, now: input.now, log,
   })
-  // An earlier daemon's lease says nothing about the Nessie this one will meet.
-  if (bridgeStateDir) void tellHosts(false)
   const owners = new Set<string>()
   let earlierSessionsMayExist = bridge !== undefined
   let queue: Promise<unknown> = Promise.resolve()
-  const now = input.now ?? Date.now
-  let failingSince: number | undefined
-  let failedEpoch: string | undefined
   const pending = new Map<string, ExecutorCodingSessionClose>()
 
   // Serialised, so a poll failure and a heartbeat failure in the same second
@@ -250,6 +237,12 @@ export const createCodingSessionsDaemon = (input: {
       for (const owner of dispatched) owners.delete(owner)
     }
   })
+
+  const health = connection.bind({
+    directory: bridgeConfig ? dirname(bridgeConfig) : undefined, digest: input.facts?.configDigest,
+    ownerAnswers: !!bridge && input.facts?.ownerAnswers === true,
+    existingSessions: !!bridge && input.facts?.existingSessions === true,
+  }, closeAll)
 
   const sessionReport = async (tool: 'session_inventory' | 'session_list_all') => {
     const answer = await serially(() => daemonCall(tool, {}))
@@ -349,27 +342,10 @@ export const createCodingSessionsDaemon = (input: {
       }
     },
     closeAll,
-    connectionFailed: async (reason, error) => {
-      const code = (error as { code?: unknown } | undefined)?.code
-      failingSince ??= now()
-      failedEpoch = input.connectionEpoch?.()
-      // A reconnect may meet a different Nessie; until it says `ready`, prompts are turned down.
-      const withdrawal = tellHosts(false)
-      if (typeof code === 'string' && DEFINITIVE_FAILURES.has(code)) {
-        await writeAuthority(false)
-        await closeAll(reason)
-      } else if (now() - failingSince >= DISCONNECT_CLOSE_MS) {
-        await closeAll('connection_lost')
-      }
-      await withdrawal
-    },
-    connectionHealthy: (existingSessionsAllowed = false) => {
-      failingSince = undefined
-      void writeAuthority(existingSessionsAllowed).catch(() => undefined)
-      return tellHosts(ownerRequests())
-    },
-    ownerRequestsChanged: () => tellHosts(ownerRequests()
-      && (failingSince === undefined || input.connectionEpoch?.() !== failedEpoch)),
+    heartbeatGuard: health.heartbeatGuard,
+    connectionFailed: health.connectionFailed,
+    connectionHealthy: health.connectionHealthy,
+    ownerRequestsChanged: health.ownerRequestsChanged,
     close: (instructions) => serially(async () => {
       if (!bridge) return
       // The heartbeat lists every close the API still has open, and absent
@@ -400,8 +376,7 @@ export const createCodingSessionsDaemon = (input: {
       }
     }),
     shutdown: async () => {
-      await writeAuthority(false)
-      await writeOwnerRequests(false).catch(() => undefined)
+      await health.stop()
       if (!bridge) return
       const configPath = codingSessionsServerConfigPath(bridge)
       const loaded = configPath ? await loadCodingSessionsConfig(configPath).catch(() => undefined) : undefined

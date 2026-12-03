@@ -46,7 +46,11 @@ export const createOwnerRequestsGate = (
   let heldSince = 0
   const understood = (): boolean => readyEpoch !== undefined && readyEpoch === currentEpoch()
   return {
-    ready: (connectionEpoch) => { readyEpoch = connectionEpoch; everReady = true },
+    ready: (connectionEpoch) => {
+      if (connectionEpoch !== currentEpoch()) return
+      readyEpoch = connectionEpoch
+      everReady = true
+    },
     understood,
     holdReports: () => {
       if (!everReady || understood()) return false

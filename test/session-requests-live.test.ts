@@ -9,6 +9,7 @@ import {
   type ExecutorSessionRequest,
 } from '@nessie/executor-protocol'
 
+import { ownerRequestsLeaseWriter } from '../src/coding-session/owner-requests-lease.js'
 import { codingSessionPaths } from '../src/coding-session/session-files.js'
 import { alive, createCodingHarness, waitUntil, type CodingHarness } from './coding-session-harness.js'
 
@@ -87,8 +88,11 @@ for (const agent of ['claude', 'codex'] as const) {
       const question = await waitUntil(async () => (await status()).providerQuestion as Question | undefined)
       assert.equal(question.questions[0]?.question, 'Which database?')
       assert.deepEqual(question.questions[0]?.options.map(o => o.label), ['Postgres', 'SQLite'])
+      const lease = ownerRequestsLeaseWriter(harness.stateDir)
+      await lease(false)
       await harness.restartBridge()
       assert.deepEqual((await status()).providerQuestion, question)
+      await lease(true)
       const args = { requestId: question.requestId, providerRequestId: question.providerRequestId,
         answers: [{ questionId: question.questions[0]!.id, values: ['SQLite'] }] }
       assert.equal((await answer({ ...args, providerRequestId: 'wrong' })).ok, false)
@@ -140,6 +144,30 @@ for (const agent of ['claude', 'codex'] as const) {
     } finally { await harness.cleanup() }
   })
 }
+
+test('withdrawing owner access refuses the original Claude waiter even after an immediate regrant',
+  { timeout: 120_000 }, async () => {
+    const harness = await createCodingHarness({
+      reviewedDigest: true, ownerRequests: true, codingSessions: { ticketQuestions: true },
+    })
+    try {
+      const sessionId = await startSession(harness, 'claude', '#question')
+      const pending = await pendingOf(harness, sessionId, 'question')
+      const lease = ownerRequestsLeaseWriter(harness.stateDir)
+      await lease('revoked')
+      await lease(true)
+      const lost = await reply(harness, sessionId, { requestId: pending.id,
+        answers: [{ questionId: pending.questions![0]!.id, values: ['SQLite'] }] })
+      assert.equal(lost.code, 'request_not_pending')
+      const event = await recorded(harness, 'claude', 'question')
+      assert.deepEqual(event.response, {
+        behavior: 'deny', message: 'This request ended before the owner answered (owner_access_revoked).',
+      })
+      const expired = await requestWhere(harness, sessionId,
+        request => request.id === pending.id && request.status === 'expired', 'the old question to expire')
+      assert.equal(expired.reason, 'owner_access_revoked')
+    } finally { await harness.cleanup() }
+  })
 
 test('ticket question expires with the original host', { timeout: 120_000 }, async () => {
   const harness = await createCodingHarness({

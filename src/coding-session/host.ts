@@ -43,7 +43,7 @@ import { acquireHostLock, HOST_HEARTBEAT_MS, type HeldHostLock } from './session
 import { inboxHasRequests, listRequests, readSessionMeta, removeRequest } from './session-requests.js'
 import { markCodingSessionChanged } from './session-change-marker.js'
 import { TicketQuestionWrite } from './ticket-questions.js'
-import { ownerRequestsLeaseIsLive } from './owner-requests-lease.js'
+import { readOwnerRequestsLease } from './owner-requests-lease.js'
 import { createAnswerKey } from './answer-seal.js'
 import { restoreSecretRedactions, unsealHostAnswer } from './secret-redactions.js'
 import { SessionRequestBook } from './session-request-book.js'
@@ -209,13 +209,17 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   let requestWrites: Promise<unknown> = Promise.resolve()
   let waitingSince: number | undefined
   // Whether the daemon says Nessie can put a prompt to the owner now; re-read every second.
-  let ownerReachable = await ownerRequestsLeaseIsLive(loaded.stateDir)
+  let ownerLease = await readOwnerRequestsLease(loaded.stateDir).catch(() => undefined)
+  const reachable = () => !!ownerLease && !ownerLease.revoked && ownerLease.expiresAt > Date.now()
+    && (ownerLease.digest === undefined || ownerLease.digest === loaded.digest)
+  let withdrawal = ownerLease?.withdrawal
   let reachableReadAt = Date.now()
   // What the owner types in secret reaches this host sealed to a key only it holds (`answer-seal.ts`).
   const answerKey = createAnswerKey()
   const book = new SessionRequestBook((list) => {
+    const requestWithdrawal = withdrawal
     requestWrites = requestWrites.then(async () => {
-      if (await lock.stillOurs()) await writeSessionRequests(paths, list, answerKey.publicKey)
+      if (await lock.stillOurs()) await writeSessionRequests(paths, list, answerKey.publicKey, requestWithdrawal)
       await markCodingSessionChanged(loaded.stateDir, meta.sessionId)
     }).catch((error: unknown) => log(`requests write failed: ${String(error)}`))
     const waiting = list.some((request) => request.status === 'pending')
@@ -228,7 +232,18 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     }
     // The session changed, so it leads the next inventory page.
     if (waiting) update({})
-  }, await readSessionRequests(paths, true), () => ownerReachable)
+  }, await readSessionRequests(paths, true), reachable)
+  const refreshOwnerLease = async (): Promise<boolean> => {
+    ownerLease = await readOwnerRequestsLease(loaded.stateDir).catch(() => undefined)
+    reachableReadAt = Date.now()
+    if (!ownerLease) return false
+    const changed = withdrawal !== ownerLease.withdrawal
+    withdrawal = ownerLease.withdrawal
+    if (changed || ownerLease.revoked || (ownerLease.digest !== undefined && ownerLease.digest !== loaded.digest)) {
+      await book.withdrawAll('expired', 'owner_access_revoked')
+    }
+    return true
+  }
   // Values the owner supplied earlier stay `<secret>` in whatever this host's agent says.
   if (meta.agent !== 'terminal' && context.mayRunAgent) {
     const folder = await resolveCodingFolder(findCodingRoot(context.roots, meta.rootName), meta.path)
@@ -381,6 +396,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (request.kind === 'retire') {
       retiring = true
     } else if (request.kind === 'answer') {
+      if (!await refreshOwnerLease()) return
       const answer = request.answer && unsealHostAnswer(request.answer, answerKey, context.projector)
       // Sealed for a key this host does not hold: nothing can deliver it, so the request ends rather than waits.
       if (request.answer && !answer) await book.withdraw(request.answer.requestId, 'expired', 'answer_unreadable')
@@ -493,10 +509,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
         await writer.flush()
         await removeRequest(paths, request.id)
       }
-      if (Date.now() - reachableReadAt >= 1_000) {
-        ownerReachable = await ownerRequestsLeaseIsLive(loaded.stateDir)
-        reachableReadAt = Date.now()
-      }
+      if (Date.now() - reachableReadAt >= 1_000) await refreshOwnerLease()
       await secretAsks?.poll()
       if (!served) {
         // This host has served, so the bridge's count of hosts that died before serving starts again.

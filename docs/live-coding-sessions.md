@@ -68,8 +68,13 @@ once, exactly as before a prompt could reach the owner: Claude Code is denied
 with "No person is at this terminal to approve this, so it was denied." and
 its turn goes on; Codex is declined (no feedback, the turn goes on); a
 `request_secret` call is refused with `owner_unreachable`. Requests already
-pending stay pending across a brief loss of the lease, so a network blip does
-not end them.
+pending stay with the same provider turn across a brief disconnect while the
+host and its provider waiter survive. A successful heartbeat on the same epoch
+or a ready on the new epoch lets the owner continue. One daemon owns lease
+publication across bridge replacements. Removing the bridge, moving its state
+directory, replacing its reviewed authority or a definitive loss of pairing
+expires outstanding requests. The host tells the provider that owner access
+ended. Applying the review again permits new questions only.
 
 ### Sequenced transcripts
 
