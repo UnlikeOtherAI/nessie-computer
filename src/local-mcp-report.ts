@@ -2,6 +2,7 @@ import {
   EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
   EXECUTOR_KELPIE_MCP_SERVER_NAME,
   ExecutorLocalMcpReportSchema,
+  LOCAL_MCP_REFRESH_INTERVAL_MS,
   type ExecutorCodingModelCatalog,
   type ExecutorCodingSessionSummary,
   type ExecutorLocalMcpReport,
@@ -23,7 +24,7 @@ import type { ExecutorMcpSessionManager } from './mcp-session-manager.js'
  */
 
 /** How often the daemon re-probes. Kelpie instances come and go on a network. */
-export const LOCAL_MCP_REFRESH_INTERVAL_MS = 120_000
+export { LOCAL_MCP_REFRESH_INTERVAL_MS }
 
 export type LocalMcpReporter = {
   /** The last observed report, or undefined before the first sweep finishes. */

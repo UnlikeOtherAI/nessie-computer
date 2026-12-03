@@ -10,6 +10,10 @@
  * command is an unknown outcome that aborts the run.
  */
 
+/** The normal connected heartbeat and the independent local MCP discovery sweep. */
+export const EXECUTOR_HEARTBEAT_INTERVAL_MS = 20_000
+export const LOCAL_MCP_REFRESH_INTERVAL_MS = 120_000
+
 /** A server that cannot say what it is within ten seconds is not going to. */
 export const EXECUTOR_MCP_START_TIMEOUT_MS = 10_000
 
