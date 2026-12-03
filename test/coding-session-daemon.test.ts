@@ -13,7 +13,7 @@ import {
 } from '@nessie/executor-protocol'
 
 import { ExecutorApiError, executorApi } from '../src/api-client.js'
-import { CODING_SESSIONS_CONFIG_DIGEST_ENV, codingSessionsConfigDigest, normalizeCodingSessionsConfig } from '../src/coding-session/config.js'
+import { CODING_SESSIONS_CONFIG_DIGEST_ENV, loadCodingSessionsConfig } from '../src/coding-session/config.js'
 import {
   codingSessionOwnerKey,
   createCodingSessionsDaemon,
@@ -288,7 +288,10 @@ test('shutdown closes sessions only when the reviewed configuration opts in', as
         roots: [{ name: 'nessie', path: dir }], agents: { claude: { command: ['claude'] } }, closeOnDaemonShutdown,
       } }
       await writeFile(configPath, JSON.stringify(file))
-      return codingSessionsConfigDigest(normalizeCodingSessionsConfig(file))
+      const { config, digest } = await loadCodingSessionsConfig(configPath)
+      assert.equal(config.maxLiveSessionsPerOwner, 3)
+      assert.equal(config.maxTurnMinutes, 45)
+      return digest
     }
     const shutdownCalls = async (reviewed: string) => {
       const { calls, sessions } = recording()
