@@ -1,5 +1,5 @@
 import { SessionEffectRefused, type SessionEffectAuthority } from './session-effect-authority.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -47,6 +47,7 @@ type Outcome = Pick<ExecutorSessionActionReceipt, 'state' | 'code'>
 /** A claim from an older bridge has no stage: it was written when delivery was all but done. */
 type Claim = {
   commandId: string; at: string; outcome: Outcome
+  ticketAnswerDigest?: string
   stage?: 'delivering' | 'delivered'
   /** Which bridge process is delivering it, so a later one can tell a crash from a delivery in flight. */
   life?: string; pid?: number
@@ -105,6 +106,7 @@ export const answerSessionRequest = async (input: {
   effect?: SessionEffectAuthority
   answer: unknown
   commandId: string
+  providerRequestId?: string
   hostLive: boolean
   /** The session's named folder, where a secret's destination is. */
   folder: () => Promise<string>
@@ -116,7 +118,10 @@ export const answerSessionRequest = async (input: {
   if (!REQUEST_ID.test(answer.requestId)) return NOT_PENDING
   const { paths, commandId } = input
   const claimPath = join(paths.answers, `${answer.requestId}.json`)
-  const reported = (claim: Claim): Outcome => (claim.commandId === commandId ? claim.outcome : NOT_PENDING)
+  const ticketAnswerDigest = input.providerRequestId && createHash('sha256')
+    .update(JSON.stringify([input.providerRequestId, answer])).digest('hex')
+  const reported = (claim: Claim): Outcome => (claim.commandId === commandId && claim.ticketAnswerDigest === ticketAnswerDigest
+    ? claim.outcome : NOT_PENDING)
   const requests = (): Promise<ExecutorSessionRequest[]> => readSessionRequests(paths, input.hostLive)
 
   const found = await readJson<Claim>(claimPath)
@@ -140,7 +145,7 @@ export const answerSessionRequest = async (input: {
   if (delivered === 'unsealable') return { state: 'failed', code: 'request_not_answerable' }
   const outcome: Outcome = { state: 'accepted', code: answer.secret === undefined ? 'answer_delivered' : 'secret_saved' }
   const intent: Claim = {
-    commandId, at: new Date().toISOString(), outcome, stage: 'delivering', life: BRIDGE_LIFE, pid: process.pid,
+    commandId, at: new Date().toISOString(), outcome, ...(ticketAnswerDigest ? { ticketAnswerDigest } : {}), stage: 'delivering', life: BRIDGE_LIFE, pid: process.pid,
   }
   await ensurePrivateDir(paths.answers)
   if (!await createJsonExclusive(claimPath, intent, input.effect)) {
@@ -166,7 +171,8 @@ export const answerSessionRequest = async (input: {
     }
   }
   try {
-    await writeRequest(paths, { id: `answer-${commandId}`, kind: 'answer', answer: delivered, at: new Date().toISOString() }, input.effect)
+    await writeRequest(paths, { id: `answer-${commandId}`, kind: 'answer', answer: delivered,
+      ...(input.providerRequestId ? { providerRequestId: input.providerRequestId } : {}), at: new Date().toISOString() }, input.effect)
   } catch (error) {
     await release()
     throw error

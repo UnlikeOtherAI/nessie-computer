@@ -1,5 +1,6 @@
 import { EXECUTOR_CODING_SESSION_OPEN_STATUSES, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM } from '@nessie/executor-protocol'
 
+import { ticketQuestionRows } from './ticket-questions.js'
 import type { PathRewriter } from './path-rewrite.js'
 import { codingSessionPaths, readJsonPatiently } from './session-files.js'
 import { pendingOf, readSessionRequests } from './session-request-file.js'
@@ -49,13 +50,16 @@ export const reportCodingSessions = async (
     const state = await readJsonPatiently<CodingSessionState>(paths.state)
     const derived = await deriveCodingStatus(paths, state)
     if (!includeClosed && derived.status === 'closed') continue
+    const requests = await readSessionRequests(paths, derived.hostLive)
+    const question = ticketQuestionRows(state, requests).find(row => row.status === 'pending')
     sessions.push({
       sessionId: session.sessionId, ownerKey: session.ownerKey,
       title: clipTitle(rewriter.rewrite(session.title)), status: derived.status,
       ...(derived.reason ? { reason: derived.reason } : {}),
       agent: session.agent, root: session.rootName, updatedAt: state?.updatedAt ?? session.createdAt,
       turn: state?.turn ?? 0, lastTurnEndedAt: state?.lastTurnEndedAt ?? null, ...costOf(state),
-      ...pendingOf(await readSessionRequests(paths, derived.hostLive)),
+      ...pendingOf(requests),
+      ...(question ? { ticketQuestionId: question.requestId } : {}),
     })
   }
   sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))

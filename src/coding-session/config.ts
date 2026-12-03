@@ -67,6 +67,7 @@ export type CodingAgentLaunch = CodingAgentConfig & { effort?: CodingEffort }
 export const DEFAULT_CODING_EFFORTS: readonly CodingEffort[] = ['low', 'medium', 'high']
 
 export type CodingSessionsConfig = {
+  ticketQuestions?: true
   existingSessions?: true
   roots: { name: string; path: string }[]
   /**
@@ -335,8 +336,9 @@ export const normalizeCodingSessionsConfig = (
   if (!record(value)) return refuse('The configuration needs a codingSessions object.')
   onlyKeys(value, [
     'roots', 'agents', 'agentEnv', 'maxLiveSessionsPerOwner', 'idleMinutes', 'maxTurnMinutes', 'maxBudgetUsd',
-    'closeOnDaemonShutdown', 'existingSessions',
+    'closeOnDaemonShutdown', 'existingSessions', 'ticketQuestions',
   ], 'codingSessions')
+  if (value.ticketQuestions !== undefined && typeof value.ticketQuestions !== 'boolean') refuse('ticketQuestions must be true or false.')
   if (value.existingSessions !== undefined && value.existingSessions !== true) refuse('existingSessions must be true.')
   if (value.closeOnDaemonShutdown !== undefined && typeof value.closeOnDaemonShutdown !== 'boolean') {
     refuse('codingSessions.closeOnDaemonShutdown must be true or false.')
@@ -358,6 +360,7 @@ export const normalizeCodingSessionsConfig = (
   return {
     // Claude Code and Codex work in a named root; a terminal starts in any folder.
     roots: rootList(value.roots, value.existingSessions === true || !structured),
+    ...(value.ticketQuestions === true ? { ticketQuestions: true as const } : {}),
     ...(value.existingSessions === true ? { existingSessions: true as const } : {}),
     agents,
     agentEnv: agentEnvironment(value.agentEnv),

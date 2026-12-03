@@ -125,6 +125,9 @@ export type CodingSessionState = {
    * host that found its predecessor had died mid-turn. Absent until one has.
    */
   lastTurnEndedAt?: string
+  ticketQuestions?: { requestId: string; providerRequestId: string; turn: number }[]
+  inputReceipts?: { inputId: string; turn: number; kind: 'question_reply_written' | 'provider_input_seen';
+    requestId?: string; result?: { text: string; isError: boolean } }[]
   lastResult?: CodingSessionResult
   permissionDenials: CodingPermissionDenial[]
   totalCostUsd?: number
@@ -173,6 +176,7 @@ export type CodingSessionRequest = {
   text?: string
   /** Stable operation id carried into the provider's input confirmation when available. */
   inputId?: string
+  providerRequestId?: string
   reason?: string
   /**
    * `answer`: the owner's answer, a secret's value replaced by the fact that

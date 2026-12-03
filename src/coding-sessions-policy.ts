@@ -93,6 +93,7 @@ export const codingSessionsFacts = (
   return ExecutorCodingSessionsFactsSchema.parse({
     serverName: EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
     existingSessions: true,
+    ...(config.ticketQuestions && prompting && ownerAnswers ? { ticketQuestions: true } : {}),
     agents,
     permissionMode: Object.fromEntries(agents.map((agent) => [
       agent, agent === 'terminal' ? 'hostUser'

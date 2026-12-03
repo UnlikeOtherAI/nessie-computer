@@ -105,6 +105,7 @@ export const ExecutorCodingSessionsFactsSchema = z
   .object({
     serverName: z.literal(EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME),
     existingSessions: z.literal(true).optional(),
+    ticketQuestions: z.literal(true).optional(),
     agents: z.array(ExecutorCodingAgentNameSchema).max(EXECUTOR_CODING_AGENT_NAMES.length)
       .refine(distinct, 'Each coding agent is named once.'),
     /**
@@ -430,6 +431,7 @@ export const ExecutorCodingSessionSummarySchema = z
     totalCostUsd: z.number().min(0).max(1_000_000).optional(),
     /** Present while the session waits on its owner; absent infers nothing from an older daemon. */
     pending: ExecutorSessionPendingSummarySchema.optional(),
+    ticketQuestionId: z.string().regex(/^req-[0-9a-f-]{36}$/u).optional(),
     ...ExecutorTranscriptSummarySchema.shape,
   })
   .strict()

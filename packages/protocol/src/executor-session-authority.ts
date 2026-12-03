@@ -29,7 +29,7 @@ export const executorManagedSessionEvidenceInput = (evidence: Omit<ExecutorManag
 
 export const ExecutorCodingSessionOperationSchema = z.enum([
   'session_start', 'session_list', 'session_status', 'terminal_read', 'session_send',
-  'session_interrupt', 'session_close', 'session_review', 'session_answer', 'session_view', 'session_user_action',
+  'session_interrupt', 'session_close', 'session_review', 'session_question_status', 'session_question_answer', 'session_answer', 'session_view', 'session_user_action',
 ])
 export type ExecutorCodingSessionOperation = z.infer<typeof ExecutorCodingSessionOperationSchema>
 
@@ -58,7 +58,7 @@ export const ExecutorCodingSessionAuthoritySchema = z.object({
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Operation requires an exact managed-session selection.' })
   }
   const start = Date.parse(value.issuedAt), end = Date.parse(value.expiresAt)
-  const read = ['session_list', 'session_status', 'terminal_read', 'session_view'].includes(value.operation)
+  const read = ['session_list', 'session_status', 'terminal_read', 'session_view', 'session_question_status'].includes(value.operation)
   if (value.purpose !== (read ? 'read' : 'control')) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Session operation purpose mismatch.' })
   }

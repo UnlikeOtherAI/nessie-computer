@@ -163,6 +163,16 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       },
     })
     // A request the protocol cannot carry is turned down rather than left waiting on nobody.
+    if (opened && request.method === 'item/tool/requestUserInput' && turnActive && turnId && threadId
+      && request.params.turnId === turnId && request.params.threadId === threadId
+      && Array.isArray(request.params.questions) && request.params.questions.length === opened.questions?.length
+      && request.params.questions.every((q, i) => record(q) && typeof q.question === 'string' && q.question.trim()
+        && (q.options == null || Array.isArray(q.options) && q.options.length === opened.questions?.[i]?.options.length
+          && q.options.every((o, j) => record(o) && o.label === opened.questions?.[i]?.options[j]?.label))
+        && typeof q.id === 'string' && q.id.length <= 160
+        && q.id.length > 0 && (q.isSecret === undefined || q.isSecret === false))) {
+      context.noteQuestion?.(opened.id, request.id)
+    }
     if (opened) asked.set(request.id, opened.id)
     else if (!context.requests.ownerReachable()) {
       // Nessie has not shown it can ask the owner: declined, and the turn goes on, as under `exec`.

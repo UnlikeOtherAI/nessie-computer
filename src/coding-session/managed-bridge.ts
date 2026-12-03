@@ -54,6 +54,8 @@ import {
   writeRequest,
   type CommandRecord,
 } from './session-requests.js'
+import { readSessionRequests } from './session-request-file.js'
+import { ticketQuestionRows } from './ticket-questions.js'
 import { answerSessionRequest } from './session-answer.js'
 import { composeCodingStatus, deriveCodingStatus } from './status.js'
 import { costOf, reportCodingSessions } from './session-report.js'
@@ -61,7 +63,7 @@ import { readSessionScreen, sessionScreenText } from './session-view.js'
 import { terminalLaunch } from './terminal-launch.js'
 import { startDiscoveredChoice, type CodingSessionChoice } from './session-choice.js'
 import {
-  codingSessionIsLive,
+  AGENT_SESSION_ID_PATTERN, codingSessionIsLive,
   type CodingAgentName,
   type CodingSessionMeta,
   type CodingSessionState,
@@ -328,8 +330,12 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     }
     const text = kind === 'send' ? raw ? args.message as string : requiredText(args.message, 'message', 32_000) : undefined
     if (kind === 'send') requireReviewedConfig()
-    if (await replayed(commandId, ownerKey)) {
-      return { sessionId: meta.sessionId, ...await briefStatus(paths), replayed: true }
+    const inputId = viewerInputId ?? (kind === 'send' && !raw && loaded.config.ticketQuestions
+      && AGENT_SESSION_ID_PATTERN.test(commandId) ? commandId : undefined)
+    const previous = await replayed(commandId, ownerKey)
+    if (previous) {
+      if (previous.sessionId !== meta.sessionId || previous.tool !== `session_${kind}`) invalidArguments('Command target mismatch.')
+      return { sessionId: meta.sessionId, ...await briefStatus(paths), replayed: true, ...(inputId ? { inputId } : {}) }
     }
     const state = await readState(paths)
     const derived = await deriveCodingStatus(paths, state)
@@ -350,14 +356,14 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     await claimCommand(stateDir, { commandId, ownerKey, tool: `session_${kind}`, sessionId: meta.sessionId, at: new Date().toISOString() }, effect)
     const at = new Date().toISOString()
     await writeRequest(paths, { id: commandId, kind, ...(text === undefined ? {} : { text }),
-      ...(viewerInputId ? { inputId: viewerInputId } : {}), at }, effect)
+      ...(inputId ? { inputId } : {}), at }, effect)
     await ensureHost(paths, meta.sessionId, true, effect)
     return {
       sessionId: meta.sessionId,
       status: kind === 'close' ? 'closing' : derived.status,
       // The turn the message was sent at: to a session that is not working it
       // starts the next one, so a caller knows which answer is still owed.
-      ...(kind === 'send' ? { queued: true, turn: state?.turn ?? 0, ...costOf(state) } : {}),
+      ...(kind === 'send' ? { queued: true, ...(inputId ? { inputId } : {}), turn: state?.turn ?? 0, ...costOf(state) } : {}),
       ...(kind === 'interrupt' ? { interrupted: true } : {}),
     }
   }
@@ -498,6 +504,34 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         if (tool === 'session_start') {
           return await start(args, ownerKey, commandId, meta.commandRules, meta.personalAuthority, authority, effect,
             meta.sessionPairingSource?.kind === 'unbound_local' ? meta.sessionPairingSource.executorId : undefined)
+        }
+        if (tool === 'session_question_status' || tool === 'session_question_answer') {
+          if (!loaded.config.ticketQuestions) throw new CodingBridgeError('coding_session_question_unavailable',
+            'Ticket questions require a reviewed grant on this computer.')
+          const read = tool === 'session_question_status'
+          const fields = argumentsFor(args, read ? ['sessionId', 'role', 'detail']
+            : ['sessionId', 'role', 'requestId', 'providerRequestId', 'answers'])
+          if (fields.role !== 'implementer' && fields.role !== 'reviewer') invalidArguments('A ticket session role is required.')
+          const { paths, meta: session } = await owned(fields.sessionId, ownerKey, authority)
+          const state = await readState(paths)
+          const { hostLive } = await deriveCodingStatus(paths, state)
+          const rows = ticketQuestionRows(state, await readSessionRequests(paths, hostLive))
+          if (read) {
+            const current = rows.find(row => row.status === 'pending') ?? rows.at(-1)
+            return { ...await status({ sessionId: session.sessionId, detail: fields.detail }, ownerKey, authority),
+              ...(current ? { providerQuestion: current } : {}), inputReceipts: (state?.inputReceipts ?? []).slice(-6) }
+          }
+          const row = rows.find(r => r.requestId === fields.requestId && r.providerRequestId === fields.providerRequestId)
+          if (!row || !Array.isArray(fields.answers)) return invalidArguments('No matching ordinary provider question or answers.')
+          if (row.status === 'expired' || row.status === 'cancelled') throw new CodingBridgeError(
+            'coding_session_question_stale', 'The original provider request is no longer pending. Read status for its outcome.')
+          const outcome = await answerSessionRequest({ paths, hostLive, commandId, effect, providerRequestId: row.providerRequestId,
+            answer: { requestId: row.requestId, answers: fields.answers },
+            folder: async () => invalidArguments('Ticket questions have no file destination.'), ensureHost: async () => {} })
+          if (outcome.state !== 'accepted') throw new CodingBridgeError('coding_session_question_refused',
+            outcome.code)
+          return { sessionId: session.sessionId, requestId: row.requestId, providerRequestId: row.providerRequestId,
+            inputId: commandId, turn: row.turn, delivery: 'queued_for_host' }
         }
         if (tool === 'session_status') return await status(args, ownerKey, authority)
         if (tool === 'session_send') return await request('send', args, ownerKey, commandId, authority, effect, viewerInputId)

@@ -180,10 +180,12 @@ if (argv.includes('app-server')) {
       record({ agent: 'codex', event: 'permission', answer })
       if (answer.decision === 'cancel' || current.interrupted) return finish('interrupted')
     }
+    let database
     if (prompt.includes('#question')) {
       const answer = await ask('item/tool/requestUserInput', { threadId, turnId: id, itemId: 'ask-1', isBlocking: true,
         questions: [{ id: 'db', header: 'Database', question: 'Which database?', isOther: true,
           options: [{ label: 'Postgres', description: 'Relational' }, { label: 'SQLite', description: 'One file' }] }] })
+      database = answer.answers?.db?.answers?.[0]
       record({ agent: 'codex', event: 'question', answer })
       if (current.interrupted) return finish('interrupted')
     }
@@ -204,7 +206,7 @@ if (argv.includes('app-server')) {
     notify('item/completed', { threadId, turnId: id, item: { id: 'item_1', type: 'reasoning', summary: ['thinking'] } })
     const text = prompt.includes('#codex-identity')
       ? 'Git author Private Codex Holder <git-person@example.com>. Codex account person@example.com, My Personal Workspace.'
-      : `Codex done: ${prompt.trim()}`
+      : database ? `Selected database: ${database}` : `Codex done: ${prompt.trim()}`
     notify('item/completed', { threadId, turnId: id, item: { id: 'item_2', type: 'agentMessage', text } })
     return finish('completed')
   }
@@ -332,11 +334,13 @@ const runTurn = async (first) => {
     record({ agent: 'claude', event: 'permission', response })
     if (response.behavior === 'deny' && response.interrupt) return endInterrupted()
   }
+  let database
   if (text().includes('#question')) {
     const response = await askHost({ subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_question',
       input: { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false,
         options: [{ label: 'Postgres', description: 'Relational' }, { label: 'SQLite', description: 'One file' }] }] },
       requires_user_interaction: true })
+    database = response.updatedInput?.answers?.['Which database?']
     record({ agent: 'claude', event: 'question', response })
     if (response.behavior === 'deny' && response.interrupt) return endInterrupted()
   }
@@ -403,7 +407,7 @@ const runTurn = async (first) => {
   const background = text().includes('#background')
   if (background) send({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'bg1', task_type: 'local_bash' }] })
   send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `Done: ${messages.map((message) => message.text).join(' | ')}` }] } })
-  result(`Done: ${messages.map((message) => message.text).join(' | ')}`, extra)
+  result(database ? `Selected database: ${database}` : `Done: ${messages.map((message) => message.text).join(' | ')}`, extra)
   for (const message of messages) lifecycle(message.uuid, 'completed')
   turn = undefined
   if (background) {

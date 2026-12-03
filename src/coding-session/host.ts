@@ -83,7 +83,7 @@ const INTERRUPT_GRACE_MS = 30_000
  * `working` session with no confirmed agent session, so it started the agent
  * afresh instead of resuming it (seen on Windows under load).
  */
-const RECOVERY_FIELDS = ['agentIdentity', 'agentSessionId', 'agentSessionStarted'] as const
+const RECOVERY_FIELDS = ['ticketQuestions', 'inputReceipts', 'agentIdentity', 'agentSessionId', 'agentSessionStarted'] as const
 
 type HostContext = {
   control: CodingProcessControl
@@ -148,7 +148,27 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     log('transcript log unavailable')
     return null
   })
+  // Only live provider callbacks may associate a later result with an input on this host.
+  const confirmed = new Set<string>()
+  const receipt = (row: NonNullable<CodingSessionState['inputReceipts']>[number]): void => {
+    confirmed.add(row.inputId)
+    const rows = state.inputReceipts ?? []
+    update({ inputReceipts: [...rows.filter(r => r.inputId !== row.inputId), row].slice(-16) })
+  }
   const emit = ({ transcript: content, ...body }: CodingEventBody): void => {
+    if (loaded.config.ticketQuestions) {
+      for (const message of content ?? []) {
+        if (message.kind === 'message' && message.role === 'user' && message.inputId) {
+          receipt({ inputId: message.inputId, turn: state.turn, kind: 'provider_input_seen' })
+        }
+      }
+      if (body.kind === 'result' && state.inputReceipts?.length) {
+        const result = { text: body.text.slice(0, 300), isError: body.isError }
+        update({ inputReceipts: state.inputReceipts.map(r => confirmed.has(r.inputId) && r.turn === state.turn
+          ? { ...r, result } : r) })
+        confirmed.clear()
+      }
+    }
     transcript?.emit({ ...body, transcript: content })
     if (body.kind !== 'transcript') {
       void events.append(body).catch((error: unknown) => log(`event append failed: ${String(error)}`))
@@ -272,6 +292,18 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     }
     transcript?.identify(folder, env)
     const driverContext = {
+      noteQuestion: (requestId: string, native: string | number) => {
+        const id = String(native)
+        const question = book.get(requestId)
+        if (!loaded.config.ticketQuestions || !/^[a-zA-Z0-9_-]{1,128}$/u.test(id)
+          || context.projector.line(id, 128) !== id || !question?.questions?.length
+          || question.questions.some(q => q.secret || !/^[a-zA-Z0-9_-]{1,160}$/u.test(q.id) || context.projector.line(q.id, 160) !== q.id)
+          || question.questions.some(q => new Set(q.options.map(o => o.label)).size !== q.options.length)
+          || new Set(question.questions.map(q => q.question)).size !== question.questions.length
+          || new Set(question.questions.map(q => q.id)).size !== question.questions.length) return
+        update({ ticketQuestions: [...(state.ticketQuestions ?? []),
+          { requestId, providerRequestId: id, turn: state.turn }].slice(-16) })
+      },
       requests: book, secretServer: sessionSecretServer(paths),
       roots: context.roots.roots.flatMap((root) => [root.declared, ...(root.canonical ? [root.canonical] : [])]),
       personalAuthority: meta.personalAuthority,
@@ -328,7 +360,17 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       const answer = request.answer && unsealHostAnswer(request.answer, answerKey, context.projector)
       // Sealed for a key this host does not hold: nothing can deliver it, so the request ends rather than waits.
       if (request.answer && !answer) await book.withdraw(request.answer.requestId, 'expired', 'answer_unreadable')
+      const ticket = request.providerRequestId === undefined ? undefined : state.ticketQuestions?.find(
+        q => q.requestId === answer?.requestId && q.providerRequestId === request.providerRequestId && q.turn === state.turn)
+      if (request.providerRequestId !== undefined || (effect && 'operation' in effect.scope && effect.scope.operation === 'session_question_answer')) {
+        const pending = answer && book.get(answer.requestId)
+        if (!loaded.config.ticketQuestions || !ticket || !pending || pending.kind !== 'question'
+          || pending.status !== 'pending' || pending.questions?.some(q => q.secret)
+          || !answer?.answers || answer.decision || answer.sealed || answer.secretSaved) return
+      }
       const problem = answer ? await book.answer(answer, effect) : 'answer_shape_mismatch'
+      if (!problem && ticket) receipt({ inputId: request.id.slice('answer-'.length),
+        requestId: ticket.requestId, turn: ticket.turn, kind: 'question_reply_written' })
       if (problem) log(`an answer was not delivered: ${problem}`)
     } else if (request.kind === 'close') {
       await book.withdrawAll('cancelled', 'session_closed')

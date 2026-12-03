@@ -387,3 +387,11 @@ idle close, then checks a same-process follow-up after idle, explicit shutdown,
 and idle cleanup of an untrusted server with the same name and flags. It runs
 through the public test:mcp Turbo gate. Installed qualification additionally
 waits beyond the production sixty-second interval before the CTO follow-up.
+
+## Ticket engineering questions
+
+Set `codingSessions.ticketQuestions` to `true` when configuring Nessie Computer and review the new revision before assigning it to ticket work. Each ticket role answers only its own Claude Code or Codex session. The host accepts ordinary questions from `AskUserQuestion` and `item/tool/requestUserInput`. Approvals, secrets and MCP elicitations stay in the owner's session view.
+
+A question has two identifiers. The provider request ID routes the response on the live provider connection. The host request ID identifies that occurrence even if a later provider process reuses the same ID. After the provider or host exits, the owner and ticket agent can read the stale outcome. Answering it cannot start another provider session.
+
+The answer receipt initially confirms the host inbox. A later status read can report `question_reply_written` after the adapter writes the response. A result on that receipt comes from a later result event in the same turn. A regular follow-up gets `provider_input_seen` only on a Claude input echo or a successful Codex turn-start reply. A worker reconnect can read these receipts from the host. The status response includes the six most recent inputs.

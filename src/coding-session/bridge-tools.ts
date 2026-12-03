@@ -39,6 +39,20 @@ export const codingBridgeTools = (loaded: LoadedCodingSessionsConfig) => {
     },
   })
   return [
+    ...(loaded.config.ticketQuestions ? [
+      ...['session_question_status', 'session_question_answer'].map(name => ({
+        name, description: name === 'session_question_status' ? 'Read the selected ticket session and its ordinary question.'
+          : 'Answer the exact pending provider question on the selected ticket session.',
+        inputSchema: { type: 'object' as const, additionalProperties: false,
+          required: ['sessionId', 'role', ...(name === 'session_question_answer' ? ['requestId', 'providerRequestId', 'answers'] : [])],
+          properties: { sessionId: sessionIdSchema, role: { enum: ['implementer', 'reviewer'] },
+            ...(name === 'session_question_status' ? { detail: { enum: ['summary', 'events'] } } : {
+              requestId: { type: 'string' }, providerRequestId: { type: 'string' }, answers: { type: 'array',
+                items: { type: 'object', required: ['questionId', 'values'], additionalProperties: false,
+                  properties: { questionId: { type: 'string' }, values: { type: 'array', items: { type: 'string' } } } } } }) },
+        },
+      })),
+    ] : []),
     ...(['queue', 'push', 'steer'] as const).map((action) => ({
       name: `session_${action}`, description: `Existing native session ${action}; inspect its capabilities first.`,
       inputSchema: { type: 'object' as const, additionalProperties: false,

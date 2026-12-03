@@ -45,6 +45,7 @@ export type AgentDriverContext = {
   personalAuthority?: PersonalInferenceAuthority
   /** What the agent waits on its owner for; the driver opens requests here and answers its provider. */
   requests: SessionRequestBook
+  noteQuestion?: (requestId: string, providerRequestId: string | number) => void
   /** The `request_secret` MCP server the agent is given. */
   secretServer?: SessionSecretServer
 }

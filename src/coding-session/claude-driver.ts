@@ -128,7 +128,8 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
         const reply = plan.answer(answer)
         // A cancel stops the turn: Claude interrupts itself, and the turn ends as interrupted.
         if (reply.stopsTurn) interruptRequested = true
-        if (asker?.alive()) await asker.write(reply.line, effect)
+        if (!asker?.alive()) throw new AgentStartError('agent_exited')
+        await asker.write(reply.line, effect)
       },
       withdraw: async (_status, reason) => {
         asked.delete(prompt.requestId)
@@ -136,6 +137,13 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       },
     })
     // A prompt the protocol cannot carry is turned down rather than left waiting on nobody.
+    if (opened && prompt.toolName === 'AskUserQuestion' && Array.isArray(prompt.input.questions)
+      && prompt.input.questions.length === opened.questions?.length
+      && prompt.input.questions.every((q, i) => q && typeof q.question === 'string' && q.question.trim()
+        && Array.isArray(q.options) && q.options.length === opened.questions?.[i]?.options.length
+        && q.options.every((o: { label?: unknown } | null, j: number) => o?.label === opened.questions?.[i]?.options[j]?.label))) {
+      context.noteQuestion?.(opened.id, prompt.requestId)
+    }
     if (opened) asked.set(prompt.requestId, opened.id)
     else if (!context.requests.ownerReachable()) {
       // Nessie has not shown it can ask the owner: denied as every prompt was before it could.
