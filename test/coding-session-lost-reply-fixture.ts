@@ -10,11 +10,14 @@ import { createCodingHarness, waitUntil } from './coding-session-harness.js'
 /** Exercise the daemon transport with the original dispatched command and ticket owner. */
 export const withLostTicketStartReply = async (command: string, owner: string, launch: Record<string, unknown>,
   check: (result: Record<string, unknown>, session: ExecutorCodingSessionSummary) => Promise<void>) => {
-  const harness = await createCodingHarness({ reviewedDigest: true })
+  const harness = await createCodingHarness({
+    reviewedDigest: true,
+    bridgeLog: (message, cause) => console.error(message, cause),
+  })
   try {
     const refused = await harness.call('session_start', { ...launch, root: 'unavailable' }, { owner, localTicket: true })
     assert.equal(refused.ok, false)
-    assert.equal(refused.code, 'coding_session_root_unknown')
+    assert.equal(refused.code, 'coding_session_root_unknown', JSON.stringify(refused.body))
     await harness.restartBridge()
     const preload = new URL('./fixtures/drop-session-start-reply.mjs', import.meta.url).href
     harness.server.command.splice(1, 0, '--import', preload)

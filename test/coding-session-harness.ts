@@ -137,6 +137,7 @@ export const createCodingHarness = async (options: {
   codingSessions?: Record<string, unknown>
   agentEnv?: Record<string, unknown>
   bridgeEnv?: Record<string, string>
+  bridgeLog?: (message: string, cause: unknown) => void
   idleTimeoutMs?: number
   /** Passes the written config's own digest, as a daemon passes the reviewed one. */
   reviewedDigest?: true
@@ -196,7 +197,7 @@ export const createCodingHarness = async (options: {
   }
   const manager = createExecutorMcpSessionManager([server], { maxResultBytes: 65_536 }, {
     idleTimeoutMs: options.idleTimeoutMs ?? 60_000,
-    log: () => undefined,
+    log: options.bridgeLog ?? (() => undefined),
     startTimeoutMs: 30_000,
   })
   const outputs: string[] = []
