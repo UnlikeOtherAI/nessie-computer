@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-import { ExecutorCodingSessionCloseSchema, type PersonalInferenceAuthority,
+import { canonicalExecutorJson, executorCodingSessionResultScope, ExecutorCodingSessionCloseSchema, type PersonalInferenceAuthority,
   type ExecutorCodingSessionAuthority } from '@nessie/executor-protocol'
 import { listManagedSessions } from './managed-session-list.js'
 import { createCodingModelCatalog } from './model-catalog.js'
@@ -356,7 +356,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     await claimCommand(stateDir, { commandId, ownerKey, tool: `session_${kind}`, sessionId: meta.sessionId, at: new Date().toISOString() }, effect)
     const at = new Date().toISOString()
     await writeRequest(paths, { id: commandId, kind, ...(text === undefined ? {} : { text }),
-      ...(inputId ? { inputId } : {}), at }, effect)
+      ...(inputId ? { inputId } : {}), ...(inputId && !viewerInputId ? { ticketInput: true as const } : {}), at }, effect)
     await ensureHost(paths, meta.sessionId, true, effect)
     return {
       sessionId: meta.sessionId,
@@ -531,8 +531,12 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
           if (row.status === 'expired' || row.status === 'cancelled') throw new CodingBridgeError(
             'coding_session_question_stale', 'The original provider request is no longer pending. Read status for its outcome.')
           const outcome = await answerSessionRequest({ paths, hostLive, commandId, effect, providerRequestId: row.providerRequestId,
+            ticketSelection: canonicalExecutorJson({ role: fields.role, turn: row.turn, ownerKey, sessionId: session.sessionId,
+              authority: authority ? executorCodingSessionResultScope(authority) : null }),
             answer: { requestId: row.requestId, answers: fields.answers },
             folder: async () => invalidArguments('Ticket questions have no file destination.'), ensureHost: async () => {} })
+          if (outcome.code === 'answer_delivery_uncertain') throw new CodingBridgeError('coding_session_question_uncertain',
+            'The original answer delivery is uncertain. Check its receipt in this session.')
           if (outcome.state !== 'accepted') throw new CodingBridgeError('coding_session_question_refused',
             outcome.code)
           return { sessionId: session.sessionId, requestId: row.requestId, providerRequestId: row.providerRequestId,

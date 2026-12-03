@@ -100,9 +100,23 @@ for (const agent of ['claude', 'codex'] as const) {
       const receipt = await waitUntil(evidence)
       assert.deepEqual(receipt, { inputId, requestId: args.requestId, turn: 1, kind: 'question_reply_written',
         result: { text: 'Selected database: SQLite', isError: false } })
+      assert.deepEqual(((await status()).inputReceipts as unknown[]), [receipt],
+        'the initial prompt and the owner permission answer do not mint agent input receipts')
       await harness.restartBridge()
       assert.deepEqual(await evidence(), receipt)
+      // Reconstruct the exact on-disk cut between queuing and updating the bridge claim.
+      const claimPath = join(codingSessionPaths(harness.stateDir, sessionId).answers, question.requestId + '.json')
+      const claim = JSON.parse(await readFile(claimPath, 'utf8'))
+      const stopped = { ...claim, stage: 'delivering', at: '2000-01-01T00:00:00.000Z' }
+      await writeFile(claimPath, JSON.stringify(stopped))
       assert.equal((await answer(args, inputId)).body.delivery, 'queued_for_host')
+      assert.equal((await answer({ ...args, role: 'reviewer' }, inputId)).ok, false)
+      assert.equal((await answer({ ...args, answers: [{ questionId: question.questions[0]!.id, values: ['Postgres'] }] }, inputId)).ok, false)
+      const unconfirmed = randomUUID()
+      await writeFile(claimPath, JSON.stringify({ ...stopped, commandId: unconfirmed }))
+      assert.equal((await answer(args, unconfirmed)).code, 'coding_session_question_uncertain')
+      assert.equal((await answer(args, inputId)).ok, false)
+      await writeFile(claimPath, JSON.stringify(claim))
       assert.equal((await answer(args)).ok, false)
       assert.equal((await harness.agents()).filter(e => e.event === 'question').length, 1)
       const follow = randomUUID()
@@ -110,6 +124,10 @@ for (const agent of ['claude', 'codex'] as const) {
       assert.equal(sent.body.inputId, follow)
       await waitUntil(async () => ((await status()).inputReceipts as { inputId: string; turn: number; result?: { text: string } }[])
         .find(r => r.inputId === follow && r.turn === 2 && r.result?.text.includes('follow up')))
+      const viewerId = randomUUID()
+      assert.equal((await act(harness, sessionId, { kind: 'managed', message: 'owner follow up' }, viewerId)).state, 'accepted')
+      await harness.waitForStatus(sessionId, s => s.turn === 3 && s.status === 'waiting_for_input', OWNER)
+      assert.equal(((await status()).inputReceipts as { inputId: string }[]).some(r => r.inputId === viewerId), false)
     } finally { await harness.cleanup() }
   })
 }

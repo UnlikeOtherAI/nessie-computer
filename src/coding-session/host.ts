@@ -150,6 +150,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   })
   // Only live provider callbacks may associate a later result with an input on this host.
   const confirmed = new Set<string>()
+  const awaitingTicketInput = new Set<string>()
   type InputReceipt = NonNullable<CodingSessionState['inputReceipts']>[number]
   let answering: InputReceipt | undefined
   const receipt = (row: InputReceipt): void => {
@@ -160,7 +161,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   const emit = ({ transcript: content, ...body }: CodingEventBody): void => {
     if (loaded.config.ticketQuestions) {
       for (const message of content ?? []) {
-        if (message.kind === 'message' && message.role === 'user' && message.inputId) {
+        if (message.kind === 'message' && message.role === 'user' && message.inputId
+          && awaitingTicketInput.delete(message.inputId)) {
           receipt({ inputId: message.inputId, turn: state.turn, kind: 'provider_input_seen' })
         }
       }
@@ -398,6 +400,10 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     } else if (request.kind === 'start' || request.kind === 'send') {
       const inputId = 'inputId' in request && typeof request.inputId === 'string'
         && AGENT_SESSION_ID_PATTERN.test(request.inputId) ? request.inputId : undefined
+      if (request.ticketInput && inputId && request.kind === 'send' && request.id === inputId) {
+        awaitingTicketInput.add(inputId)
+        if (awaitingTicketInput.size > 128) awaitingTicketInput.delete(awaitingTicketInput.values().next().value!)
+      }
       await deliver(request.text ?? '', request.kind, effect, inputId)
     }
     if (intent) await recordHostEffectAccepted(intent, request.id)

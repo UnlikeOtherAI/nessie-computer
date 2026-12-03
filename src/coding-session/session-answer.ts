@@ -12,6 +12,7 @@ import { sealAnswer, type SealedContent } from './answer-seal.js'
 import { SecretDestinationError, writeSecretToFolder } from './secret-destination.js'
 import { recordSecretDestination } from './secret-redactions.js'
 import { createJsonExclusive, ensurePrivateDir, readJson, writeJsonAtomic, type CodingSessionPaths } from './session-files.js'
+import type { CodingSessionState } from './types.js'
 import { answerProblem, type HostAnswer } from './session-request-book.js'
 import { readSessionAnswerKey, readSessionRequests } from './session-request-file.js'
 import { writeRequest } from './session-requests.js'
@@ -107,6 +108,7 @@ export const answerSessionRequest = async (input: {
   answer: unknown
   commandId: string
   providerRequestId?: string
+  ticketSelection?: string
   hostLive: boolean
   /** The session's named folder, where a secret's destination is. */
   folder: () => Promise<string>
@@ -119,13 +121,24 @@ export const answerSessionRequest = async (input: {
   const { paths, commandId } = input
   const claimPath = join(paths.answers, `${answer.requestId}.json`)
   const ticketAnswerDigest = input.providerRequestId && createHash('sha256')
-    .update(JSON.stringify([input.providerRequestId, answer])).digest('hex')
+    .update(JSON.stringify([input.ticketSelection, input.providerRequestId, answer])).digest('hex')
   const reported = (claim: Claim): Outcome => (claim.commandId === commandId && claim.ticketAnswerDigest === ticketAnswerDigest
     ? claim.outcome : NOT_PENDING)
   const requests = (): Promise<ExecutorSessionRequest[]> => readSessionRequests(paths, input.hostLive)
 
   const found = await readJson<Claim>(claimPath)
   if (found) {
+    if (input.providerRequestId && found.stage === 'delivering') {
+      if (found.commandId !== commandId || found.ticketAnswerDigest !== ticketAnswerDigest) return NOT_PENDING
+      await input.effect?.consume()
+      const state = await readJson<CodingSessionState>(paths.state)
+      const confirmed = state?.inputReceipts?.some(row => row.kind === 'question_reply_written'
+        && row.inputId === commandId && row.requestId === answer.requestId)
+      if (confirmed || await inboxHolds(paths, commandId)) return found.outcome
+      // The host might have taken the file just before either process died. Keep the
+      // original claim: absence of an acknowledgement never licenses a second write.
+      return writerGone(found) ? { state: 'outcome_unknown', code: 'answer_delivery_uncertain' } : IN_PROGRESS
+    }
     if (input.effect && found.stage === 'delivering') return IN_PROGRESS
     if (found.stage === undefined || found.stage === 'delivered') return reported(found)
     if (!writerGone(found)) return found.commandId === commandId ? IN_PROGRESS : NOT_PENDING

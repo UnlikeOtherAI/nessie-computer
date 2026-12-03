@@ -176,6 +176,7 @@ export type CodingSessionRequest = {
   text?: string
   /** Stable operation id carried into the provider's input confirmation when available. */
   inputId?: string
+  ticketInput?: true
   providerRequestId?: string
   reason?: string
   /**
