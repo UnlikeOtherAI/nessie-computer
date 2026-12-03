@@ -101,9 +101,9 @@ test('a heartbeat close ends one owner\'s sessions, or one session, and the repo
     const a2 = await start(OWNER_A, 'Upgrade the lint config')
     const b1 = await start(OWNER_B, 'Owner B work')
 
-    const report = await daemon.report()
-    assert.deepEqual(new Set(report?.sessions.map((session) => session.sessionId)), new Set([a1, a2, b1]))
-    for (const session of report?.sessions ?? []) {
+    const report = (await daemon.report())?.sessions
+    assert.deepEqual(new Set(report?.map((session) => session.sessionId)), new Set([a1, a2, b1]))
+    for (const session of report ?? []) {
       assert.equal(ExecutorCodingSessionSummarySchema.safeParse(session).success, true)
     }
     assert.deepEqual(report?.find((session) => session.sessionId === a1), {

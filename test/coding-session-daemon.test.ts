@@ -26,7 +26,7 @@ import { executeExecutorCommand, heartbeatExecutor } from '../src/daemon.js'
 import { createLocalMcpReporter } from '../src/local-mcp-report.js'
 import type { ExecutorLocalMcpServer } from '../src/mcp-servers.js'
 import { createExecutorMcpSessionManager, type ExecutorMcpSessionManager } from '../src/mcp-session-manager.js'
-import { createOwnerRequestsGate } from '../src/owner-requests-gate.js'
+import { createOwnerRequestsGate, reportForServer } from '../src/owner-requests-gate.js'
 import type { ExecutorLocalState } from '../src/state-store.js'
 
 /**
@@ -333,6 +333,10 @@ test('the local-MCP report lists the bridge\'s open sessions, and drops anything
     const report = await reporter.refresh()
     assert.deepEqual(report.find((status) => status.server === 'coding-sessions')?.codingSessions, [good, costed])
     assert.equal(report.find((status) => status.server === 'coding-sessions')?.codingSessionsComplete, false)
+    const legacy = reportForServer(report, true, false)?.find(status => status.server === 'coding-sessions')
+    assert.equal(legacy?.codingSessions, undefined, 'an older server cannot mistake the two valid rows for every session')
+    assert.equal(legacy?.codingSessionsComplete, undefined)
+    assert.deepEqual(reportForServer(report, true, true), report, 'the signed heartbeat can carry the partial positives')
     assert.equal(report.find((status) => status.server === 'kelpie')?.codingSessions, undefined)
     assert.deepEqual(calls.map((call) => [call.tool, call.meta?.['nessie/daemon-control']]), [['session_list_all', true]])
   } finally {
