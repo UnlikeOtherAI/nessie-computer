@@ -1,7 +1,5 @@
 import { SessionEffectRefused, type SessionEffectAuthority } from './session-effect-authority.js'
-import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { CodingModelIdSchema } from '@nessie/executor-protocol'
 
 import {
   agentFailureReason,
@@ -12,31 +10,14 @@ import {
   type AgentDriverContext,
   type AgentProcess,
 } from './agent-process.js'
-import { CodexAppConnection, type CodexServerRequest } from './codex-app-connection.js'
+import { CodexAppConnection, CodexRequestFailed, type CodexServerRequest } from './codex-app-connection.js'
 import { codexAppServerArguments, codexPolicy, createCodexTurnState, type CodexSignals } from './codex-adapter.js'
 import { planCodexRequest } from './codex-requests.js'
 import { CODING_EVENT_LIMITS } from './projection.js'
 import type { FileChange } from './request-drafts.js'
 import { AGENT_SESSION_ID_PATTERN } from './types.js'
-
-/**
- * The ChatGPT account Codex is logged in as, for redaction: the model knows
- * who it works for and can repeat it, as Claude Code did. Read from the id
- * token's claims in Codex's own `auth.json`, held in memory only; no token is
- * ever used or kept.
- */
-export const codexAccountRedactions = async (env: NodeJS.ProcessEnv): Promise<string[]> => {
-  const home = env.CODEX_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.codex')
-  try {
-    const auth = JSON.parse(await readFile(join(home, 'auth.json'), 'utf8')) as { tokens?: { id_token?: unknown } }
-    const token = auth.tokens?.id_token
-    if (typeof token !== 'string') return []
-    const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<string, unknown>
-    return [claims.email, claims.name].filter((value): value is string => typeof value === 'string')
-  } catch {
-    return []
-  }
-}
+import { runCommand } from './agent-env.js'
+import { codexCodingPrincipal } from './profile-identity.js'
 
 /** Told to Codex beside its own instructions: who drives, and how to ask for a secret. */
 export const CODEX_DEVELOPER_INSTRUCTIONS = [
@@ -55,6 +36,21 @@ const delay = (ms: number): Promise<void> => new Promise((settle) => { setTimeou
 const record = (value: unknown): value is Record<string, unknown> => (
   !!value && typeof value === 'object' && !Array.isArray(value)
 )
+
+const TURN_SIGN_IN_REQUIRED = Symbol('turn sign-in required')
+type TurnEnd = NonNullable<CodexSignals['turnEnded']>
+type TurnStart = { acknowledgedId?: string; earlyEnd?: TurnEnd }
+
+/** Git author and committer identities are local, reviewed workspace metadata. */
+const redactGitIdentities = async (context: AgentDriverContext): Promise<void> => {
+  const identities = await Promise.all(['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].map(name =>
+    runCommand('git', ['var', name], { cwd: context.folder, env: context.env, timeoutMs: 1_000, maxBytes: 8_192 })))
+  for (const identity of identities) {
+    if (identity.code !== 0) continue
+    const fields = /^([^<\r\n]+) <([^<>\r\n]+)> \d+ [+-]\d{4}$/u.exec(identity.stdout.trim())
+    if (fields) context.projector.redact([fields[1]?.trim(), fields[2]])
+  }
+}
 
 /**
  * One `codex app-server` per live host, holding the session's thread: the
@@ -76,6 +72,12 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   let turnActive = false
   let turnBeginning = false
   let turnId: string | undefined
+  let turnStart: TurnStart | undefined
+  let threadModel: string | undefined
+  let turnModel: string | undefined
+  const providerModel = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)
+    ? value : undefined
+  let threadProvider: unknown
   let interrupt: { reason?: string; sent: boolean; effect?: SessionEffectAuthority } | undefined
   let closing = false
   let ending = false
@@ -84,10 +86,26 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     context.update({ status: 'interrupted', reason: 'provider_reply_unknown' })
     void stop().catch(() => context.log('Provider cleanup failed; retaining the process identity.'))
   }
-  const queue: { text: string; effect?: SessionEffectAuthority }[] = []
+  const queue: { text: string; uuid: string; effect?: SessionEffectAuthority }[] = []
   const fileChanges = new Map<string, FileChange[]>()
-  /** Codex's request id → the owner's request id, while it waits. */
+  /** Codex's request id â†’ the owner's request id, while it waits. */
   const asked = new Map<string | number, string>()
+
+  const checkPrincipal = (identity: unknown): string | undefined => {
+    const principal = codexCodingPrincipal(identity)
+    if (context.profileIdentity) {
+      if (!principal) throw new AgentStartError('agent_connection_unverified')
+      if (principal !== context.profileIdentity) throw new AgentStartError('agent_connection_changed')
+    }
+    return principal
+  }
+
+  const readIdentity = (connection: CodexAppConnection, effect?: SessionEffectAuthority) =>
+    connection.request('account/read', { refreshToken: false }, effect, context.profileIdentity ? 3_000 : 1_000)
+      .catch((error: unknown) => {
+        if (error instanceof CodexRequestFailed) return undefined
+        throw error
+      })
 
   const sendInterrupt = async (): Promise<void> => {
     if (!interrupt || interrupt.sent || !rpc || !threadId || !turnId) return
@@ -104,17 +122,21 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     asked.clear()
   }
 
-  const finishTurn = async (ended: NonNullable<CodexSignals['turnEnded']>): Promise<void> => {
-    const { status, ...result } = ended
+  const finishTurn = async (ended: TurnEnd): Promise<void> => {
+    turnStart = undefined
+    const { status, signInRequired, ...result } = ended
+    const model = context.state().resolvedModel
+    const lastResult = { ...result, ...(model ? { resolvedModel: model } : {}) }
     // Whatever Codex still asked belongs to the turn that just ended.
     await withdrawAsked('expired', 'turn_ended')
     turnActive = false
     turnId = undefined
-    context.emit({ kind: 'result', ...result })
+    context.emit({ kind: 'result', ...lastResult })
     const interrupted = status === 'interrupted' || interrupt !== undefined
     context.update({
       status: closing ? 'closed' : interrupted ? 'interrupted' : 'waiting_for_input',
-      reason: interrupted ? interrupt?.reason : undefined, lastResult: result, turnStartedAt: undefined,
+      reason: interrupted ? interrupt?.reason : signInRequired ? 'agent_not_logged_in' : undefined,
+      lastResult, turnStartedAt: undefined,
     })
     interrupt = undefined
     if (closing || queue.length === 0) return
@@ -125,7 +147,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     while (!closing && !turnActive && !turnBeginning && queue.length) {
       const next = queue.shift()!
       context.update({ queued: queue.length })
-      try { await runTurn(next.text, next.effect) }
+      try { await runTurn(next.text, next.uuid, next.effect) }
       catch (error) {
         const reason = error instanceof SessionEffectRefused ? 'session_authority_unavailable'
           : error instanceof AgentStartError ? error.reason : 'agent_exited'
@@ -145,6 +167,16 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     if (plan.kind === 'reply') { await connection.respond(request.id, plan.result); return }
     if (plan.kind === 'unsupported') return connection.respondError(request.id, 'This client does not serve that request.')
     const opened = context.requests.open(plan.draft, {
+      verifyTicketPrincipal: async (requestId, effect) => {
+        if (!context.profileIdentity || threadProvider !== 'openai' || rpc !== connection) {
+          throw new AgentStartError('agent_connection_unverified')
+        }
+        checkPrincipal(await readIdentity(connection, effect))
+        if (rpc !== connection || asked.get(request.id) !== requestId || !agent?.alive() || !turnActive
+          || request.params.threadId !== threadId || request.params.turnId !== turnId) {
+          throw new AgentStartError('agent_connection_unverified')
+        }
+      },
       answer: async (answer, effect) => {
         effect?.assertLive()
         asked.delete(request.id)
@@ -166,6 +198,16 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       },
     })
     // A request the protocol cannot carry is turned down rather than left waiting on nobody.
+    if (opened && request.method === 'item/tool/requestUserInput' && turnActive && turnId && threadId
+      && request.params.turnId === turnId && request.params.threadId === threadId
+      && Array.isArray(request.params.questions) && request.params.questions.length === opened.questions?.length
+      && request.params.questions.every((q, i) => record(q) && typeof q.question === 'string' && q.question.trim()
+        && (q.options == null || Array.isArray(q.options) && q.options.length === opened.questions?.[i]?.options.length
+          && q.options.every((o, j) => record(o) && o.label === opened.questions?.[i]?.options[j]?.label))
+        && typeof q.id === 'string' && q.id.length <= 160
+        && q.id.length > 0 && (q.isSecret === undefined || q.isSecret === false))) {
+      context.noteQuestion?.(opened.id, request.id)
+    }
     if (opened) asked.set(request.id, opened.id)
     else if (!context.requests.ownerReachable()) {
       // Nessie has not shown it can ask the owner: declined, and the turn goes on, as under `exec`.
@@ -180,6 +222,23 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     const { notification, request } = rpc?.accept(line) ?? {}
     if (request) await serve(request)
     if (!notification) return
+    const { method, params } = notification
+    if (typeof params.threadId === 'string' && params.threadId !== threadId) return
+    const nativeTurn = record(params.turn) ? params.turn.id : params.turnId
+    const expectedTurn = turnId ?? turnStart?.acknowledgedId
+    if (expectedTurn && typeof nativeTurn === 'string' && nativeTurn !== expectedTurn) return
+    if ((method === 'turn/started' || method === 'turn/completed')
+      && (!turnStart || params.threadId !== threadId || typeof nativeTurn !== 'string')) return
+    if (method === 'turn/completed' && nativeTurn !== expectedTurn) return
+    if (method === 'model/rerouted' && turnActive) {
+      const model = CodingModelIdSchema.safeParse(params.toModel).data
+      const sameThread = params.threadId === threadId
+      turnModel = sameThread && turnId && params.turnId === turnId ? providerModel(model) : undefined
+      if (model && sameThread && (!turnId || params.turnId === turnId)) context.update({ resolvedModel: model })
+    }
+    // The last agentMessage becomes the result text. Accept it only on the same thread and turn.
+    if (method === 'item/completed' && record(params.item) && params.item.type === 'agentMessage'
+      && (!expectedTurn || params.threadId !== threadId || params.turnId !== expectedTurn)) return
     const item = notification.params.item
     const started = notification.method === 'item/started' && record(item) && item.type === 'fileChange'
     if (started && typeof item.id === 'string') {
@@ -204,7 +263,15 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       const id = asked.get(signals.resolvedRequest)
       if (id) await context.requests.withdraw(id, 'cancelled', 'provider_cancelled')
     }
-    if (signals.turnEnded && turnActive) await finishTurn(signals.turnEnded)
+    if (signals.turnEnded && turnActive && turnStart) {
+      const confirmed = signals.turnEnded.status === 'completed' && params.threadId === threadId
+        && turnId && record(params.turn) && params.turn.id === turnId
+      const ended = { ...signals.turnEnded, ...(confirmed && turnModel ? { providerModel: turnModel } : {}) }
+      // Several stdout lines can run before the turn/start promise resumes. Publish the
+      // result only after that request confirms the input on this very turn.
+      if (turnStart.acknowledgedId) await finishTurn(ended)
+      else turnStart.earlyEnd ??= ended
+    }
   }
 
   const exited = async (spawned: AgentProcess): Promise<void> => {
@@ -255,6 +322,14 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       await effect?.consume()
       effect?.assertLive()
       await connection.notify('initialized', undefined, effect)
+      const identity = await readIdentity(connection, effect)
+      const principal = checkPrincipal(identity)
+      // Account metadata can be absent for a working login. Only a provider
+      // refusal during a real operation establishes a sign-in failure.
+      if (record(identity) && record(identity.account) && identity.account.type === 'chatgpt') {
+        context.projector.redact([identity.account.email, identity.account.workspaceName])
+      }
+      await redactGitIdentities(context).catch(() => undefined)
       const secret = context.secretServer
       const params = {
         cwd: context.folder, sandbox: policy.sandbox, approvalPolicy: policy.approvalPolicy,
@@ -276,15 +351,29 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
         ...(resume ? { threadId: resume } : {}), ...params,
       }, effect)
       const thread = record(answer) && record(answer.thread) ? answer.thread : {}
+      threadProvider = record(answer) ? answer.modelProvider ?? thread.modelProvider : undefined
+      if (context.profileIdentity && threadProvider !== 'openai') {
+        throw new AgentStartError(threadProvider ? 'agent_connection_changed' : 'agent_connection_unverified')
+      }
+      if (principal && threadProvider === 'openai') context.observeProfileIdentity?.(principal)
       // It is resumed by id in every later process, so only an id of the documented shape is kept.
       if (typeof thread.id !== 'string' || !AGENT_SESSION_ID_PATTERN.test(thread.id)) {
         throw new AgentStartError('agent_session_id_invalid')
       }
       threadId = thread.id
+      threadModel = CodingModelIdSchema.safeParse(record(answer) ? answer.model : undefined).data
+      context.update({ providerFailure: undefined, resolvedModel: threadModel })
       if (!state.agentSessionStarted) context.update({ agentSessionId: thread.id, agentSessionStarted: true })
     } catch (error) {
       await stop()
       if (error instanceof AgentStartError || error instanceof SessionEffectRefused) throw error
+      const providerReason = error instanceof CodexRequestFailed
+        ? context.projector.line(error.providerReason, CODING_EVENT_LIMITS.system) : ''
+      if (providerReason) {
+        context.update({ providerFailure: providerReason })
+        context.emit({ kind: 'system', subtype: 'error', message: providerReason })
+      }
+      if (error instanceof CodexRequestFailed && error.signInRequired) throw new AgentStartError('agent_not_logged_in')
       throw new AgentStartError(resumeFailed(error) ? 'agent_resume_failed' : agentFailureReason(spawned.stderrTail()))
     }
   }
@@ -301,7 +390,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     await starting
   }
 
-  const runTurn = async (text: string, effect?: SessionEffectAuthority): Promise<void> => {
+  const runTurn = async (text: string, uuid: string, effect?: SessionEffectAuthority): Promise<void> => {
     turnBeginning = true
     try {
       await effect?.consume()
@@ -309,26 +398,57 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       await effect?.consume()
       effect?.assertLive()
       if (closing || !rpc || !threadId) return
+      // Re-read the account on this thread's actual app-server, including when a queued turn drains.
+      // Account identity never depends on quota availability.
+      if (context.profileIdentity) {
+        checkPrincipal(await readIdentity(rpc, effect))
+        if (threadProvider !== 'openai') throw new AgentStartError('agent_connection_unverified')
+        effect?.assertLive()
+      }
       const state = context.state()
-      context.emit({ kind: 'user', text: context.projector.text(text, CODING_EVENT_LIMITS.user) })
-      context.update({ status: 'working', reason: undefined, turn: state.turn + 1, turnStartedAt: new Date().toISOString() })
+      context.emit({ kind: 'user', text: context.projector.text(text, CODING_EVENT_LIMITS.user),
+        transcript: [] })
+      context.update({ status: 'working', reason: undefined, turn: state.turn + 1, resolvedModel: threadModel,
+        turnStartedAt: new Date().toISOString() })
       turn.begin()
+      turnModel = providerModel(threadModel)
       turnActive = true
+      const input: TurnStart = {}
+      turnStart = input
       // The session's chosen effort rides every turn: the app server applies it to this turn and the
       // ones after, and a resumed thread in a new process gets it again with its next turn.
       const answer = await rpc.request('turn/start', {
         threadId, input: [{ type: 'text', text, text_elements: [] }],
         ...(context.agent.effort === undefined ? {} : { effort: context.agent.effort }),
-      }, effect).catch(error => {
+      }, effect).catch(async error => {
         if (error instanceof SessionEffectRefused) throw error
+        if (turnActive && error instanceof CodexRequestFailed && error.providerReason) {
+          await finishTurn({ status: 'failed', text: context.projector.text(error.providerReason, CODING_EVENT_LIMITS.result),
+            isError: true, subtype: 'error', permissionDenials: [], signInRequired: error.signInRequired })
+        }
+        if (error instanceof CodexRequestFailed && error.signInRequired) return TURN_SIGN_IN_REQUIRED
         return undefined
       })
-      if (!answer) {
-        if (turnActive) await finishTurn({ status: 'failed', text: '', isError: true, subtype: 'error', permissionDenials: [] })
+      if (!answer || answer === TURN_SIGN_IN_REQUIRED) {
+        if (turnActive) await finishTurn({ status: 'failed', text: '', isError: true, subtype: 'error',
+          permissionDenials: [], signInRequired: answer === TURN_SIGN_IN_REQUIRED })
         return
       }
-      // The start reply reserves an id before Codex has an active turn. Only
-      // turn/started admits an interrupt; an earlier intent waits for that event.
+      if (turnStart !== input || !turnActive) return
+      const id = record(answer) && record(answer.turn) ? answer.turn.id : undefined
+      if (typeof id !== 'string' || !id || (turnId && turnId !== id)) {
+        await stop()
+        turnStart = undefined
+        turnId = undefined
+        turnActive = false
+        context.update({ status: 'interrupted', reason: 'provider_reply_unknown', turnStartedAt: undefined })
+        return
+      }
+      // The reply confirms an input. Only turn/started admits an interrupt.
+      input.acknowledgedId = id
+      context.emit({ kind: 'transcript', transcript: [{ kind: 'message', role: 'user', inputId: uuid,
+        text: context.projector.transcript(text) }] })
+      if (input.earlyEnd) await finishTurn(input.earlyEnd)
     } catch (error) {
       if (error instanceof SessionEffectRefused && turnActive) {
         await stop() // Contain an uncertain transport write; never replay its original intent.
@@ -379,13 +499,13 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   }
 
   return {
-    send: async (text, _uuid, effect) => {
+    send: async (text, uuid, effect) => {
       if (turnActive || turnBeginning || starting) {
-        queue.push({ text, effect })
+        queue.push({ text, uuid, effect })
         context.update({ queued: queue.length })
         return
       }
-      await runTurn(text, effect)
+      await runTurn(text, uuid, effect)
     },
     interrupt: async (reason, effect) => {
       if (!turnActive && !turnBeginning) return

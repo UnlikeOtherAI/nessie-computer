@@ -23,10 +23,17 @@ export const listManagedSessions = async (
     const paths = codingSessionPaths(loaded.stateDir, meta.sessionId)
     const state = await readJsonPatiently<CodingSessionState>(paths.state)
     const derived = await deriveCodingStatus(paths, state)
+    const lastResult = state?.lastResult
+    const observed = lastResult?.isError === false && lastResult.resolvedModel ? lastResult : undefined
     sessions.push({ sessionId: meta.sessionId, title: meta.title, status: derived.status,
       ...(derived.reason ? { reason: derived.reason } : {}), agent: meta.agent,
       ...(meta.model === undefined ? {} : { model: meta.model }),
       ...(meta.effort === undefined ? {} : { effort: meta.effort }), root: meta.rootName,
+      ...(state?.resolvedModel === undefined ? {} : { resolvedModel: state.resolvedModel }),
+      ...(meta.selectionReason === undefined ? {} : { selectionReason: meta.selectionReason }),
+      ...(meta.profilePin ? { connectionSelection: meta.profilePin.selection } : {}),
+      ...(observed ? { lastTurnModel: observed.resolvedModel,
+        lastTurnDurationMs: observed.durationMs, lastTurnCostUsd: observed.costUsd } : {}),
       path: meta.path, turn: state?.turn ?? 0, updatedAt: state?.updatedAt ?? meta.createdAt })
   }
   if (!authority) sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))

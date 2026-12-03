@@ -27,6 +27,7 @@ import { CODING_SESSION_ID_PATTERN } from './types.js'
  *   <stateDir>/session-changes.json        replaced by every host when a session changes
  */
 export type CodingSessionPaths = {
+  stateDir: string
   dir: string
   meta: string
   state: string
@@ -53,7 +54,7 @@ export const codingSessionPaths = (stateDir: string, sessionId: string): CodingS
   if (!CODING_SESSION_ID_PATTERN.test(sessionId)) throw new Error('A coding session id is a lowercase UUID.')
   const dir = join(codingSessionsDir(stateDir), sessionId)
   return {
-    dir,
+    stateDir, dir,
     meta: join(dir, 'meta.json'),
     state: join(dir, 'session.json'),
     events: join(dir, 'events.jsonl'),

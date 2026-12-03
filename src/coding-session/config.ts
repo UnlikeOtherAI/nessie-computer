@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, normalize } from 'node:path'
 
 import {
   canonicalExecutorJson,
@@ -48,6 +48,10 @@ export type CodingAgentConfig = {
   model?: string
   /** Further models a session's start may choose, beside `model`. */
   models?: string[]
+  /** The owner explicitly permits provider-advertised choices when no list is set. */
+  discoverModels?: true
+  /** Owner-listed, already signed-in CLI homes, in fallback order. Paths never enter the tool schema. */
+  accountProfiles?: string[]
   /** The thinking efforts a session's start may choose; `DEFAULT_CODING_EFFORTS` when unset. */
   efforts?: CodingEffort[]
 }
@@ -64,7 +68,11 @@ export type CodingAgentLaunch = CodingAgentConfig & { effort?: CodingEffort }
  */
 export const DEFAULT_CODING_EFFORTS: readonly CodingEffort[] = ['low', 'medium', 'high']
 
+// These are the limits older builds signed when the file omitted them.
+export const LEGACY_CODING_SESSION_LIMITS = { maxLiveSessionsPerOwner: 3, maxTurnMinutes: 45 } as const
+
 export type CodingSessionsConfig = {
+  ticketQuestions?: true
   existingSessions?: true
   roots: { name: string; path: string }[]
   /**
@@ -75,9 +83,9 @@ export type CodingSessionsConfig = {
    */
   agents: Partial<Record<CodingAgentName, CodingAgentConfig>>
   agentEnv: { inheritUserSession: boolean; pass: string[]; set: Record<string, string> }
-  maxLiveSessionsPerOwner: number
+  maxLiveSessionsPerOwner: number | null
   idleMinutes: number
-  maxTurnMinutes: number
+  maxTurnMinutes: number | null
   maxBudgetUsd?: number
   /**
    * Whether the daemon closes every session when it shuts down. Off by
@@ -145,6 +153,10 @@ const record = (value: unknown): value is Record<string, unknown> => (
 
 const refuse = (message: string): never => { throw new CodingSessionConfigError(message) }
 
+export const assertCodingSessionsConfigSize = (bytes: number): void => {
+  if (bytes > MAX_CONFIG_BYTES) refuse('The coding-sessions configuration is too large.')
+}
+
 const onlyKeys = (value: Record<string, unknown>, allowed: readonly string[], where: string): void => {
   const unknown = Object.keys(value).filter((key) => !allowed.includes(key))
   if (unknown.length > 0) refuse(`${where} has unknown keys: ${unknown.slice(0, 5).join(', ')}.`)
@@ -175,8 +187,10 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
   const where = `codingSessions.agents.${name}`
   if (!record(value)) return refuse(`${where} must be an object.`)
   onlyKeys(value, name === 'claude'
-    ? ['command', 'args', 'permissionMode', 'allowedTools', 'disallowedTools', 'model', 'models', 'efforts']
-    : name === 'terminal' ? ['command', 'args'] : ['command', 'args', 'model', 'models', 'efforts'], where)
+    ? ['command', 'args', 'permissionMode', 'allowedTools', 'disallowedTools',
+      'model', 'models', 'efforts', 'discoverModels', 'accountProfiles']
+    : name === 'terminal' ? ['command', 'args']
+      : ['command', 'args', 'model', 'models', 'efforts', 'discoverModels', 'accountProfiles'], where)
   const command = stringList(value.command, `${where}.command`, 8, 4_096)
   if (command.length === 0) refuse(`${where}.command names the program to run.`)
   // Fixed npm .cmd forwarders resolve to an executable at launch; arbitrary shell scripts do not.
@@ -201,7 +215,16 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
   if (value.model !== undefined && (typeof value.model !== 'string' || !MODEL_NAME.test(value.model))) {
     refuse(`${where}.model must be a model name or alias.`)
   }
+  if (value.discoverModels !== undefined && typeof value.discoverModels !== 'boolean') {
+    refuse(`${where}.discoverModels must be true or false.`)
+  }
   const choices = name === 'terminal' ? {} : agentChoiceLists(name, value, where)
+  const accountProfiles = value.accountProfiles === undefined ? undefined
+    : stringList(value.accountProfiles, `${where}.accountProfiles`, 4, 4_096).map(directory => normalize(directory))
+  if (accountProfiles && (!accountProfiles.length || accountProfiles.some(directory => !isAbsolute(directory))
+    || new Set(accountProfiles).size !== accountProfiles.length)) {
+    refuse(`${where}.accountProfiles must name distinct absolute CLI profile directories.`)
+  }
   return {
     command,
     args,
@@ -209,6 +232,8 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
     allowedTools: stringList(value.allowedTools, `${where}.allowedTools`, 64, 200),
     disallowedTools: stringList(value.disallowedTools, `${where}.disallowedTools`, 64, 200),
     ...(value.model === undefined ? {} : { model: value.model as string }),
+    ...(value.discoverModels === true ? { discoverModels: true } : {}),
+    ...(accountProfiles ? { accountProfiles } : {}),
     ...choices,
   }
 }
@@ -314,12 +339,12 @@ export const offeredCodingAgents = (config: CodingSessionsConfig): CodingAgentNa
 
 /**
  * Validates the file's shape and fills every default, so the digest covers
- * what actually runs. `legacyTerminal` reads a file an older build wrote with
- * a configured terminal program, keeping its digest; a new configuration may
- * not name one, because a terminal starts the program the agent names.
+ * what actually runs. Stored files from older builds can contain a terminal
+ * program and omit limits that were included numerically in the signed digest.
+ * New reviews persist both limits, with null meaning the owner set no limit.
  */
 export const normalizeCodingSessionsConfig = (
-  input: unknown, options: { legacyTerminal?: boolean } = {},
+  input: unknown, options: { storedFile?: boolean } = {},
 ): CodingSessionsConfig => {
   if (!record(input)) return refuse('The coding-sessions configuration must be a JSON object.')
   onlyKeys(input, ['codingSessions'], 'The configuration')
@@ -327,18 +352,19 @@ export const normalizeCodingSessionsConfig = (
   if (!record(value)) return refuse('The configuration needs a codingSessions object.')
   onlyKeys(value, [
     'roots', 'agents', 'agentEnv', 'maxLiveSessionsPerOwner', 'idleMinutes', 'maxTurnMinutes', 'maxBudgetUsd',
-    'closeOnDaemonShutdown', 'existingSessions',
+    'closeOnDaemonShutdown', 'existingSessions', 'ticketQuestions',
   ], 'codingSessions')
+  if (value.ticketQuestions !== undefined && typeof value.ticketQuestions !== 'boolean') refuse('ticketQuestions must be true or false.')
   if (value.existingSessions !== undefined && value.existingSessions !== true) refuse('existingSessions must be true.')
   if (value.closeOnDaemonShutdown !== undefined && typeof value.closeOnDaemonShutdown !== 'boolean') {
     refuse('codingSessions.closeOnDaemonShutdown must be true or false.')
   }
   if (!record(value.agents)) return refuse('codingSessions.agents must be an object; {} offers only terminal sessions.')
-  if (value.agents.terminal !== undefined && !options.legacyTerminal) {
+  if (value.agents.terminal !== undefined && !options.storedFile) {
     refuse('codingSessions.agents.terminal is built in: a terminal session starts the program the agent names, '
       + 'when this computer\'s command rules permit it. Remove it.')
   }
-  const names: readonly CodingAgentName[] = options.legacyTerminal
+  const names: readonly CodingAgentName[] = options.storedFile
     ? [...STRUCTURED_CODING_AGENT_NAMES, 'terminal'] : STRUCTURED_CODING_AGENT_NAMES
   onlyKeys(value.agents, names, 'codingSessions.agents')
   const agents: CodingSessionsConfig['agents'] = {}
@@ -350,14 +376,20 @@ export const normalizeCodingSessionsConfig = (
   return {
     // Claude Code and Codex work in a named root; a terminal starts in any folder.
     roots: rootList(value.roots, value.existingSessions === true || !structured),
+    ...(value.ticketQuestions === true ? { ticketQuestions: true as const } : {}),
     ...(value.existingSessions === true ? { existingSessions: true as const } : {}),
     agents,
     agentEnv: agentEnvironment(value.agentEnv),
-    maxLiveSessionsPerOwner: boundedNumber(value.maxLiveSessionsPerOwner, 'codingSessions.maxLiveSessionsPerOwner', 3, {
-      min: 0, max: 20, integer: true,
-    })!,
+    maxLiveSessionsPerOwner: value.maxLiveSessionsPerOwner === null ? null : boundedNumber(
+      value.maxLiveSessionsPerOwner, 'codingSessions.maxLiveSessionsPerOwner',
+      options.storedFile ? LEGACY_CODING_SESSION_LIMITS.maxLiveSessionsPerOwner : undefined,
+      { min: 0, max: 20, integer: true },
+    ) ?? null,
     idleMinutes: boundedNumber(value.idleMinutes, 'codingSessions.idleMinutes', 30, { min: 0, max: 1_440 })!,
-    maxTurnMinutes: boundedNumber(value.maxTurnMinutes, 'codingSessions.maxTurnMinutes', 45, { min: 0, max: 1_440 })!,
+    maxTurnMinutes: value.maxTurnMinutes === null ? null : boundedNumber(
+      value.maxTurnMinutes, 'codingSessions.maxTurnMinutes',
+      options.storedFile ? LEGACY_CODING_SESSION_LIMITS.maxTurnMinutes : undefined, { min: 0, max: 1_440 },
+    ) ?? null,
     ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }),
     closeOnDaemonShutdown: value.closeOnDaemonShutdown === true,
   }
@@ -382,6 +414,8 @@ export const codingSessionsConfigInput = (config: CodingSessionsConfig): unknown
     } : {}),
     ...(agent.model !== undefined ? { model: agent.model } : {}),
     ...(agent.models !== undefined ? { models: agent.models } : {}),
+    ...(agent.discoverModels === true ? { discoverModels: true } : {}),
+    ...(agent.accountProfiles ? { accountProfiles: agent.accountProfiles } : {}),
     ...(agent.efforts !== undefined ? { efforts: agent.efforts } : {}),
   }])),
 })
@@ -407,14 +441,14 @@ export const loadCodingSessionsConfig = async (configPath: string): Promise<Load
   if (!isAbsolute(configPath)) refuse('The coding-sessions --config path must be absolute.')
   const info = await lstat(configPath).catch(() => undefined)
   if (!info?.isFile() || info.isSymbolicLink()) refuse('The coding-sessions --config path must be an ordinary file.')
-  if (info!.size > MAX_CONFIG_BYTES) refuse('The coding-sessions configuration is too large.')
+  assertCodingSessionsConfigSize(info!.size)
   let parsed: unknown
   try {
     parsed = JSON.parse(await readFile(configPath, 'utf8'))
   } catch {
     return refuse('The coding-sessions configuration is not valid JSON.')
   }
-  const config = normalizeCodingSessionsConfig(parsed, { legacyTerminal: true })
+  const config = normalizeCodingSessionsConfig(parsed, { storedFile: true })
   return {
     config,
     configPath,

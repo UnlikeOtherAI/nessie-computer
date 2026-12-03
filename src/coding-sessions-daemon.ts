@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
-import { existingAuthorityWriter } from './existing-session/authority.js'
+import { createCodingSessionConnection, type CodingSessionConnection } from './coding-session-connection.js'
+export { DISCONNECT_CLOSE_MS } from './coding-session-connection.js'
 
 import {
   EXISTING_CODING_SESSION_OWNER_KEY,
   EXECUTOR_CODING_SESSION_REPORT_MAXIMUM,
+  ExecutorCodingModelCatalogSchema,
   ExecutorCodingSessionCloseListSchema,
   executorCodingSessionOwnerKeyInput,
   ExecutorCodingSessionSummarySchema,
@@ -25,7 +27,6 @@ import {
 import type { LocalCommandPolicy } from './command-policy.js'
 import { loadCodingSessionsConfig } from './coding-session/config.js'
 import { codingSessionChangeMarker } from './coding-session/session-change-marker.js'
-import { ownerRequestsLeaseWriter } from './coding-session/owner-requests-lease.js'
 import { codingSessionPaths } from './coding-session/session-files.js'
 import { readSessionMeta } from './coding-session/session-requests.js'
 import { readSessionScreen } from './coding-session/session-view.js'
@@ -47,6 +48,7 @@ import {
 import { SUPERVISOR_ENVIRONMENT_VARIABLE } from './host-platform.js'
 import type { ExecutorLocalMcpServer } from './mcp-servers.js'
 import type { ExecutorMcpSessionManager } from './mcp-session-manager.js'
+import { readTranscriptUpload } from './coding-session/transcript-upload.js'
 
 /**
  * The daemon's half of coding-sessions.md §3 and §5: who each bridge call is
@@ -99,17 +101,14 @@ export const codingSessionOwnerKey = (executorId: string, owner: ExecutorMcpCall
 export const withDaemonSupervisor = (
   servers: readonly ExecutorLocalMcpServer[], environment: NodeJS.ProcessEnv = process.env,
 ): ExecutorLocalMcpServer[] => {
-  const supervisor = environment[SUPERVISOR_ENVIRONMENT_VARIABLE]
-  return servers.map((server) => (supervisor && isBuiltinCodingSessionsServer(server)
-    ? { ...server, env: { ...server.env, [SUPERVISOR_ENVIRONMENT_VARIABLE]: supervisor } }
+  const inherited = Object.fromEntries([
+    SUPERVISOR_ENVIRONMENT_VARIABLE,
+    ...(process.platform === 'darwin' ? ['USER', 'LOGNAME', 'SHELL', 'LANG', '__CF_USER_TEXT_ENCODING', 'TMPDIR'] : []),
+  ].flatMap((name) => environment[name] ? [[name, environment[name]]] : []))
+  return servers.map((server) => (isBuiltinCodingSessionsServer(server) && Object.keys(inherited).length > 0
+    ? { ...server, env: { ...server.env, ...inherited } }
     : server))
 }
-
-/** How long the daemon may go without a successful heartbeat before it closes every coding session. */
-export const DISCONNECT_CLOSE_MS = 10 * 60_000
-
-/** API answers that end this daemon's authority for good: the executor is gone, or its key no longer proves it. */
-const DEFINITIVE_FAILURES = new Set(['EXECUTOR_NOT_FOUND', 'EXECUTOR_DAEMON_PROOF_INVALID'])
 
 const PENDING_CLOSE_MAXIMUM = 64
 
@@ -121,6 +120,9 @@ export type CodingSessionsDaemon = {
   conversation?: (request: ExecutorSessionViewRequest) => Promise<ExecutorSessionConversation | null>
   inventory: (cursor?: string) => Promise<ExecutorSessionInventoryPage | undefined>
   screen: (request: ExecutorSessionViewRequest) => Promise<ExecutorSessionScreen | null>
+  transcript?: (
+    target: Parameters<typeof readTranscriptUpload>[2], position: Parameters<typeof readTranscriptUpload>[3],
+  ) => ReturnType<typeof readTranscriptUpload>
   /** The reserved `_meta` for one call, command rules included: defined only for the built-in bridge. */
   callMeta: (
     server: string, input: { commandId: string; owner?: ExecutorMcpCallOwner;
@@ -131,10 +133,11 @@ export type CodingSessionsDaemon = {
   closeAll: (reason: string) => Promise<void>
   /** A failed poll, heartbeat or claim: closes only when the failure is definitive or has lasted. */
   connectionFailed: (reason: string, error: unknown) => Promise<void>
-  /** A heartbeat the API accepted. */
-  connectionHealthy: (existingSessionsAllowed?: boolean) => void
+  heartbeatGuard: () => () => boolean
+  /** A heartbeat the API accepted. The returned promise settles after publishing the owner-request lease. */
+  connectionHealthy: (existingSessionsAllowed?: boolean) => Promise<void>
   /** Nessie's reading of requests may have changed (the doorbell said `ready`): tells the hosts at once. */
-  ownerRequestsChanged: () => void
+  ownerRequestsChanged: () => Promise<void>
   /**
    * The control plane's instructions from a heartbeat response, plus any an
    * earlier heartbeat could not carry out; anything malformed is ignored.
@@ -144,6 +147,7 @@ export type CodingSessionsDaemon = {
   shutdown: () => Promise<void>
   /** The open sessions for the local-MCP report, or undefined when the bridge could not say. */
   report: () => Promise<ExecutorCodingSessionSummary[] | undefined>
+  modelCatalog: () => Promise<import('@nessie/executor-protocol').ExecutorCodingModelCatalog | undefined>
   /** The file every session host replaces when a session changes, or undefined without a bridge. */
   changeMarker: () => string | undefined
   /**
@@ -187,6 +191,7 @@ export const createCodingSessionsDaemon = (input: {
    * owner only while it has and the reviewed facts say the owner answers them.
    */
   serverReadsRequests?: () => boolean
+  connection?: CodingSessionConnection
   log?: (message: string) => void
   now?: () => number
 }): CodingSessionsDaemon => {
@@ -194,19 +199,13 @@ export const createCodingSessionsDaemon = (input: {
   const bridgeConfig = bridge ? codingSessionsServerConfigPath(bridge) : undefined
   const bridgeStateDir = bridgeConfig ? join(dirname(bridgeConfig), 'coding-sessions') : undefined
   const changeMarker = bridgeStateDir ? codingSessionChangeMarker(bridgeStateDir) : undefined
-  const writeAuthority = bridgeConfig && input.facts?.existingSessions
-    ? existingAuthorityWriter(dirname(bridgeConfig)) : async () => undefined
-  const writeOwnerRequests = bridgeStateDir ? ownerRequestsLeaseWriter(bridgeStateDir) : async () => undefined
-  const ownerRequests = (): boolean => input.facts?.ownerAnswers === true && input.serverReadsRequests?.() === true
-  const tellHosts = (live: boolean): void => { void writeOwnerRequests(live).catch(() => undefined) }
-  // An earlier daemon's lease says nothing about the Nessie this one will meet.
-  if (bridgeStateDir) tellHosts(false)
   const log = input.log ?? ((message: string) => { console.error(`[nessie-executor] ${message}`) })
+  const connection = input.connection ?? createCodingSessionConnection({
+    epoch: input.connectionEpoch, readsRequests: input.serverReadsRequests, now: input.now, log,
+  })
   const owners = new Set<string>()
   let earlierSessionsMayExist = bridge !== undefined
   let queue: Promise<unknown> = Promise.resolve()
-  const now = input.now ?? Date.now
-  let failingSince: number | undefined
   const pending = new Map<string, ExecutorCodingSessionClose>()
 
   // Serialised, so a poll failure and a heartbeat failure in the same second
@@ -238,6 +237,12 @@ export const createCodingSessionsDaemon = (input: {
       for (const owner of dispatched) owners.delete(owner)
     }
   })
+
+  const health = connection.bind({
+    directory: bridgeConfig ? dirname(bridgeConfig) : undefined, digest: input.facts?.configDigest,
+    ownerAnswers: !!bridge && input.facts?.ownerAnswers === true,
+    existingSessions: !!bridge && input.facts?.existingSessions === true,
+  }, closeAll)
 
   const sessionReport = async (tool: 'session_inventory' | 'session_list_all') => {
     const answer = await serially(() => daemonCall(tool, {}))
@@ -278,6 +283,13 @@ export const createCodingSessionsDaemon = (input: {
       const answer = await serially(() => daemonCall('session_inventory', cursor ? { cursor } : {}))
       const parsed = ExecutorSessionInventoryPageSchema.safeParse(answer)
       return parsed.success ? parsed.data : undefined
+    },
+    transcript: async (target, position) => {
+      const configPath = bridge ? codingSessionsServerConfigPath(bridge) : undefined
+      if (!configPath) return null
+      const loaded = await loadCodingSessionsConfig(configPath)
+      return loaded.digest === input.facts?.configDigest
+        ? readTranscriptUpload(loaded.stateDir, input.pairingSource?.(), target, position) : null
     },
     conversation: async (request) => {
       const scope = await viewerScope(request, 'execute')
@@ -330,26 +342,12 @@ export const createCodingSessionsDaemon = (input: {
       }
     },
     closeAll,
-    connectionFailed: async (reason, error) => {
-      const code = (error as { code?: unknown } | undefined)?.code
-      failingSince ??= now()
-      // A reconnect may meet a different Nessie; until it says `ready`, prompts are turned down.
-      tellHosts(false)
-      if (typeof code === 'string' && DEFINITIVE_FAILURES.has(code)) {
-        await writeAuthority(false)
-        await closeAll(reason)
-      } else if (now() - failingSince >= DISCONNECT_CLOSE_MS) {
-        await closeAll('connection_lost')
-      }
-    },
-    connectionHealthy: (existingSessionsAllowed = false) => {
-      failingSince = undefined
-      void writeAuthority(existingSessionsAllowed).catch(() => undefined)
-      tellHosts(ownerRequests())
-    },
-    ownerRequestsChanged: () => tellHosts(ownerRequests()),
+    heartbeatGuard: health.heartbeatGuard,
+    connectionFailed: health.connectionFailed,
+    connectionHealthy: health.connectionHealthy,
+    ownerRequestsChanged: health.ownerRequestsChanged,
     close: (instructions) => serially(async () => {
-      if (!bridge) return
+      if (!bridge || !health.active()) return
       // The heartbeat lists every close the API still has open, and absent
       // means none. One it no longer lists is done, a day old, or withdrawn by
       // the owner's relaunch — whose new session a retried owner-wide close
@@ -369,6 +367,7 @@ export const createCodingSessionsDaemon = (input: {
         }
       }
       for (const [key, entry] of pending) {
+        if (!health.active()) return
         const closed = await daemonCall('session_close_all', {
           ownerKey: entry.ownerKey, reason: entry.reason, ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
         })
@@ -378,8 +377,7 @@ export const createCodingSessionsDaemon = (input: {
       }
     }),
     shutdown: async () => {
-      await writeAuthority(false)
-      await writeOwnerRequests(false).catch(() => undefined)
+      await health.stop()
       if (!bridge) return
       const configPath = codingSessionsServerConfigPath(bridge)
       const loaded = configPath ? await loadCodingSessionsConfig(configPath).catch(() => undefined) : undefined
@@ -389,6 +387,10 @@ export const createCodingSessionsDaemon = (input: {
       if (optedIn) await serially(async () => { await daemonCall('session_close_all', { reason: 'daemon_shutdown' }) })
     },
     report: () => sessionReport('session_list_all'),
+    modelCatalog: async () => {
+      const result = await daemonCall('session_model_catalog', {})
+      return ExecutorCodingModelCatalogSchema.safeParse(result?.modelCatalog).data
+    },
     changeMarker: () => changeMarker,
     refreshExisting: async () => {
       if (!bridge || !input.facts?.existingSessions) return false

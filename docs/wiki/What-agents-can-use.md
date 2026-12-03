@@ -81,6 +81,14 @@ Under **For developers**:
   run Claude Code so Nessie can message it. Claude Code still asks for your
   permission as usual.
 
+### Coding sessions on Mac
+
+When a ticket starts a new session, Claude Code or Codex uses its own sign-in on
+your Mac. If the session reports a sign-in error, open that provider on the Mac
+and check its account. If Nessie Computer cannot enter the folder, check that
+the folder is available and that the app has access in **System Settings →
+Privacy & Security → Files and Folders**.
+
 ### Model and thinking effort
 
 When an agent starts Claude Code or Codex for work, such as a ticket, it can
@@ -91,7 +99,11 @@ coding-session settings allow: `codingSessions.agents.claude` and
 
 - `model` is the model a session uses when the agent picks none.
 - `models` lists further models the agent may pick. Leave it out, or empty, to
-  allow only `model`. `model` and `models` together name at most 16 models.
+  allow only `model` under the existing choice rules. `model` and `models`
+  together name at most 16 models.
+- Set `discoverModels: true` and leave `models` out to let the agent choose
+  from the signed-in CLI’s current model list. The list is discovered either
+  way, and the computer marks which advertised choices the team may launch.
 - `efforts` lists the efforts the agent may pick: `low`, `medium`, `high`,
   `xhigh` or `max` for Claude Code, and `minimal`, `low`, `medium`, `high` or
   `xhigh` for Codex. Leave it out to allow `low`, `medium` and `high`. An empty
@@ -99,9 +111,33 @@ coding-session settings allow: `codingSessions.agents.claude` and
 - If your own `args` already pass `--model` or `--effort`, that setting is
   fixed and agents can't change it.
 
-Nessie Computer checks the choice again before each start, so a model or
-effort you remove stops being used at once. Settings saved before this version
-offer agents no choice until you save them again.
+Open **Dev → Computers → New session** to see the same model choices when the
+computer reports them. Nessie Computer checks the list again before starting
+work. A CLI may serve a cached list or require additional account access when
+a turn begins. A failed or missing catalog leaves availability unknown.
+
+To use several existing sign-ins for the same coding agent, set its optional
+`accountProfiles` to an ordered list of up to four absolute CLI profile
+directories in the same local `configure` file. Use already signed-in Codex
+homes or Claude configuration directories. Saving this setting changes the
+configuration digest the owner reviews. Computers with no list keep their
+configured sign-in.
+
+At start, the computer checks which profiles offer the requested model and
+effort. It compares fresh provider-reported remaining percentages when the
+plan and allowance windows match for the same confirmed model and effort.
+A CLI default that the launch leaves to the profile or project yields an unknown comparison.
+A profile must have at least as much left
+in every window to win. Ties and unknown comparisons use the first eligible
+profile in the owner's order. The session keeps its chosen profile on
+follow-ups and resume. A missing quota reading leaves the comparison unknown.
+Connections the provider explicitly blocks are excluded. The computer checks
+the account in the coding process before forwarding work. If it cannot verify
+the original login, it stops the send. When enabling profiles for an older
+session, include the original profile directory. If the session predates
+account verification, restore the original reviewed configuration to continue
+it, or start a new session with the reviewed profiles. Paths, account names
+and balances stay local.
 
 ## Who decides what
 

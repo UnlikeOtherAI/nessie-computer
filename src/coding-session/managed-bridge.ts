@@ -3,9 +3,13 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-import { ExecutorCodingSessionCloseSchema, type PersonalInferenceAuthority,
-  type ExecutorCodingSessionAuthority } from '@nessie/executor-protocol'
+import {
+  canonicalExecutorJson, executorCodingSessionResultScope, ExecutorCodingSessionCloseSchema,
+  type PersonalInferenceAuthority, type ExecutorCodingSessionAuthority,
+} from '@nessie/executor-protocol'
 import { listManagedSessions } from './managed-session-list.js'
+import { createCodingModelCatalog } from './model-catalog.js'
+import { startProfileChoice, type CodingProfilePin } from './profile-choice.js'
 import { claimManagedStart, recordManagedStartOutcome, reconcileManagedStart } from './managed-session-start.js'
 import { managedSessionEvidence, preparedManagedSessionAuthority, originalManagedEffectScope,
   readSessionPairingSource, requireManagedSessionEvidence } from './session-authority.js'
@@ -53,14 +57,16 @@ import {
   writeRequest,
   type CommandRecord,
 } from './session-requests.js'
-import { answerSessionRequest } from './session-answer.js'
+import { readSessionRequests } from './session-request-file.js'
+import { ticketQuestionRows } from './ticket-questions.js'
+import { answerSessionRequest, ticketQuestionWriteOutcome } from './session-answer.js'
 import { composeCodingStatus, deriveCodingStatus } from './status.js'
 import { costOf, reportCodingSessions } from './session-report.js'
 import { readSessionScreen, sessionScreenText } from './session-view.js'
 import { terminalLaunch } from './terminal-launch.js'
-import { startChoice, type CodingSessionChoice } from './session-choice.js'
+import { startDiscoveredChoice, type CodingSessionChoice } from './session-choice.js'
 import {
-  codingSessionIsLive,
+  AGENT_SESSION_ID_PATTERN, codingSessionIsLive,
   type CodingAgentName,
   type CodingSessionMeta,
   type CodingSessionState,
@@ -97,7 +103,10 @@ export type CodingBridgeCallMeta = {
 }
 
 export type CodingBridge = {
-  call: (tool: string, args: unknown, meta: CodingBridgeCallMeta) => Promise<Record<string, unknown>>
+  /** Only the viewer-action adapter supplies the admitted composer input ID. */
+  call: (
+    tool: string, args: unknown, meta: CodingBridgeCallMeta, viewerInputId?: string,
+  ) => Promise<Record<string, unknown>>
   /** What every answer passes through once more on its way out (`bridge-server.ts`). */
   rewriter: PathRewriter
 }
@@ -128,9 +137,11 @@ const exitOf = (state: CodingSessionState | undefined): { exitCode?: number } =>
 /** Where a new session runs, what it is first given, and the model and effort it chose. */
 type StartTarget = {
   rootName: string; path: string; title: string; prompt: string; command?: string[]; cwd?: string
+  selectionReason?: string; profilePin?: CodingProfilePin; connectionSelection?: CodingProfilePin['selection']
 } & CodingSessionChoice
 
 export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Promise<CodingBridge> => {
+  const modelCatalog = createCodingModelCatalog(loaded)
   const reviewed = codingSessionsDigestMatches(loaded)
   const rootSet: CodingRootSet = await resolveCodingRoots(
     reviewed ? loaded : { ...loaded, config: { ...loaded.config, roots: [] } },
@@ -211,14 +222,27 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
 
   /** Claude Code and Codex: a task, in a folder inside one of the reviewed roots, with a model and effort allowed. */
   const structuredTarget = async (value: unknown, agent: StructuredCodingAgentName): Promise<StartTarget> => {
-    const args = argumentsFor(value, ['agent', 'root', 'path', 'prompt', 'title', 'model', 'effort'])
-    const choice = startChoice(agent, loaded.config.agents[agent]!, args)
+    const args = argumentsFor(value, ['agent', 'root', 'path', 'prompt', 'title', 'model', 'effort', 'selectionReason'])
     const root = findCodingRoot(rootSet, args.root)
     const path = normalizeCodingPath(args.path)
     await resolveCodingFolder(root, path)
     const prompt = requiredText(args.prompt, 'prompt', 32_000)
     const title = args.title === undefined ? titleFrom(prompt) : requiredText(args.title, 'title', 120).trim()
-    return { rootName: root.name, path, title, prompt, ...choice }
+    const selectionReason = args.selectionReason === undefined ? undefined
+      : rootSet.rewriter.rewrite(requiredText(args.selectionReason, 'selectionReason', 500))
+    const configured = loaded.config.agents[agent]!
+    const target = { rootName: root.name, path, title, prompt, ...(selectionReason ? { selectionReason } : {}) }
+    if (configured.accountProfiles) {
+      const choice = await startProfileChoice(agent, loaded, configured, args)
+      return { ...target, ...choice, connectionSelection: choice.profilePin.selection }
+    }
+    let listed = false
+    const choice = await startDiscoveredChoice(agent, configured, args, async refresh => {
+      const catalog = await modelCatalog(refresh)
+      listed = catalog.providers[agent]?.status === 'listed'
+      return catalog
+    })
+    return { ...target, ...choice, connectionSelection: listed ? 'only_eligible' : 'unknown' }
   }
 
   /** A terminal: the program the agent names, when this computer's command rules permit it, in any folder. */
@@ -230,7 +254,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   const start = async (
     value: unknown, ownerKey: string, commandId: string, commandRules: LocalCommandPolicy | undefined,
     personalAuthority?: PersonalInferenceAuthority,
-    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority,
+    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority, localTranscriptExecutorId?: string,
   ): Promise<Record<string, unknown>> => {
     // A command already acted on answers with its first outcome, before anything is checked again: rules
     // tightened or a folder removed since then must not turn the retry of a start that happened into a refusal.
@@ -249,17 +273,19 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const offered = offeredCodingAgents(loaded.config)
     if (typeof agent !== 'string' || !offered.includes(agent)) invalidArguments(`agent must be one of: ${offered.join(', ')}.`)
     const target = agent === 'terminal' ? await terminalTarget(value, commandRules) : await structuredTarget(value, agent)
-    const live = []
-    for (const meta of await listSessionMetas(stateDir)) {
-      if (meta.ownerKey !== ownerKey) continue
-      const paths = codingSessionPaths(stateDir, meta.sessionId)
-      if (codingSessionIsLive((await deriveCodingStatus(paths, await readState(paths))).status)) live.push(meta)
-    }
-    if (live.length >= loaded.config.maxLiveSessionsPerOwner) {
-      throw new CodingBridgeError(
-        'coding_session_quota_exceeded',
-        `You already have ${live.length} open coding sessions on this machine, the most it allows. Close one first.`,
-      )
+    if (loaded.config.maxLiveSessionsPerOwner !== null) {
+      let live = 0
+      for (const meta of await listSessionMetas(stateDir)) {
+        if (meta.ownerKey !== ownerKey) continue
+        const paths = codingSessionPaths(stateDir, meta.sessionId)
+        if (codingSessionIsLive((await deriveCodingStatus(paths, await readState(paths))).status)) live += 1
+      }
+      if (live >= loaded.config.maxLiveSessionsPerOwner) {
+        throw new CodingBridgeError(
+          'coding_session_quota_exceeded',
+          `You already have ${live} open coding sessions on this machine, the most it allows. Close one first.`,
+        )
+      }
     }
     const original = authority ? await claimManagedStart(stateDir, authority, effect) : undefined
     if (original?.replay) { await effect?.consume(); return original.replay }
@@ -276,12 +302,15 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const { rootName, path, title } = target
     const meta: CodingSessionMeta = {
       version: 1, sessionId, ownerKey, agent, rootName, path, title, createdAt: new Date().toISOString(),
+      localTranscriptExecutorId,
       ...(authority ? { originalManagedStart: { executorId: authority.executorId,
         originalOwnerGeneration: authority.originalOwnerGeneration, startCommandId: commandId } } : {}),
       ...(personalAuthority ? { personalAuthority } : {}),
       ...(target.command ? { command: target.command, cwd: target.cwd! } : {}),
+      ...(target.profilePin ? { profilePin: target.profilePin } : {}),
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
+      ...(target.selectionReason ? { selectionReason: target.selectionReason } : {}),
     }
     const created = await createJsonExclusive(paths.meta, meta, effect)
     if (authority && !created) throw new CodingBridgeError('coding_session_start_outcome_unknown',
@@ -296,6 +325,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const result = { sessionId, status: 'starting', agent, ...(target.command ? {} : { root: rootName, path }), title,
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
+      ...(target.selectionReason ? { selectionReason: target.selectionReason } : {}),
+      ...(target.connectionSelection ? { connectionSelection: target.connectionSelection } : {}),
       ...(authority ? { startPhase: 'request_and_host_created' } : {}),
       ...(meta.originalManagedStart
         ? { startEvidence: managedSessionEvidence(meta.originalManagedStart, sessionId, ownerKey) } : {}) }
@@ -306,7 +337,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   /** send, interrupt and close: one request per executor command, then a live host. */
   const request = async (
     kind: 'send' | 'interrupt' | 'close', value: unknown, ownerKey: string, commandId: string,
-    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority,
+    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority, viewerInputId?: string,
   ): Promise<Record<string, unknown>> => {
     const args = argumentsFor(value, kind === 'send' ? ['sessionId', 'message', 'terminal'] : ['sessionId'])
     const { paths, meta } = await owned(args.sessionId, ownerKey, authority)
@@ -317,8 +348,12 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     }
     const text = kind === 'send' ? raw ? args.message as string : requiredText(args.message, 'message', 32_000) : undefined
     if (kind === 'send') requireReviewedConfig()
-    if (await replayed(commandId, ownerKey)) {
-      return { sessionId: meta.sessionId, ...await briefStatus(paths), replayed: true }
+    const inputId = viewerInputId ?? (kind === 'send' && !raw && loaded.config.ticketQuestions
+      && AGENT_SESSION_ID_PATTERN.test(commandId) ? commandId : undefined)
+    const previous = await replayed(commandId, ownerKey)
+    if (previous) {
+      if (previous.sessionId !== meta.sessionId || previous.tool !== `session_${kind}`) invalidArguments('Command target mismatch.')
+      return { sessionId: meta.sessionId, ...await briefStatus(paths), replayed: true, ...(inputId ? { inputId } : {}) }
     }
     const state = await readState(paths)
     const derived = await deriveCodingStatus(paths, state)
@@ -338,14 +373,16 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     }
     await claimCommand(stateDir, { commandId, ownerKey, tool: `session_${kind}`, sessionId: meta.sessionId, at: new Date().toISOString() }, effect)
     const at = new Date().toISOString()
-    await writeRequest(paths, { id: commandId, kind, ...(text === undefined ? {} : { text }), at }, effect)
+    await writeRequest(paths, { id: commandId, kind, ...(text === undefined ? {} : { text }),
+      ...(inputId ? { inputId } : {}), ...(inputId && !viewerInputId ? { ticketInput: true as const } : {}), at,
+    }, effect)
     await ensureHost(paths, meta.sessionId, true, effect)
     return {
       sessionId: meta.sessionId,
       status: kind === 'close' ? 'closing' : derived.status,
       // The turn the message was sent at: to a session that is not working it
       // starts the next one, so a caller knows which answer is still owed.
-      ...(kind === 'send' ? { queued: true, turn: state?.turn ?? 0, ...costOf(state) } : {}),
+      ...(kind === 'send' ? { queued: true, ...(inputId ? { inputId } : {}), turn: state?.turn ?? 0, ...costOf(state) } : {}),
       ...(kind === 'interrupt' ? { interrupted: true } : {}),
     }
   }
@@ -445,12 +482,18 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
 
   return {
     rewriter: rootSet.rewriter,
-    call: async (tool, args, meta) => {
+    call: async (tool, args, meta, viewerInputId) => {
       try {
         const authority = preparedManagedSessionAuthority(meta)
         const effectScope = originalManagedEffectScope(meta)
         const effect = effectScope
           ? new SessionEffectAuthority(dirname(loaded.configPath), effectScope, meta.codingSessionReference) : undefined
+        if (tool === 'session_model_catalog') {
+          daemonOnly(meta)
+          requireReviewedConfig()
+          argumentsFor(args, [])
+          return { modelCatalog: await modelCatalog() }
+        }
         const system = meta.daemonControl && ['session_close_all', 'session_list_all', 'session_inventory'].includes(tool)
         if (!system) await readSessionPairingSource(dirname(loaded.configPath), meta.sessionPairingSource)
         if (meta.sessionPairingSource?.kind === 'bound' && !authority
@@ -473,14 +516,64 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
           }
         }
         if (tool === 'session_list') {
-          argumentsFor(args, authority ? ['provider', 'cursor', 'search'] : [])
-          return await listManagedSessions(loaded, rootSet, ownerKey, authority)
+          argumentsFor(args, authority ? ['provider', 'cursor', 'search', 'managedOnly'] : [])
+          const listed = await listManagedSessions(loaded, rootSet, ownerKey, authority)
+          return { ...listed, modelCatalog: await modelCatalog(true) }
         }
         if (tool === 'session_start') {
-          return await start(args, ownerKey, commandId, meta.commandRules, meta.personalAuthority, authority, effect)
+          return await start(args, ownerKey, commandId, meta.commandRules, meta.personalAuthority, authority, effect,
+            meta.sessionPairingSource?.kind === 'unbound_local' ? meta.sessionPairingSource.executorId : undefined)
+        }
+        if (tool === 'session_question_status' || tool === 'session_question_answer') {
+          if (!loaded.config.ticketQuestions) throw new CodingBridgeError('coding_session_question_unavailable',
+            'Ticket questions require a reviewed grant on this computer.')
+          const read = tool === 'session_question_status'
+          const fields = argumentsFor(args, read ? ['sessionId', 'role', 'detail']
+            : ['sessionId', 'role', 'requestId', 'providerRequestId', 'answers'])
+          if (fields.role !== 'implementer' && fields.role !== 'reviewer') invalidArguments('A ticket session role is required.')
+          const { paths, meta: session } = await owned(fields.sessionId, ownerKey, authority)
+          const state = await readState(paths)
+          const derived = await deriveCodingStatus(paths, state)
+          const { hostLive } = derived
+          const rows = ticketQuestionRows(state, await readSessionRequests(paths, hostLive))
+          if (read) {
+            const current = rows.find(row => row.status === 'pending') ?? rows.at(-1)
+            if (fields.detail !== undefined && fields.detail !== 'summary' && fields.detail !== 'events') {
+              invalidArguments('detail must be summary or events.')
+            }
+            return { ...await composeCodingStatus({ paths, meta: session, state, derived,
+              detail: fields.detail === 'events' ? 'events' : 'summary' }),
+              ...(current ? { providerQuestion: current } : {}), inputReceipts: (state?.inputReceipts ?? []).slice(-6) }
+          }
+          const row = rows.find(r => r.requestId === fields.requestId
+            && r.providerRequestId === fields.providerRequestId)
+          if (!row || !Array.isArray(fields.answers)) return invalidArguments('No matching ordinary provider question or answers.')
+          if (row.reason === 'delivery_unknown') throw new CodingBridgeError('coding_session_question_uncertain',
+            'The original answer delivery is uncertain. Check its receipt in this session.')
+          if (row.status === 'expired' || row.status === 'cancelled') throw new CodingBridgeError(
+            'coding_session_question_stale', 'The original provider request is no longer pending. Read status for its outcome.')
+          const outcome = await answerSessionRequest({
+            paths, hostLive, commandId, effect, providerRequestId: row.providerRequestId,
+            ticketSelection: canonicalExecutorJson({
+              role: fields.role, turn: row.turn, ownerKey, sessionId: session.sessionId,
+              authority: authority ? executorCodingSessionResultScope(authority) : null }),
+            answer: { requestId: row.requestId, answers: fields.answers },
+            folder: async () => invalidArguments('Ticket questions have no file destination.'), ensureHost: async () => {} })
+          const write = outcome.state === 'accepted'
+            ? await ticketQuestionWriteOutcome(paths, commandId, row.requestId, row.turn) : undefined
+          if (write === 'stale' || outcome.code === 'request_not_pending') throw new CodingBridgeError(
+            'coding_session_question_stale', 'The original provider request is no longer pending. Read status for its outcome.')
+          if (write === 'in_progress' || outcome.code === 'answer_in_progress') throw new CodingBridgeError('coding_session_question_in_progress',
+            'The original answer is still being delivered. Read this session for its receipt.')
+          if (write === 'uncertain' || outcome.code === 'answer_delivery_uncertain') throw new CodingBridgeError('coding_session_question_uncertain',
+            'The original answer delivery is uncertain. Check its receipt in this session.')
+          if (outcome.state !== 'accepted') throw new CodingBridgeError('coding_session_question_refused',
+            outcome.code)
+          return { sessionId: session.sessionId, requestId: row.requestId, providerRequestId: row.providerRequestId,
+            inputId: commandId, turn: row.turn, delivery: 'queued_for_host' }
         }
         if (tool === 'session_status') return await status(args, ownerKey, authority)
-        if (tool === 'session_send') return await request('send', args, ownerKey, commandId, authority, effect)
+        if (tool === 'session_send') return await request('send', args, ownerKey, commandId, authority, effect, viewerInputId)
         if (tool === 'session_interrupt') return await request('interrupt', args, ownerKey, commandId, authority, effect)
         if (tool === 'session_close') return await request('close', args, ownerKey, commandId, authority, effect)
         if (tool === 'session_review') return await review(args, ownerKey, authority)

@@ -1,4 +1,5 @@
 import { canonicalExecutorJson } from '@nessie/executor-protocol'
+import { createCodingSessionConnection, type CodingSessionConnection } from './coding-session-connection.js'
 import { createSessionAuthorityClient } from './session-authority-client.js'
 
 import { withBridgeOnRuntime, type ExecutorRuntime } from './coding-sessions-policy.js'
@@ -46,6 +47,7 @@ const buildDaemonTools = (
   state: ExecutorLocalState,
   commandRules: () => LocalCommandPolicy,
   ownerRequestsGate: OwnerRequestsGate,
+  connection: CodingSessionConnection,
   runtime: ExecutorRuntime | undefined,
   onStartFailures: ((apps: LocalAppStartFailure[]) => void) | undefined,
 ): DaemonTools => {
@@ -62,9 +64,11 @@ const buildDaemonTools = (
     facts: state.descriptor.codingSessions,
     servers,
     sessions: mcpSessions,
-    serverReadsRequests: ownerRequestsGate.understood,
+    connection,
   })
-  const localMcp = createLocalMcpReporter(servers, mcpSessions, { codingSessions: codingBridge.report })
+  const localMcp = createLocalMcpReporter(servers, mcpSessions, {
+    codingSessions: codingBridge.report, codingModelCatalog: codingBridge.modelCatalog,
+  })
   const relayScreens = createSessionViewRelay(codingBridge, ownerRequestsGate.understood, ownerRequestsGate.holdReports)
   void localMcp.refresh().catch(() => undefined)
   return { servers, mcpSessions, codingBridge, localMcp, relayScreens }
@@ -72,6 +76,7 @@ const buildDaemonTools = (
 
 export type DaemonToolbox = {
   readonly current: DaemonTools
+  stopConnection: () => Promise<void>
   /** The saved inputs changed since the last build. */
   stale: () => boolean
   /**
@@ -95,17 +100,22 @@ export const createDaemonToolbox = (input: {
   stateDir?: string
 }): DaemonToolbox => {
   const saveStatus = input.stateDir ? createLocalAppStartStatusWriter(input.stateDir) : undefined
+  const connection = createCodingSessionConnection({
+    epoch: () => input.live.current.connectionEpoch, readsRequests: input.ownerRequestsGate.understood,
+    defaultDirectory: input.stateDir, log: message => console.error(`[nessie-executor] ${message}`),
+  })
   let generation = 0
   // Each set starts with no failures, and only the current set's are saved.
   const build = (): DaemonTools => {
     const built = ++generation
     void saveStatus?.([])
-    return buildDaemonTools(input.live.view, input.commandRules, input.ownerRequestsGate, input.runtime,
+    return buildDaemonTools(input.live.view, input.commandRules, input.ownerRequestsGate, connection, input.runtime,
       saveStatus && ((apps) => { if (built === generation) void saveStatus(apps) }))
   }
   let key = daemonToolsKey(input.live.current)
   let tools = build()
   return {
+    stopConnection: connection.stop,
     forgetStartFailures: async () => {
       generation += 1
       await saveStatus?.([])
@@ -118,9 +128,7 @@ export const createDaemonToolbox = (input: {
       const retired = tools
       key = next
       tools = build()
-      // A new bridge starts by telling its hosts nobody reads requests; it says what holds now.
-      tools.codingBridge.ownerRequestsChanged()
-      await input.quiesce()
+      await Promise.all([connection.settled(), input.quiesce()])
       retired.localMcp.stop()
       await retired.mcpSessions.stopAll()
       return true

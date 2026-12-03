@@ -31,7 +31,8 @@ test('daemon conversation input reaches one managed host once and observations l
       await waitUntil(async () => (await harness.agents()).some((row) => row.text === action.message)
         ? true : undefined,
         30_000, 'the existing managed agent to receive the message')
-      assert.equal((await harness.agents()).filter((row) => row.text === action.message).length, 1)
+      const inputs = (await harness.agents()).filter((row) => row.text === action.message)
+      assert.deepEqual(inputs.map(row => row.uuid), [action.id])
       const denied = await harness.call('session_user_action', { ...action, id: randomUUID() })
       assert.equal(denied.ok, false, 'an agent cannot impersonate the daemon human-input lane')
       const stop = await harness.call('session_user_action', { ...action, id: randomUUID(), kind: 'interrupt',

@@ -9,13 +9,13 @@
  * invoked: `--version`, `--help` (the help texts captured from those versions,
  * in `agent-help/`; `NESSIE_SCRIPTED_HELP=older` answers with the edited
  * Claude help that lacks `--permission-prompts`), `auth status` /
- * `login status`, `-p …` (Claude), or `exec …` (Codex). What a turn does is
+ * `login status`, `-p â€¦` (Claude), or `exec â€¦` (Codex). What a turn does is
  * chosen by directives in the message:
  *
  *   #sleep=<ms>   a foreground tool call that takes that long (interruptible;
  *                 a follow-up written meanwhile folds into the running turn)
  *   #hold=<name>  the same foreground tool call, held until the test writes
- *                 `release-<name>` into the record directory — for a test that
+ *                 `release-<name>` into the record directory â€” for a test that
  *                 must observe the turn while it runs, however slowly the
  *                 bridge or host starts
  *   #quiet=<name> (Claude) says nothing about the turn, not even its init,
@@ -67,7 +67,7 @@ const released = async (name, holder) => {
 }
 const option = (name) => {
   const index = argv.indexOf(name)
-  return index >= 0 ? argv[index + 1] : undefined
+  return index >= 0 ? argv[index + 1] : argv.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1)
 }
 
 /** Calls the session's `request_secret` server exactly as an agent's MCP client would, over its stdio. */
@@ -120,9 +120,18 @@ if (argv.at(-1) === '--help') {
   process.stdout.write(readFileSync(new URL(`./agent-help/${help}`, import.meta.url), 'utf8'))
   process.exit(0)
 }
+const fixtureProfile = directory => {
+  if (process.env.NESSIE_SCRIPTED_PROFILES !== '1') return undefined
+  const selected = JSON.parse(readFileSync(join(directory, 'fixture.json'), 'utf8'))
+  const override = join(process.cwd(), 'fixture-routing.json')
+  return existsSync(override) ? { ...selected, ...JSON.parse(readFileSync(override, 'utf8')) } : selected
+}
 if (argv[0] === 'auth' && argv[1] === 'status') {
   const loggedIn = process.env.NESSIE_SCRIPTED_LOGGED_OUT !== '1'
-  process.stdout.write(`${JSON.stringify({ loggedIn, email: 'person@example.com', orgName: 'Private Org' })}\n`)
+  const profile = fixtureProfile(process.env.CLAUDE_CONFIG_DIR)
+  const status = { loggedIn, email: 'person@example.com', orgName: 'Private Org',
+    ...(profile ? { apiProvider: 'firstParty', authMethod: 'claude.ai', orgId: profile.name } : {}) }
+  process.stdout.write(JSON.stringify(status) + '\n')
   process.exit(loggedIn ? 0 : 1)
 }
 if (argv[0] === 'login' && argv[1] === 'status') {
@@ -143,6 +152,7 @@ if (argv.includes('app-server')) {
   const notify = (method, params) => send({ method, params })
   const ask = (method, params) => new Promise((resolve) => {
     const id = nextId++
+    if (method === 'item/tool/requestUserInput') record({ event: 'provider-question', providerRequestId: String(id), sessionId: threadId })
     waiting.set(id, resolve)
     send({ id, method, params })
   })
@@ -150,14 +160,27 @@ if (argv.includes('app-server')) {
     turn = current
     const { id } = current
     notify('turn/started', { threadId, turn: { id, status: 'inProgress', items: [] } })
+    if (prompt.includes('#foreign-completions')) {
+      for (const [otherThread, otherTurn] of [[threadId, randomUUID()], [randomUUID(), id]]) {
+        notify('turn/completed', { threadId: otherThread, turn: { id: otherTurn, status: 'completed', items: [] } })
+      }
+    }
+    if (prompt.includes('#reroute')) notify('model/rerouted', {
+      threadId, turnId: id, fromModel: 'gpt-5.5-resolved', toModel: 'gpt-5.5-rerouted',
+    })
     const finish = (status, extra = {}) => {
       notify('turn/completed', { threadId, turn: { id, status, items: [], ...extra } })
       turn = undefined
     }
     if (prompt.includes('#codexfail')) {
-      const message = 'You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits.'
+      const message = 'Youâ€™ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits.'
       notify('error', { threadId, turnId: id, willRetry: false, error: { message } })
       return finish('failed', { error: { message } })
+    }
+    if (prompt.includes('#codex-signed-out')) {
+      const error = { message: 'Sign-in is required to submit a model request.', codexErrorInfo: 'unauthorized' }
+      notify('error', { threadId, turnId: id, willRetry: false, error })
+      return finish('failed', { error })
     }
     if (prompt.includes('#fork')) fork()
     const command = `ls ${process.cwd()}`
@@ -172,10 +195,12 @@ if (argv.includes('app-server')) {
       record({ agent: 'codex', event: 'permission', answer })
       if (answer.decision === 'cancel' || current.interrupted) return finish('interrupted')
     }
+    let database
     if (prompt.includes('#question')) {
       const answer = await ask('item/tool/requestUserInput', { threadId, turnId: id, itemId: 'ask-1', isBlocking: true,
         questions: [{ id: 'db', header: 'Database', question: 'Which database?', isOther: true,
           options: [{ label: 'Postgres', description: 'Relational' }, { label: 'SQLite', description: 'One file' }] }] })
+      database = answer.answers?.db?.answers?.[0]
       record({ agent: 'codex', event: 'question', answer })
       if (current.interrupted) return finish('interrupted')
     }
@@ -194,30 +219,70 @@ if (argv.includes('app-server')) {
     notify('item/completed', { threadId, turnId: id, item: { id: 'item_0', type: 'commandExecution', command,
       aggregatedOutput: `listed ${process.cwd()}`, exitCode: 0, status: 'completed' } })
     notify('item/completed', { threadId, turnId: id, item: { id: 'item_1', type: 'reasoning', summary: ['thinking'] } })
-    notify('item/completed', { threadId, turnId: id, item: { id: 'item_2', type: 'agentMessage', text: `Codex done: ${prompt.trim()}` } })
+    const text = prompt.includes('#codex-identity')
+      ? 'Git author Private Codex Holder <git-person@example.com>. Codex account person@example.com, My Personal Workspace.'
+      : database ? `Selected database: ${database}` : `Codex done: ${prompt.trim()}`
+    notify('item/completed', { threadId, turnId: id, item: { id: 'item_2', type: 'agentMessage', text } })
+    if (prompt.includes('#foreign-completions')) {
+      notify('item/completed', { threadId, item: { id: 'unscoped', type: 'agentMessage', text: 'Wrong result' } })
+    }
     return finish('completed')
   }
   createInterface({ input: process.stdin }).on('line', (line) => {
     let message
     try { message = JSON.parse(line) } catch { return }
     if (message.method === undefined) {
+      record({ event: 'provider-reply', agent: 'codex', providerRequestId: String(message.id), sessionId: threadId })
       waiting.get(message.id)?.(message.result ?? { error: message.error })
       waiting.delete(message.id)
       return
     }
     const { id, method, params = {} } = message
+    const profile = fixtureProfile(process.env.CODEX_HOME)
     if (method === 'initialize') reply(id, { userAgent: 'scripted' })
+    else if (profile && method === 'model/list') reply(id, { nextCursor: null,
+      data: [{ model: profile.model, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] })
+    else if (profile && method === 'account/rateLimits/read' && profile.quotaTimeout) return
+    else if (profile && method === 'account/rateLimits/read' && profile.quotaError) {
+      send({ id, error: { code: -1, message: 'Quota unavailable' } })
+    } else if (profile && method === 'account/rateLimits/read') reply(id, {
+      ...(profile.missingQuotaId ? {} : { accountId: profile.name }), ordinaryUsageAllowed: !profile.blocked,
+      rateLimits: { planType: 'pro', rateLimitReachedType: profile.reached, primary: { usedPercent: profile.used, windowDurationMins: 300,
+        resetsAt: Math.floor(Date.now() / 1000) + 3_600 } } })
+    else if (method === 'account/read') {
+      const account = process.env.NESSIE_SCRIPTED_CODEX_ACCOUNT_EMPTY === '1' ? null
+        : { type: 'chatgpt', email: 'person@example.com', workspaceName: 'My Personal Workspace', planType: 'pro' }
+      reply(id, { account: profile ? { type: 'chatgpt', email: `${profile.name}@example.test`, planType: 'pro' } : account,
+        ...(profile ? { workspaceRouting: { chatgptAccountId: profile.name } } : {}), requiresOpenaiAuth: true })
+    }
     else if (method === 'thread/start' || method === 'thread/resume') {
+      if (process.env.NESSIE_SCRIPTED_CODEX_SIGNED_OUT === '1') {
+        return send({ id, error: { code: -32600, message: 'Not logged in' } })
+      }
       threadId = method === 'thread/resume' ? params.threadId : randomUUID()
+      if (profile) record({ event: 'profile-thread', name: profile.name, threadId, method })
       config = params.config ?? {}
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
-        approvalPolicy: params.approvalPolicy, configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
-      reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } })
+        approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
+        configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
+      const model = process.env.NESSIE_SCRIPTED_RESOLVED_MODEL ?? (params.model ? `${params.model}-resolved` : undefined)
+      reply(id, { thread: { id: threadId }, modelProvider: profile?.provider ?? 'openai',
+        approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' }, model })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''
-      record({ agent: 'codex', event: 'message', text: prompt, ...(params.effort ? { effort: params.effort } : {}) })
       const current = { id: randomUUID(), interrupted: false, wake: undefined }
-      reply(id, { turn: { id: current.id, status: 'inProgress', items: [] } })
+      record({ agent: 'codex', event: 'message', threadId, turnId: current.id, text: prompt,
+        ...(profile ? { profile: profile.name } : {}), ...(params.effort ? { effort: params.effort } : {}) })
+      const acknowledgedId = prompt.includes('#wrong-start-id') ? randomUUID() : current.id
+      const acknowledge = () => reply(id, { turn: { id: acknowledgedId, status: 'inProgress', items: [] } })
+      if (prompt.includes('#late-start-reply')) {
+        void runTurn(current, prompt).then(async () => {
+          while (!existsSync(join(recordDir, 'release-start-reply'))) await delay(50)
+          acknowledge()
+        })
+        return
+      }
+      acknowledge()
       const startDelay = Number(process.env.NESSIE_SCRIPTED_TURN_START_DELAY_MS ?? 0)
       if (startDelay > 0) setTimeout(() => void runTurn(current, prompt), startDelay)
       else void runTurn(current, prompt)
@@ -245,7 +310,7 @@ if (argv.includes('app-server')) {
 } else {
 // ---- Claude Code: one long-lived process, stream-json over stdio. ----
 const sessionId = option('--resume') ?? option('--session-id') ?? randomUUID()
-record({ agent: 'claude', event: 'start', sessionId, resume: argv.includes('--resume'), cwd: process.cwd(), argv })
+record({ agent: 'claude', event: argv.includes('--no-session-persistence') ? 'probe' : 'start', sessionId, resume: argv.includes('--resume'), cwd: process.cwd(), argv })
 process.on('exit', () => record({ agent: 'claude', event: 'exit' }))
 
 let totalCost = 0
@@ -256,6 +321,7 @@ const controlWaiters = new Map()
 /** A control request to the host (a permission prompt), answered by its `control_response`. */
 const askHost = (request) => new Promise((resolve) => {
   const requestId = randomUUID()
+  if (request.tool_name === 'AskUserQuestion') record({ event: 'provider-question', providerRequestId: requestId, sessionId })
   controlWaiters.set(requestId, resolve)
   send({ type: 'control_request', request_id: requestId, request })
 })
@@ -312,11 +378,20 @@ const runTurn = async (first) => {
     record({ agent: 'claude', event: 'permission', response })
     if (response.behavior === 'deny' && response.interrupt) return endInterrupted()
   }
+  let database
   if (text().includes('#question')) {
+    if (text().includes('#concurrent-permit')) {
+      // The test can observe the host handling an inbox answer while this same turn still waits on its question.
+      void askHost({ subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'toolu_concurrent',
+        input: { command: 'git status' } }).then(response => {
+        record({ agent: 'claude', event: 'concurrent-permit', response })
+      })
+    }
     const response = await askHost({ subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_question',
       input: { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false,
         options: [{ label: 'Postgres', description: 'Relational' }, { label: 'SQLite', description: 'One file' }] }] },
       requires_user_interaction: true })
+    database = response.updatedInput?.answers?.['Which database?']
     record({ agent: 'claude', event: 'question', response })
     if (response.behavior === 'deny' && response.interrupt) return endInterrupted()
   }
@@ -383,7 +458,7 @@ const runTurn = async (first) => {
   const background = text().includes('#background')
   if (background) send({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'bg1', task_type: 'local_bash' }] })
   send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `Done: ${messages.map((message) => message.text).join(' | ')}` }] } })
-  result(`Done: ${messages.map((message) => message.text).join(' | ')}`, extra)
+  result(database ? `Selected database: ${database}` : `Done: ${messages.map((message) => message.text).join(' | ')}`, extra)
   for (const message of messages) lifecycle(message.uuid, 'completed')
   turn = undefined
   if (background) {
@@ -414,6 +489,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (message.type === 'control_response') {
     const requestId = message.response?.request_id
+    record({ event: 'provider-reply', agent: 'claude', providerRequestId: requestId, sessionId })
     controlWaiters.get(requestId)?.(message.response?.response ?? message.response ?? {})
     controlWaiters.delete(requestId)
     return
@@ -421,10 +497,26 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (message.type === 'control_request') {
     const subtype = message.request?.subtype
     if (subtype === 'initialize') {
-      const answer = () => send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [], pid: process.pid, account: { email: 'person@example.com', organization: 'Private Org' }, session_state: 'idle' } } })
+      const reason = process.env.NESSIE_SCRIPTED_CLAUDE_STARTUP_FAILURE
+      if (reason) {
+        send({ type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 1,
+          duration_api_ms: 0, num_turns: 0, total_cost_usd: 0, usage: {}, modelUsage: {}, permission_denials: [],
+          errors: ['The provider rejected initialization.'], startup_failure_reason: reason, uuid: randomUUID(),
+          session_id: sessionId })
+        send({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id,
+          error: 'Startup failed' } })
+        setImmediate(() => process.exit(1))
+        return
+      }
+      const profile = fixtureProfile(process.env.CLAUDE_CONFIG_DIR)
+      const answer = () => send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id,
+        response: { commands: [], pid: process.pid, account: { email: 'person@example.com', organization: 'Private Org',
+          ...(profile ? { apiProvider: 'firstParty' } : {}) }, models: [{ value: 'default' }], session_state: 'idle' } } })
       const held = process.env.NESSIE_SCRIPTED_HOLD_INIT
       if (held) void (async () => { while (!existsSync(join(recordDir, `release-${held}`))) await delay(50) })().then(answer)
       else answer()
+    } else if (subtype === 'get_usage') {
+      send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
     } else if (subtype === 'interrupt') {
       send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { still_queued: [] } } })
       if (turn && !turn.stubborn) {
@@ -441,7 +533,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const content = message.message?.content
   const text = typeof content === 'string' ? content : content?.map((block) => block.text ?? '').join('') ?? ''
   const entry = { uuid: message.uuid ?? randomUUID(), text }
-  record({ agent: 'claude', event: 'message', text })
+  record({ agent: 'claude', event: 'message', text, uuid: entry.uuid })
   lifecycle(entry.uuid, 'queued')
   queued.push(entry)
   if (!turn) void drain()

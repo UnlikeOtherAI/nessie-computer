@@ -43,6 +43,7 @@ export const codingSessionIsLive = (status: CodingSessionStatus): boolean => (
 export type CodingSessionMeta = {
   /** Written only by the actual new managed start; absent legacy/native metadata stays unknown. */
   originalManagedStart?: import('./session-authority.js').ManagedStart
+  localTranscriptExecutorId?: string
   personalAuthority?: PersonalInferenceAuthority
   version: 1
   sessionId: string
@@ -62,11 +63,15 @@ export type CodingSessionMeta = {
   model?: string
   /** The thinking effort this session's start chose from the owner's list; absent for the CLI's own default. */
   effort?: import('@nessie/executor-protocol').ExecutorCodingEffort
+  selectionReason?: string
+  profilePin?: import('./profile-choice.js').CodingProfilePin
 }
 
 export type CodingPermissionDenial = { tool: string; summary: string }
 
 export type CodingSessionResult = {
+  /** Resolved by the provider for the completed turn. Never copied from launch arguments. */
+  providerModel?: string
   text: string
   isError: boolean
   subtype: string
@@ -74,6 +79,7 @@ export type CodingSessionResult = {
   /** This turn's cost: the CLI reports a per-process running total, so this is its delta. */
   costUsd?: number
   durationMs?: number
+  resolvedModel?: string
   permissionDenials: CodingPermissionDenial[]
   /** Set when the turn started without a message from us (a finished background task). */
   origin?: string
@@ -95,8 +101,14 @@ export type CodingSessionState = {
   updatedAt: string
   turn: number
   agentSessionId?: string
+  /** Identity reported by the provider, separate from the requested model or alias. */
+  resolvedModel?: string
+  /** Projected refusal from protocol setup before there was a turn result. */
+  providerFailure?: string
   /** True once the agent has written a transcript, so a new process resumes it. */
   agentSessionStarted?: boolean
+  /** Last confirmed original native route for a session created before a profile pool was enabled. */
+  originalProfile?: { key: string; identity: string }
   /**
    * Every message sent since the start, joined by blank lines, until the agent
    * confirms its session or answers a turn: an agent lost before then (its
@@ -108,6 +120,7 @@ export type CodingSessionState = {
   agentIdentity?: CodingProcessIdentity
   baseCommit?: string
   branch?: string
+  transcriptSummary?: import('@nessie/executor-protocol').ExecutorTranscriptSummary
   /** Canonical host paths of the worktrees that existed at start; never reported raw. */
   worktreesAtStart?: string[]
   turnStartedAt?: string
@@ -117,6 +130,9 @@ export type CodingSessionState = {
    * host that found its predecessor had died mid-turn. Absent until one has.
    */
   lastTurnEndedAt?: string
+  ticketQuestions?: { requestId: string; providerRequestId: string; turn: number }[]
+  inputReceipts?: { inputId: string; turn: number; kind: 'question_reply_written' | 'provider_input_seen';
+    requestId?: string; result?: { text: string; isError: boolean } }[]
   lastResult?: CodingSessionResult
   permissionDenials: CodingPermissionDenial[]
   totalCostUsd?: number
@@ -135,8 +151,8 @@ export type CodingSessionState = {
  * What a session reports, per kind, after projection. Nothing else reaches
  * `events.jsonl`: the raw agent stream is parsed in memory and dropped.
  */
-export type CodingEventBody =
-  | { kind: 'user'; text: string }
+export type LegacyCodingEventBody =
+  | { kind: 'user'; text: string; inputId?: string }
   | { kind: 'assistant'; text: string }
   | { kind: 'tool'; name: string; summary: string }
   | { kind: 'tool_result'; name?: string; summary: string; isError?: true; exitCode?: number }
@@ -152,7 +168,10 @@ export type CodingEventBody =
     tool?: string
   }
 
-export type CodingSessionEvent = CodingEventBody & { seq: number; at: string }
+export type CodingEventBody = (LegacyCodingEventBody | { kind: 'transcript' }) & {
+  transcript?: import('./transcript-log.js').TranscriptDraft[]
+}
+export type CodingSessionEvent = LegacyCodingEventBody & { seq: number; at: string }
 
 /** A request the bridge leaves for the host, named after the executor command that caused it. */
 export type CodingSessionRequest = {
@@ -160,6 +179,10 @@ export type CodingSessionRequest = {
   id: string
   kind: 'start' | 'send' | 'interrupt' | 'close' | 'retire' | 'answer'
   text?: string
+  /** Stable operation id carried into the provider's input confirmation when available. */
+  inputId?: string
+  ticketInput?: true
+  providerRequestId?: string
   reason?: string
   /**
    * `answer`: the owner's answer, a secret's value replaced by the fact that

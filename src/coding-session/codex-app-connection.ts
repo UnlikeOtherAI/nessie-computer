@@ -11,7 +11,10 @@ export type CodexNotification = { method: string; params: Record<string, unknown
 
 export class CodexRequestFailed extends Error {
   override readonly name = 'CodexRequestFailed'
-  constructor(readonly method: string, readonly code: number | undefined) {
+  constructor(
+    readonly method: string, readonly code: number | undefined, readonly signInRequired = false,
+    readonly providerReason?: string,
+  ) {
     super(`Codex refused ${method}.`)
   }
 }
@@ -20,8 +23,20 @@ const record = (value: unknown): value is Record<string, unknown> => (
   !!value && typeof value === 'object' && !Array.isArray(value)
 )
 
+/** Codex v2 can report a provider refusal as a turn error or a JSON-RPC error. */
+export const codexSignInRequired = (error: unknown): boolean => {
+  if (!record(error)) return false
+  const data = record(error.data) ? error.data : error
+  const info = data.codexErrorInfo
+  if (info === 'unauthorized' || error.code === 401) return true
+  if (record(info) && Object.values(info).some(value => record(value) && value.httpStatusCode === 401)) return true
+  return typeof error.message === 'string'
+    && /not (?:logged|signed) in|please (?:run|use) .{0,40}login|authentication (?:failed|required)|invalid api key/iu
+      .test(error.message)
+}
+
 type Pending = {
-  method: string; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout
+  method: string; resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout
 }
 
 export class CodexAppConnection {
@@ -34,17 +49,27 @@ export class CodexAppConnection {
     private readonly reply: (line: string) => void | Promise<void> = line => write(line),
   ) {}
 
-  request(method: string, params: Record<string, unknown>, effect?: SessionEffectAuthority): Promise<unknown> {
+  request(
+    method: string, params: Record<string, unknown>, effect?: SessionEffectAuthority, replyTimeoutMs?: number,
+  ): Promise<unknown> {
     const id = this.#nextId++
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#pending.delete(id)
-        reject(new CodexRequestFailed(method, undefined))
-      }, this.timeoutMs)
-      timer.unref()
-      this.#pending.set(id, { method, resolve, reject, timer })
-      Promise.resolve(this.write(`${JSON.stringify({ id, method, params })}\n`, effect)).catch(error => {
-        clearTimeout(timer); this.#pending.delete(id); reject(error)
+      const pending: Pending = { method, resolve, reject }
+      const startTimer = (timeoutMs: number) => {
+        pending.timer = setTimeout(() => {
+          this.#pending.delete(id)
+          reject(new CodexRequestFailed(method, undefined))
+        }, timeoutMs)
+        pending.timer.unref()
+      }
+      this.#pending.set(id, pending)
+      if (replyTimeoutMs === undefined) startTimer(this.timeoutMs)
+      // Optional metadata may have a shorter reply budget. The signed write
+      // has its own deadline, so route latency never spends that reply budget.
+      Promise.resolve().then(() => this.write(`${JSON.stringify({ id, method, params })}\n`, effect)).then(() => {
+        if (replyTimeoutMs !== undefined && this.#pending.has(id)) startTimer(replyTimeoutMs)
+      }, error => {
+        clearTimeout(pending.timer); this.#pending.delete(id); reject(error)
       })
     })
   }
@@ -81,7 +106,9 @@ export class CodexAppConnection {
     clearTimeout(pending.timer)
     if (message.error !== undefined) {
       const code = record(message.error) && typeof message.error.code === 'number' ? message.error.code : undefined
-      pending.reject(new CodexRequestFailed(pending.method, code))
+      const reason = record(message.error) && typeof message.error.message === 'string'
+        ? message.error.message.slice(0, 4_096) : undefined
+      pending.reject(new CodexRequestFailed(pending.method, code, codexSignInRequired(message.error), reason))
     } else pending.resolve(message.result)
     return {}
   }

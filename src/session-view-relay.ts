@@ -1,4 +1,4 @@
-import { ExecutorSessionViewOffersSchema, type ExecutorSessionViewRequest,
+import { EXECUTOR_TRANSCRIPT_VERSION, ExecutorSessionViewOffersSchema, type ExecutorSessionViewRequest,
   type ExecutorSessionInventoryPage, type ExecutorSessionActionReceipt } from '@nessie/executor-protocol'
 
 import { executorApi } from './api-client.js'
@@ -6,6 +6,7 @@ import type { CodingSessionsDaemon } from './coding-sessions-daemon.js'
 import { signExecutorDaemonPayload } from './daemon-signature.js'
 import { conversationForServer, summaryForServer } from './owner-requests-gate.js'
 import type { ExecutorLocalState } from './state-store.js'
+import { createSessionTranscriptRelay } from './session-transcript-relay.js'
 
 type RelayState = Pick<ExecutorLocalState, 'apiBaseUrl' | 'executorId' | 'machinePrivateKey' | 'connectionEpoch'> & {
   descriptor: Pick<ExecutorLocalState['descriptor'], 'codingSessions'>
@@ -32,7 +33,7 @@ export type SessionViewRelay = ((state: RelayState) => Promise<void>) & {
  * whole exchange over a field it does not know.
  */
 export const createSessionViewRelay = (
-  bridge: Pick<CodingSessionsDaemon, 'screen' | 'inventory' | 'conversation' | 'action'>,
+  bridge: Pick<CodingSessionsDaemon, 'screen' | 'inventory' | 'conversation' | 'action' | 'transcript'>,
   serverReadsRequests: () => boolean,
   /** Hold rows back briefly while a known request-reading Nessie confirms a new epoch (`holdReports`). */
   holdReports: () => boolean = () => false,
@@ -45,6 +46,8 @@ export const createSessionViewRelay = (
   let pendingInventory: ExecutorSessionInventoryPage | undefined
   let epoch: string | undefined
   let receipts: ExecutorSessionActionReceipt[] = []
+  const transcript = createSessionTranscriptRelay(bridge.transcript)
+  let serverReadsTranscript = false
   const exchange = async (state: RelayState): Promise<void> => {
     if (!state.connectionEpoch || !state.descriptor.codingSessions) return
     if (epoch !== state.connectionEpoch) {
@@ -53,6 +56,8 @@ export const createSessionViewRelay = (
       pendingInventory = undefined
       requests = []
       lastReport = 0
+      serverReadsTranscript = false
+      transcript.reset()
     }
     const understood = serverReadsRequests()
     const frames = await Promise.all(requests.map(async (request) => ({
@@ -70,10 +75,13 @@ export const createSessionViewRelay = (
     } else if (!pendingInventory && (cursor || Date.now() - lastReport > 15_000)) {
       pendingInventory = await bridge.inventory(cursor)
     }
+    transcript.observe(pendingInventory)
+    const upload = serverReadsTranscript ? await transcript.prepare() : undefined
     const payload = {
       executorId: state.executorId, connectionEpoch: state.connectionEpoch,
       observedAt: new Date().toISOString(), frames, conversationVersion: 1 as const,
       ...(receipts.length ? { receipts } : {}),
+      ...(upload?.uploads.length ? { transcripts: upload.uploads } : {}),
       ...(pendingInventory ? {
         sessions: pendingInventory.sessions.map((summary) => summaryForServer(summary, understood)),
         inventory: pendingInventory.inventory,
@@ -82,10 +90,21 @@ export const createSessionViewRelay = (
     // Clear demand on failure; a reconnected daemon obtains fresh offers before uploading.
     requests = []
     const signature = signExecutorDaemonPayload(state.machinePrivateKey, 'session_view', payload)
-    const response = await executorApi.exchangeSessionViews(state.apiBaseUrl, { ...payload, signature })
+    const response = await executorApi.exchangeSessionViews(
+      state.apiBaseUrl, { ...payload, signature }, Boolean(bridge.transcript),
+    )
+      .catch((error: unknown) => {
+        // A rollback can happen without a daemon epoch change. Probe again using
+        // the compatibility request and retain the unacknowledged pages.
+        serverReadsTranscript = false
+        throw error
+      })
     const offers = ExecutorSessionViewOffersSchema.parse(response)
+    const learned = offers.transcriptVersion === EXECUTOR_TRANSCRIPT_VERSION && !serverReadsTranscript
+    serverReadsTranscript = offers.transcriptVersion === EXECUTOR_TRANSCRIPT_VERSION
+    if (serverReadsTranscript) upload?.accept(offers.transcriptAcks ?? [])
     requests = offers.requests
-    hot = offers.requests.length > 0 || (offers.actions?.length ?? 0) > 0
+    hot = learned || transcript.hot() || offers.requests.length > 0 || (offers.actions?.length ?? 0) > 0
     receipts = []
     for (const action of offers.actions ?? []) {
       if (!bridge.action) continue

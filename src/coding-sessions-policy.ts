@@ -10,6 +10,7 @@ import {
 
 import {
   CODING_SESSIONS_CONFIG_DIGEST_ENV,
+  assertCodingSessionsConfigSize,
   codingAgentChoices,
   CodingSessionConfigError,
   codingSessionsConfigDigest,
@@ -93,6 +94,7 @@ export const codingSessionsFacts = (
   return ExecutorCodingSessionsFactsSchema.parse({
     serverName: EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
     existingSessions: true,
+    ...(config.ticketQuestions && prompting && ownerAnswers ? { ticketQuestions: true } : {}),
     agents,
     permissionMode: Object.fromEntries(agents.map((agent) => [
       agent, agent === 'terminal' ? 'hostUser'
@@ -269,10 +271,14 @@ const chosenPolicy = async (
     }
     return { policy: previous, write: nothingToWrite }
   }
-  // The file holds what the owner wrote; the digest is over its normalised
-  // form, which is exactly what the bridge computes when it loads the file.
-  const file = JSON.parse(JSON.stringify({ codingSessions: input.requested })) as unknown
+  // Only reviewed writes materialize the new limits. Untouched files keep their signed defaults.
+  const file = JSON.parse(JSON.stringify({ codingSessions: input.requested })) as {
+    codingSessions: Record<string, unknown>
+  }
   const config = normalizeCodingSessionsConfig(file)
+  file.codingSessions.maxLiveSessionsPerOwner = config.maxLiveSessionsPerOwner
+  file.codingSessions.maxTurnMinutes = config.maxTurnMinutes
+  assertCodingSessionsConfigSize(Buffer.byteLength(JSON.stringify(file)) + 1)
   await assertCodingRootsClear({ config, configPath, stateDir, workspaceFolders })
   const digest = codingSessionsConfigDigest(config)
   return {

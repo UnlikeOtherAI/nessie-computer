@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
-import { readJson, writeJsonAtomic } from './session-files.js'
+import { ensureCodingStateDir, readJsonFile, writeJsonAtomic } from './session-files.js'
 
 /**
  * Whether a session host may put a provider's prompt to its owner, as the
@@ -19,21 +20,46 @@ import { readJson, writeJsonAtomic } from './session-files.js'
 
 const LEASE_MS = 60_000
 
-type Lease = { expiresAt: number }
+type Lease = { expiresAt: number; withdrawal?: string; revoked?: true; digest?: string }
 
 const pathOf = (stateDir: string): string => join(stateDir, 'owner-requests.json')
 
-export const ownerRequestsLeaseIsLive = async (stateDir: string, now = Date.now()): Promise<boolean> => {
-  const lease = await readJson<Lease>(pathOf(stateDir))
-  return typeof lease?.expiresAt === 'number' && lease.expiresAt > now
+export const readOwnerRequestsLease = async (stateDir: string): Promise<Lease | undefined> => {
+  const read = await readJsonFile<Lease>(pathOf(stateDir))
+  if (read.found === 'no') return undefined
+  if (read.found !== 'yes' || typeof read.value?.expiresAt !== 'number'
+    || (read.value.withdrawal !== undefined && typeof read.value.withdrawal !== 'string')) {
+    throw new Error('The owner-request lease could not be read.')
+  }
+  return read.value
 }
 
-/** Serialised writes of the lease: live renews it for a minute, not live ends it now. */
+export const ownerRequestsLeaseIsLive = async (stateDir: string, now = Date.now()): Promise<boolean> => {
+  const lease = await readOwnerRequestsLease(stateDir).catch(() => undefined)
+  return !!lease && !lease.revoked && lease.expiresAt > now
+}
+
+/** A permanent withdrawal follows old waiters even if a new review is granted before a host reads again. */
 export const ownerRequestsLeaseWriter = (stateDir: string) => {
   let writes: Promise<void> = Promise.resolve()
-  return (live: boolean): Promise<void> => {
-    const lease: Lease = { expiresAt: live ? Date.now() + LEASE_MS : 0 }
-    writes = writes.catch(() => undefined).then(() => writeJsonAtomic(pathOf(stateDir), lease))
+  return (live: boolean | 'revoked', digest?: string, observedAt = Date.now()): Promise<void> => {
+    const expiresAt = live === true ? observedAt + LEASE_MS : 0
+    writes = writes.catch(() => undefined).then(async () => {
+      const previous = await readOwnerRequestsLease(stateDir)
+      if (!previous && live === false) return
+      if (previous?.revoked && live === 'revoked' && previous.digest === digest) return
+      const changed = previous?.digest !== undefined && digest !== undefined && previous.digest !== digest
+      const withdrawal = changed || (live === 'revoked' && !previous?.revoked) ? randomUUID() : previous?.withdrawal
+      const revoked = live === 'revoked' || (live === false && previous?.revoked)
+      const lease: Lease = { expiresAt, withdrawal, digest: digest ?? previous?.digest,
+        ...(revoked ? { revoked: true } : {}) }
+      if (!previous && live === true) await ensureCodingStateDir(stateDir)
+      try {
+        await writeJsonAtomic(pathOf(stateDir), lease)
+      } catch (error) {
+        if (live !== 'revoked' || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    })
     return writes
   }
 }

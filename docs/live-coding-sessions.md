@@ -58,15 +58,43 @@ Session hosts learn the same through a lease the daemon writes into the
 bridge's state directory, `coding-sessions/owner-requests.json`
 (`src/coding-session/owner-requests-lease.ts`): granted for a minute when the
 doorbell says ready and renewed by every successful heartbeat, ended at once by
-a failed heartbeat, a reconnect, a daemon start and shutdown. It is granted
+a failed heartbeat, a reconnect, a daemon start and shutdown. The daemon can
+publish the first lease before a session host starts. After a failed heartbeat,
+a ready from that epoch cannot reopen the lease until a heartbeat succeeds.
+A ready for the new connection epoch can reopen it immediately. It is granted
 only while the reviewed facts also say the owner answers prompts
 (`ownerAnswers`, below). Without it a host turns every provider prompt down at
 once, exactly as before a prompt could reach the owner: Claude Code is denied
 with "No person is at this terminal to approve this, so it was denied." and
 its turn goes on; Codex is declined (no feedback, the turn goes on); a
 `request_secret` call is refused with `owner_unreachable`. Requests already
-pending stay pending across a brief loss of the lease, so a network blip does
-not end them.
+pending stay with the same provider turn across a brief disconnect while the
+host and its provider waiter survive. A successful heartbeat on the same epoch
+or a ready on the new epoch lets the owner continue. One daemon owns lease
+publication across bridge replacements. Removing the bridge, moving its state
+directory, replacing its reviewed authority or a definitive loss of pairing
+expires outstanding requests. The host tells the provider that owner access
+ended. Applying the review again permits new questions only.
+
+### Sequenced transcripts
+
+A managed Claude Code or Codex host writes a private `transcript-v2.jsonl`
+alongside its legacy event log. The transcript keeps messages, tool input and
+output, file changes and turn boundaries. Known credentials are scrubbed
+before any content is written. Long text spans as many sequence numbers as it
+needs. The host coalesces partial provider text, and resumes after the last
+complete event if a write was interrupted.
+
+The daemon probes `session-views?transcript=2` using the legacy signed request.
+It sends transcript batches only after the current connection's server replies
+with version 2, and keeps unacknowledged events when that connection drops.
+The server checks the originating pairing and managed start. It acknowledges
+the greatest contiguous sequence committed to encrypted storage. Phase 2
+screens still support older computers, external native sessions and terminals.
+
+The managed send request records its existing command ID as the input ID. A
+provider-confirmed input event carries that ID so the viewer can tell when a
+queued message was delivered, even if the activity socket has since resumed.
 
 ## Owner answers are a reviewed fact
 
@@ -121,8 +149,11 @@ settled requests age out as new ones settle. A request ends unanswered with:
 | `expired` | `executor_restarted` | no host is alive to answer it (read time), or a new host found it on disk |
 | `expired` | `answer_unreadable` | its answer reached the host sealed for another host's key |
 
-Time a turn spends waiting on its owner does not count against
-`maxTurnMinutes`.
+Owners can set `maxLiveSessionsPerOwner` and `maxTurnMinutes` when configuring
+coding sessions. A new review records each omitted limit as `null`. An older
+review keeps its three-session and 45-minute defaults until the owner applies
+a new configuration. Time spent waiting on the owner is excluded from the
+turn limit. The host still ends an idle provider after `idleMinutes`.
 
 ### What an approval may reach
 
@@ -176,6 +207,23 @@ a decline is told to the agent (Claude's deny message; Codex's running turn via
 
 ## Claude Code
 
+On macOS, the session host restores your login name and shell from the OS
+account. It picks up the executable path, locale and supported tool
+settings from the interactive login shell. Sessions inherit `HTTP_PROXY`,
+`HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, including their lowercase forms.
+Claude and Codex use their own
+sign-ins on the Mac. The host does not open their credential stores.
+
+For a directly configured Claude executable, the official Claude Agent SDK
+opens the session and streams messages through the session's process guard.
+The host's request book still handles questions and permission requests.
+Existing configurations with custom launch wrappers or CLI flags still use
+the stream protocol.
+
+On Mac, a blocked or missing working folder is reported separately from a
+missing provider executable or a provider sign-in error. The folder error
+includes its OS error code.
+
 Managed Claude runs with `--permission-prompts host --permission-prompt-tool
 stdio` (verified on 2.1.319). A `can_use_tool` control request becomes a
 request (`src/coding-session/claude-requests.ts`): `Bash` a `command`, `Write`,
@@ -192,16 +240,19 @@ for Bash, the exact command the owner read (not when it contains `*`, which
 would make it a pattern). Modes, removals and replacements are never added.
 `cancel` denies with `interrupt: true`. The appended system prompt no longer
 says prompts are denied. `--permission-prompt-tool` is the Agent SDK's own
-option and `--help` never lists it, so the capability check requires
-`--permission-prompts`, which names it.
+option and `--help` never lists it. Where the host still checks CLI capabilities
+before launch, it looks for `--permission-prompts`.
 
 ## Codex
 
 Managed Codex runs one `codex app-server` per live host (verified on 0.166.0):
 `thread/start` for the first message, `thread/resume` in a later process,
 `turn/start` per message and `turn/interrupt` for interrupt. A message sent
-during a turn starts the next one. The reviewed arguments become the thread's
-parameters (`codexPolicy` in `src/coding-session/codex-adapter.ts`):
+during a turn starts the next one. The host uses `account/read` for redaction
+of the account email and workspace name. It also redacts the working
+folder’s Git author and committer identities. The thread or turn reports
+whether the provider requires a sign-in. The reviewed arguments become the
+thread's parameters (`codexPolicy` in `src/coding-session/codex-adapter.ts`):
 
 | Reviewed arguments | `sandbox` | `approvalPolicy` |
 | --- | --- | --- |
@@ -349,3 +400,15 @@ idle close, then checks a same-process follow-up after idle, explicit shutdown,
 and idle cleanup of an untrusted server with the same name and flags. It runs
 through the public test:mcp Turbo gate. Installed qualification additionally
 waits beyond the production sixty-second interval before the CTO follow-up.
+
+## Ticket engineering questions
+
+Set `codingSessions.ticketQuestions` to `true` when configuring Nessie Computer and review the new revision before assigning it to ticket work. Each ticket role answers only its own Claude Code or Codex session. The host accepts ordinary questions from `AskUserQuestion` and `item/tool/requestUserInput`. Approvals, secrets and MCP elicitations stay in the owner's session view.
+
+A question has two identifiers. The provider request ID routes the response on the live provider connection. The host request ID identifies that occurrence even if a later provider process reuses the same ID. After the provider or host exits, the owner and ticket agent can read the stale outcome. Answering it cannot start another provider session.
+
+Before writing a ticket answer, Codex checks the account on the app-server that asked the question. Claude checks the original initialized process and the selected profile’s current sign-in in the session’s working folder. If the account changed or the computer cannot verify it, the question expires. Read its status for `agent_connection_changed` or `agent_connection_unverified`. The provider receives no answer.
+
+The bridge checks for a matching `question_reply_written` receipt before acknowledging the answer. If the check is still running, read the session status for its outcome. A result on the receipt comes from a result event in the same turn. A regular follow-up gets `provider_input_seen` on a Claude input echo or a successful Codex turn-start reply. Codex may finish a turn before its start reply is processed. The host keeps that result for the matching native thread and turn, then records it against the original command ID when the reply arrives. A worker reconnect can read these receipts from the host. The status response includes the six most recent inputs.
+
+Replaying the original ticket answer checks its command, question, payload and session authority. A retained inbox entry or matching host receipt confirms handoff after a bridge crash. A live writer without an acknowledgement reports `coding_session_question_in_progress`. A stopped writer without an acknowledgement reports `coding_session_question_uncertain`. The host does not repeat the answer. Ticket input receipts omit input sent by a person through the session viewer.
