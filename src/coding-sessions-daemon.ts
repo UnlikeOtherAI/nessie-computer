@@ -251,8 +251,9 @@ export const createCodingSessionsDaemon = (input: {
       const parsed = ExecutorCodingSessionSummarySchema.safeParse(entry)
       return parsed.success ? [parsed.data] : []
     })
-    return { sessions: sessions.slice(0, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM), complete: answer.verifiedScanComplete === true
-      && sessions.length === answer.sessions.length && sessions.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM }
+    const complete = answer.verifiedScanComplete === true && sessions.length === answer.sessions.length
+      && sessions.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM
+    return { sessions: sessions.slice(0, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM), complete }
   }
 
   const viewerScope = async (request: ExecutorSessionViewRequest, phase: 'execute' | 'publish') => {
