@@ -38,6 +38,8 @@ const record = (value: unknown): value is Record<string, unknown> => (
 )
 
 const TURN_SIGN_IN_REQUIRED = Symbol('turn sign-in required')
+type TurnEnd = NonNullable<CodexSignals['turnEnded']>
+type TurnStart = { acknowledgedId?: string; earlyEnd?: TurnEnd }
 
 /** Git author and committer identities are local, reviewed workspace metadata. */
 const redactGitIdentities = async (context: AgentDriverContext): Promise<void> => {
@@ -70,6 +72,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   let turnActive = false
   let turnBeginning = false
   let turnId: string | undefined
+  let turnStart: TurnStart | undefined
   let threadModel: string | undefined
   let turnModel: string | undefined
   const providerModel = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)
@@ -119,7 +122,8 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     asked.clear()
   }
 
-  const finishTurn = async (ended: NonNullable<CodexSignals['turnEnded']>): Promise<void> => {
+  const finishTurn = async (ended: TurnEnd): Promise<void> => {
+    turnStart = undefined
     const { status, signInRequired, ...result } = ended
     const model = context.state().resolvedModel
     const lastResult = { ...result, ...(model ? { resolvedModel: model } : {}) }
@@ -211,15 +215,20 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     const { method, params } = notification
     if (typeof params.threadId === 'string' && params.threadId !== threadId) return
     const nativeTurn = record(params.turn) ? params.turn.id : params.turnId
-    if (turnId && typeof nativeTurn === 'string' && nativeTurn !== turnId) return
+    const expectedTurn = turnId ?? turnStart?.acknowledgedId
+    if (expectedTurn && typeof nativeTurn === 'string' && nativeTurn !== expectedTurn) return
+    if ((method === 'turn/started' || method === 'turn/completed')
+      && (!turnStart || params.threadId !== threadId || typeof nativeTurn !== 'string')) return
+    if (method === 'turn/completed' && nativeTurn !== expectedTurn) return
     if (method === 'model/rerouted' && turnActive) {
       const model = CodingModelIdSchema.safeParse(params.toModel).data
       const sameThread = params.threadId === threadId
       turnModel = sameThread && turnId && params.turnId === turnId ? providerModel(model) : undefined
       if (model && sameThread && (!turnId || params.turnId === turnId)) context.update({ resolvedModel: model })
     }
+    // The last agentMessage becomes the result text. Accept it only on the same thread and turn.
     if (method === 'item/completed' && record(params.item) && params.item.type === 'agentMessage'
-      && (!turnId || params.threadId !== threadId || params.turnId !== turnId)) turnModel = undefined
+      && (!expectedTurn || params.threadId !== threadId || params.turnId !== expectedTurn)) return
     const item = notification.params.item
     const started = notification.method === 'item/started' && record(item) && item.type === 'fileChange'
     if (started && typeof item.id === 'string') {
@@ -244,10 +253,14 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       const id = asked.get(signals.resolvedRequest)
       if (id) await context.requests.withdraw(id, 'cancelled', 'provider_cancelled')
     }
-    if (signals.turnEnded && turnActive) {
+    if (signals.turnEnded && turnActive && turnStart) {
       const confirmed = signals.turnEnded.status === 'completed' && params.threadId === threadId
         && turnId && record(params.turn) && params.turn.id === turnId
-      await finishTurn({ ...signals.turnEnded, ...(confirmed && turnModel ? { providerModel: turnModel } : {}) })
+      const ended = { ...signals.turnEnded, ...(confirmed && turnModel ? { providerModel: turnModel } : {}) }
+      // Several stdout lines can run before the turn/start promise resumes. Publish the
+      // result only after that request confirms the input on this very turn.
+      if (turnStart.acknowledgedId) await finishTurn(ended)
+      else turnStart.earlyEnd ??= ended
     }
   }
 
@@ -390,6 +403,8 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       turn.begin()
       turnModel = providerModel(threadModel)
       turnActive = true
+      const input: TurnStart = {}
+      turnStart = input
       // The session's chosen effort rides every turn: the app server applies it to this turn and the
       // ones after, and a resumed thread in a new process gets it again with its next turn.
       const answer = await rpc.request('turn/start', {
@@ -409,10 +424,21 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
           permissionDenials: [], signInRequired: answer === TURN_SIGN_IN_REQUIRED })
         return
       }
+      if (turnStart !== input || !turnActive) return
+      const id = record(answer) && record(answer.turn) ? answer.turn.id : undefined
+      if (typeof id !== 'string' || !id || (turnId && turnId !== id)) {
+        await stop()
+        turnStart = undefined
+        turnId = undefined
+        turnActive = false
+        context.update({ status: 'interrupted', reason: 'provider_reply_unknown', turnStartedAt: undefined })
+        return
+      }
+      // The reply confirms an input. Only turn/started admits an interrupt.
+      input.acknowledgedId = id
       context.emit({ kind: 'transcript', transcript: [{ kind: 'message', role: 'user', inputId: uuid,
         text: context.projector.transcript(text) }] })
-      // The start reply reserves an id before Codex has an active turn. Only
-      // turn/started admits an interrupt; an earlier intent waits for that event.
+      if (input.earlyEnd) await finishTurn(input.earlyEnd)
     } catch (error) {
       if (error instanceof SessionEffectRefused && turnActive) {
         await stop() // Contain an uncertain transport write; never replay its original intent.

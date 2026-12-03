@@ -142,10 +142,12 @@ for (const agent of ['claude', 'codex'] as const) {
       const follow = randomUUID()
       const sent = await harness.call('session_send', { sessionId, message: 'follow up' }, { owner: OWNER, command: follow })
       assert.equal(sent.body.inputId, follow)
-      await waitUntil(async () => ((await status()).inputReceipts as {
+      await harness.waitForStatus(sessionId, s => s.turn === 2 && s.status === 'waiting_for_input', OWNER)
+      const followReceipt = await waitUntil(async () => ((await status()).inputReceipts as {
         inputId: string; turn: number; result?: { text: string }
-      }[])
-        .find(r => r.inputId === follow && r.turn === 2 && r.result?.text.includes('follow up')))
+      }[]).find(r => r.inputId === follow), 30_000, 'the provider to confirm the original follow-up command')
+      assert.equal(followReceipt.turn, 2)
+      assert.match(followReceipt.result?.text ?? '', /follow up/u, JSON.stringify(followReceipt))
       const viewerId = randomUUID()
       assert.equal((await act(harness, sessionId, { kind: 'managed', message: 'owner follow up' }, viewerId)).state, 'accepted')
       await harness.waitForStatus(sessionId, s => s.turn === 3 && s.status === 'waiting_for_input', OWNER)
@@ -153,6 +155,59 @@ for (const agent of ['claude', 'codex'] as const) {
     } finally { await harness.cleanup() }
   })
 }
+
+test('Codex ticket follow-ups keep their native turn result in either start reply order', { timeout: 120_000 }, async () => {
+  const harness = await createCodingHarness({ reviewedDigest: true, codingSessions: { ticketQuestions: true } })
+  try {
+    const sessionId = await startSession(harness, 'codex', 'first turn')
+    await harness.waitForStatus(sessionId, s => s.turn === 1 && s.status === 'waiting_for_input', OWNER)
+    await harness.restartBridge()
+    const send = (message: string, command: string) =>
+      harness.call('session_send', { sessionId, message }, { owner: OWNER, command })
+    const receipts = async () => {
+      const status = await harness.call('session_question_status', { sessionId, role: 'implementer' }, { owner: OWNER })
+      assert.equal(status.ok, true, JSON.stringify(status.body))
+      return status.body.inputReceipts as {
+        inputId: string; turn: number; kind: string; result?: { text: string; isError: boolean }
+      }[]
+    }
+    const early = { command: randomUUID(), text: 'ack first #foreign-completions #hold=finish', turn: 2 }
+    const late = { command: randomUUID(), text: 'result first #late-start-reply', turn: 3 }
+    for (const input of [early, late]) {
+      assert.equal((await send(input.text, input.command)).body.inputId, input.command)
+      if (input === early) {
+        const accepted = await waitUntil(async () => (await receipts()).find(r => r.inputId === input.command))
+        assert.deepEqual(accepted, { inputId: input.command, turn: input.turn, kind: 'provider_input_seen' })
+        await harness.release('finish')
+      } else {
+        await waitUntil(async () => {
+          const { body } = await harness.call('session_status', { sessionId, detail: 'events', cursor: '0.0.0' },
+            { owner: OWNER })
+          return (body.events as { kind: string; text?: string }[]).find(e =>
+            e.kind === 'assistant' && e.text?.includes(input.text))
+        })
+        assert.equal((await receipts()).some(r => r.inputId === input.command), false)
+        await harness.release('start-reply')
+      }
+      await harness.waitForStatus(sessionId, s => s.turn === input.turn && s.status === 'waiting_for_input', OWNER)
+      const acknowledged = await waitUntil(async () => (await receipts()).find(r => r.inputId === input.command))
+      assert.deepEqual(acknowledged, { inputId: input.command, turn: input.turn, kind: 'provider_input_seen',
+        result: { text: `Codex done: ${input.text}`, isError: false } })
+    }
+    await harness.restartBridge()
+    assert.equal((await send(late.text, late.command)).body.replayed, true)
+    const mismatch = { command: randomUUID(), text: 'wrong turn #late-start-reply #wrong-start-id' }
+    assert.equal((await send(mismatch.text, mismatch.command)).body.inputId, mismatch.command)
+    await harness.waitForStatus(sessionId, s => s.turn === 4 && s.status === 'interrupted', OWNER)
+    assert.deepEqual((await receipts()).map(r => [r.inputId, r.turn, r.result?.text]), [
+      [early.command, 2, `Codex done: ${early.text}`], [late.command, 3, `Codex done: ${late.text}`],
+    ])
+    const messages = (await harness.agents()).filter(e => e.agent === 'codex' && e.event === 'message')
+    assert.deepEqual(messages.map(m => m.text), ['first turn', early.text, late.text, mismatch.text])
+    assert.equal(new Set(messages.map(m => m.threadId)).size, 1)
+    assert.equal(new Set(messages.map(m => m.turnId)).size, 4)
+  } finally { await harness.cleanup() }
+})
 
 test('withdrawing owner access refuses the original Claude waiter even after an immediate regrant',
   { timeout: 120_000 }, async () => {

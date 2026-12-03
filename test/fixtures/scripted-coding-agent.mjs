@@ -156,6 +156,11 @@ if (argv.includes('app-server')) {
     turn = current
     const { id } = current
     notify('turn/started', { threadId, turn: { id, status: 'inProgress', items: [] } })
+    if (prompt.includes('#foreign-completions')) {
+      for (const [otherThread, otherTurn] of [[threadId, randomUUID()], [randomUUID(), id]]) {
+        notify('turn/completed', { threadId: otherThread, turn: { id: otherTurn, status: 'completed', items: [] } })
+      }
+    }
     if (prompt.includes('#reroute')) notify('model/rerouted', {
       threadId, turnId: id, fromModel: 'gpt-5.5-resolved', toModel: 'gpt-5.5-rerouted',
     })
@@ -214,6 +219,9 @@ if (argv.includes('app-server')) {
       ? 'Git author Private Codex Holder <git-person@example.com>. Codex account person@example.com, My Personal Workspace.'
       : database ? `Selected database: ${database}` : `Codex done: ${prompt.trim()}`
     notify('item/completed', { threadId, turnId: id, item: { id: 'item_2', type: 'agentMessage', text } })
+    if (prompt.includes('#foreign-completions')) {
+      notify('item/completed', { threadId, item: { id: 'unscoped', type: 'agentMessage', text: 'Wrong result' } })
+    }
     return finish('completed')
   }
   createInterface({ input: process.stdin }).on('line', (line) => {
@@ -257,10 +265,19 @@ if (argv.includes('app-server')) {
         approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' }, model })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''
-      record({ agent: 'codex', event: 'message', text: prompt, ...(profile ? { profile: profile.name } : {}),
-        ...(params.effort ? { effort: params.effort } : {}) })
       const current = { id: randomUUID(), interrupted: false, wake: undefined }
-      reply(id, { turn: { id: current.id, status: 'inProgress', items: [] } })
+      record({ agent: 'codex', event: 'message', threadId, turnId: current.id, text: prompt,
+        ...(profile ? { profile: profile.name } : {}), ...(params.effort ? { effort: params.effort } : {}) })
+      const acknowledgedId = prompt.includes('#wrong-start-id') ? randomUUID() : current.id
+      const acknowledge = () => reply(id, { turn: { id: acknowledgedId, status: 'inProgress', items: [] } })
+      if (prompt.includes('#late-start-reply')) {
+        void runTurn(current, prompt).then(async () => {
+          while (!existsSync(join(recordDir, 'release-start-reply'))) await delay(50)
+          acknowledge()
+        })
+        return
+      }
+      acknowledge()
       const startDelay = Number(process.env.NESSIE_SCRIPTED_TURN_START_DELAY_MS ?? 0)
       if (startDelay > 0) setTimeout(() => void runTurn(current, prompt), startDelay)
       else void runTurn(current, prompt)
