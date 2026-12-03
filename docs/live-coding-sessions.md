@@ -58,7 +58,10 @@ Session hosts learn the same through a lease the daemon writes into the
 bridge's state directory, `coding-sessions/owner-requests.json`
 (`src/coding-session/owner-requests-lease.ts`): granted for a minute when the
 doorbell says ready and renewed by every successful heartbeat, ended at once by
-a failed heartbeat, a reconnect, a daemon start and shutdown. It is granted
+a failed heartbeat, a reconnect, a daemon start and shutdown. The daemon can
+publish the first lease before a session host starts. After a failed heartbeat,
+a ready from that epoch cannot reopen the lease until a heartbeat succeeds.
+A ready for the new connection epoch can reopen it immediately. It is granted
 only while the reviewed facts also say the owner answers prompts
 (`ownerAnswers`, below). Without it a host turns every provider prompt down at
 once, exactly as before a prompt could reach the owner: Claude Code is denied
