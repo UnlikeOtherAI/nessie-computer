@@ -70,6 +70,9 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   let turnBeginning = false
   let turnId: string | undefined
   let threadModel: string | undefined
+  let turnModel: string | undefined
+  const providerModel = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)
+    ? value : undefined
   let interrupt: { reason?: string; sent: boolean; effect?: SessionEffectAuthority } | undefined
   let closing = false
   let ending = false
@@ -187,15 +190,18 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     const { notification, request } = rpc?.accept(line) ?? {}
     if (request) await serve(request)
     if (!notification) return
-    const { params } = notification
-    if (threadId && typeof params.threadId === 'string' && params.threadId !== threadId) return
+    const { method, params } = notification
+    if (typeof params.threadId === 'string' && params.threadId !== threadId) return
     const nativeTurn = record(params.turn) ? params.turn.id : params.turnId
     if (turnId && typeof nativeTurn === 'string' && nativeTurn !== turnId) return
-    if (notification.method === 'model/rerouted' && turnActive && notification.params.threadId === threadId
-      && (turnId === undefined || notification.params.turnId === turnId)) {
-      const resolvedModel = CodingModelIdSchema.safeParse(notification.params.toModel).data
-      if (resolvedModel) context.update({ resolvedModel })
+    if (method === 'model/rerouted' && turnActive) {
+      const model = CodingModelIdSchema.safeParse(params.toModel).data
+      const sameThread = params.threadId === threadId
+      turnModel = sameThread && turnId && params.turnId === turnId ? providerModel(model) : undefined
+      if (model && sameThread && (!turnId || params.turnId === turnId)) context.update({ resolvedModel: model })
     }
+    if (method === 'item/completed' && record(params.item) && params.item.type === 'agentMessage'
+      && (!turnId || params.threadId !== threadId || params.turnId !== turnId)) turnModel = undefined
     const item = notification.params.item
     const started = notification.method === 'item/started' && record(item) && item.type === 'fileChange'
     if (started && typeof item.id === 'string') {
@@ -220,7 +226,11 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       const id = asked.get(signals.resolvedRequest)
       if (id) await context.requests.withdraw(id, 'cancelled', 'provider_cancelled')
     }
-    if (signals.turnEnded && turnActive) await finishTurn(signals.turnEnded)
+    if (signals.turnEnded && turnActive) {
+      const confirmed = signals.turnEnded.status === 'completed' && params.threadId === threadId
+        && turnId && record(params.turn) && params.turn.id === turnId
+      await finishTurn({ ...signals.turnEnded, ...(confirmed && turnModel ? { providerModel: turnModel } : {}) })
+    }
   }
 
   const exited = async (spawned: AgentProcess): Promise<void> => {
@@ -351,6 +361,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       context.update({ status: 'working', reason: undefined, turn: state.turn + 1, resolvedModel: threadModel,
         turnStartedAt: new Date().toISOString() })
       turn.begin()
+      turnModel = providerModel(threadModel)
       turnActive = true
       // The session's chosen effort rides every turn: the app server applies it to this turn and the
       // ones after, and a resumed thread in a new process gets it again with its next turn.

@@ -243,8 +243,8 @@ if (argv.includes('app-server')) {
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
         approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
         configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
-      reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' },
-        ...(params.model ? { model: `${params.model}-resolved` } : {}) })
+      const model = process.env.NESSIE_SCRIPTED_RESOLVED_MODEL ?? (params.model ? `${params.model}-resolved` : undefined)
+      reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' }, model })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''
       record({ agent: 'codex', event: 'message', text: prompt, ...(params.effort ? { effort: params.effort } : {}) })

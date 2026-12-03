@@ -70,6 +70,8 @@ export type CodingSessionMeta = {
 export type CodingPermissionDenial = { tool: string; summary: string }
 
 export type CodingSessionResult = {
+  /** Resolved by the provider for the completed turn. Never copied from launch arguments. */
+  providerModel?: string
   text: string
   isError: boolean
   subtype: string

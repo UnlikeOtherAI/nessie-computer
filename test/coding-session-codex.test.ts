@@ -150,7 +150,8 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
       control: createCodingProcessControl(process.platform, {
         jobHelper: process.platform === 'win32' ? codingJobHelper() : undefined,
       }),
-      env: { ...process.env, NESSIE_SCRIPTED_RECORD_DIR: dir, NESSIE_SCRIPTED_TURN_START_DELAY_MS: '150' },
+      env: { ...process.env, NESSIE_SCRIPTED_RECORD_DIR: dir, NESSIE_SCRIPTED_TURN_START_DELAY_MS: '150',
+        NESSIE_SCRIPTED_RESOLVED_MODEL: 'gpt-6.2-sol' },
       folder: dir, roots: [dir], paths, projector,
       // Slow, so the gap between one turn's exit and the next turn's spawn is wide.
       stillOwner: () => new Promise((settle) => { setTimeout(() => settle(true), 300) }),
@@ -177,6 +178,7 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
     await driver.send('second', 'u-2')
     await waitUntil(async () => (state.turn === 3 && state.status === 'waiting_for_input' ? true : undefined), 40_000, 'three turns')
     assert.deepEqual(observed, [{ running: true, busy: true }])
+    assert.equal(state.lastResult?.providerModel, 'gpt-6.2-sol')
     const lines = (await readFile(join(dir, 'agents.jsonl'), 'utf8')).split('\n').filter(Boolean)
       .map((line) => JSON.parse(line) as { event: string; pid: number })
     assert.equal(lines.filter((entry) => entry.event === 'start').length, 1, 'one app-server serves every turn')

@@ -310,11 +310,16 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
     const origin = record(event.origin) && typeof event.origin.kind === 'string' ? projector.line(event.origin.kind, 40) : undefined
     const errors = event.is_error === true && Array.isArray(event.errors)
       ? event.errors.filter((value): value is string => typeof value === 'string').slice(0, 5).join('\n') : undefined
+    const models = record(event.modelUsage) ? Object.entries(event.modelUsage).filter(([, usage]) =>
+      record(usage) && typeof usage.outputTokens === 'number' && usage.outputTokens > 0).map(([model]) => model) : []
+    const confirmed = event.subtype === 'success' && event.is_error === false && models.length === 1
+      && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(models[0]!)
     const result: CodingSessionResult = {
       text: projector.text(errors, CODING_EVENT_LIMITS.result)
         || projector.text(event.result, CODING_EVENT_LIMITS.result),
       isError: event.is_error === true,
       subtype: projector.line(event.subtype, 60) || 'unknown',
+      ...(confirmed ? { providerModel: models[0] } : {}),
       ...(typeof event.num_turns === 'number' ? { turns: event.num_turns } : {}),
       ...(costUsd === undefined ? {} : { costUsd }),
       ...(typeof event.duration_ms === 'number' ? { durationMs: event.duration_ms } : {}),
