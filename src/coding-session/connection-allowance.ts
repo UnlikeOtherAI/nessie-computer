@@ -14,7 +14,9 @@ const comparableWindows = (reading: ExecutorSubscription, now: number) => {
     const known = reading.provider === 'codex' ? /^codex:(primary|secondary)$/u.test(window.id)
       : reading.provider === 'claude' && ['five_hour', 'seven_day'].includes(window.id)
     if (!known || !window.durationMinutes || !window.resetsAt || !(Date.parse(window.resetsAt) > now)
-      || !Number.isFinite(window.remainingPercent) || window.remainingPercent < 0 || window.remainingPercent > 100) return undefined
+      || !Number.isFinite(window.remainingPercent) || window.remainingPercent < 0 || window.remainingPercent > 100) {
+      return undefined
+    }
     const key = JSON.stringify([reading.provider, reading.plan, window.id, window.kind, window.durationMinutes])
     if (windows.has(key)) return undefined
     windows.set(key, window.remainingPercent)

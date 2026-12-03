@@ -1,7 +1,8 @@
 import { homedir } from 'node:os'
 import {
   CodingModelIdSchema, ExecutorCodingModelSchema, ExecutorCodingEffortSchema,
-  type ExecutorCodingModel, type ExecutorCodingModelCatalog, type ExecutorCodingProviderCatalog, type ExecutorSubscription,
+  type ExecutorCodingModel, type ExecutorCodingModelCatalog, type ExecutorCodingProviderCatalog,
+  type ExecutorSubscription,
 } from '@nessie/executor-protocol'
 import { probeClaudeAccount } from '../provider-process/claude-account.js'
 import { CodexRpc } from '../provider-process/codex-rpc.js'
@@ -133,8 +134,12 @@ export const readProviderCatalog = async (
     const account: unknown = JSON.parse(status.stdout)
     if (!record(account) || typeof account.loggedIn !== 'boolean') return UNKNOWN
     if (!account.loggedIn) return { status: 'unavailable', reason: 'signed_out' }
-    if (configured.accountProfiles && (account.apiProvider !== 'firstParty' || account.authMethod !== 'claude.ai')) return UNKNOWN
-    const { initialization, usage } = await probeClaudeAccount(program, env, { prefix, usage: !!observe, isolateMcp: true })
+    if (configured.accountProfiles && (account.apiProvider !== 'firstParty' || account.authMethod !== 'claude.ai')) {
+      return UNKNOWN
+    }
+    const { initialization, usage } = await probeClaudeAccount(program, env, {
+      prefix, usage: !!observe, isolateMcp: true,
+    })
     if (observe) {
       const reading = claudeSubscription(initialization, usage, checkedAt,
         typeof account.orgId === 'string' ? account.orgId : undefined)
@@ -168,15 +173,20 @@ export const readProviderCatalog = async (
 const profileCatalog = async (agent: Agent, configured: CodingAgentConfig, env: NodeJS.ProcessEnv) => {
   if (!configured.accountProfiles) return readProviderCatalog(agent, configured, env)
   const profiles = await codingProfiles(agent, configured.accountProfiles, env)
-  const catalogs = await Promise.all(profiles.map(profile => readProviderCatalog(agent, configured, profile.env).catch(() => UNKNOWN)))
+  const catalogs = await Promise.all(profiles.map(profile =>
+    readProviderCatalog(agent, configured, profile.env).catch(() => UNKNOWN)))
   const listed = catalogs.filter(catalog => catalog.status === 'listed')
-  if (!listed.length) return catalogs.length && catalogs.every(catalog => catalog.status === 'unavailable') ? catalogs[0]! : UNKNOWN
+  if (!listed.length) {
+    return catalogs.length && catalogs.every(catalog => catalog.status === 'unavailable') ? catalogs[0]! : UNKNOWN
+  }
   const rows = new Map<string, ExecutorCodingModel>()
   const defaults = listed.map(catalog => catalog.models.find(row => row.isDefault)?.id)
   for (const catalog of listed) for (const row of catalog.models) {
     const prior = rows.get(row.id)
     const efforts = new Map((prior?.efforts ?? []).map(effort => [effort.level, effort]))
-    for (const effort of row.efforts ?? []) if (efforts.get(effort.level)?.selectable !== true) efforts.set(effort.level, effort)
+    for (const effort of row.efforts ?? []) {
+      if (efforts.get(effort.level)?.selectable !== true) efforts.set(effort.level, effort)
+    }
     rows.set(row.id, { ...row, selectable: !!prior?.selectable || row.selectable,
       resolvedModel: prior && prior.resolvedModel !== row.resolvedModel ? undefined : row.resolvedModel,
       isDefault: defaults.every(id => id === row.id), efforts: [...efforts.values()] })

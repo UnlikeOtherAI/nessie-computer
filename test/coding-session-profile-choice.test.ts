@@ -47,8 +47,12 @@ test('a managed start ranks eligible profiles on the computer and keeps its conn
   }
   await Promise.all([setUsage(0, 80), setUsage(1, 20), setUsage(2, 0)])
   const harness = await createCodingHarness({ reviewedDigest: true,
-    codingSessions: { agents: { codex: { command: [process.execPath, entry], discoverModels: true, accountProfiles: profiles } } },
-    agentEnv: { inheritUserSession: false, set: { NESSIE_SCRIPTED_PROFILES: '1', OPENAI_API_KEY: '', CODEX_API_KEY: '' } } })
+    codingSessions: { agents: { codex: {
+      command: [process.execPath, entry], discoverModels: true, accountProfiles: profiles,
+    } } },
+    agentEnv: { inheritUserSession: false, set: {
+      NESSIE_SCRIPTED_PROFILES: '1', OPENAI_API_KEY: '', CODEX_API_KEY: '',
+    } } })
   try {
     const listed = await harness.call('session_list', {})
     assert.match(JSON.stringify(listed.body), /role-model/u)
@@ -62,7 +66,8 @@ test('a managed start ranks eligible profiles on the computer and keeps its conn
     assert.equal(first.resolvedModel, 'role-model-resolved')
     await Promise.all([setUsage(0, 1), setUsage(1, 99)])
     assert.equal((await harness.call('session_send', { sessionId, message: 'Follow-up' })).ok, true)
-    const second = await harness.waitForStatus(sessionId, body => body.status === 'waiting_for_input' && body.turn === 2)
+    const second = await harness.waitForStatus(sessionId, body =>
+      body.status === 'waiting_for_input' && body.turn === 2)
     assert.equal(second.resolvedModel, 'role-model-resolved')
     const connections = (await harness.agents()).filter(row => row.event === 'profile-thread')
     assert.deepEqual(connections.map(row => row.name), ['fixture-second'])
@@ -74,7 +79,8 @@ test('a managed start ranks eligible profiles on the computer and keeps its conn
       effort: 'high', prompt: 'A comparison has incomplete readings' })
     assert.equal(uncertain.body.connectionSelection, 'unknown')
     await setUsage(1, 10, 'reconnected-login')
-    assert.equal((await harness.call('session_send', { sessionId, message: 'Do not forward to another login' })).ok, true)
+    const rejected = await harness.call('session_send', { sessionId, message: 'Do not forward to another login' })
+    assert.equal(rejected.ok, true)
     const stopped = await harness.waitForStatus(sessionId, body => body.reason === 'agent_connection_changed')
     assert.equal(stopped.turn, 2)
     assert.doesNotMatch(harness.outputs.join('\n'), /fixture-(?:first|second|other)|remainingPercent|@example\.test/u)

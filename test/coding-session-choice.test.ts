@@ -32,7 +32,9 @@ test('CLI profile directories are reviewed locally and never published in capabi
   assert.notEqual(digest, codingSessionsConfigDigest(single))
   assert.deepEqual(normalizeCodingSessionsConfig({ codingSessions: codingSessionsConfigInput(pool) }), pool)
   assert.doesNotMatch(JSON.stringify(codingSessionsFacts(pool, digest)), /private-home|accountProfiles/u)
-  assert.throws(() => normalizeCodingSessionsConfig(file({ codex: { command: ['codex'], accountProfiles: ['relative'] } })))
+  assert.throws(() => normalizeCodingSessionsConfig(file({
+    codex: { command: ['codex'], accountProfiles: ['relative'] },
+  })))
 })
 
 test('a file that names no models or efforts keeps the digest it was reviewed with', () => {
