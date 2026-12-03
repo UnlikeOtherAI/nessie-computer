@@ -145,7 +145,7 @@ test('update drain ignores a full external page and sees a retained host consume
   const sample = await list({})
   assert.equal((sample.sessions as typeof native).length, 32)
   assert.ok((sample.sessions as typeof native).every(row => row.origin === 'external'))
-  assert.equal(sample.complete, false)
+  assert.equal(sample.verifiedScanComplete, false)
   assert.equal(await idle(), true)
   assert.equal(discovery.mock.callCount(), 1, 'drain needs only the managed registry')
 
