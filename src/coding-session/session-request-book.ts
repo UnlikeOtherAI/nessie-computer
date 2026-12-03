@@ -37,7 +37,7 @@ export type HostAnswer = Omit<ExecutorSessionAnswer, 'secret'> & { secretSaved?:
 
 export type SessionRequestResponder = {
   /** Verify the selected principal on the provider that opened this ticket question. */
-  verifyTicketPrincipal?: (effect?: SessionEffectAuthority) => Promise<void>
+  verifyTicketPrincipal?: (requestId: string, effect?: SessionEffectAuthority) => Promise<void>
   answer: (answer: HostAnswer, effect?: SessionEffectAuthority) => void | Promise<void>
   /** The request ended unanswered; the provider is told so if it still listens. */
   withdraw: (status: 'cancelled' | 'expired', reason: string) => void | Promise<void>
@@ -53,7 +53,12 @@ export const answerProblem = (
   secret: 'secret' in answer && answer.secret !== undefined || 'secretSaved' in answer && answer.secretSaved === true,
 })
 
-type Entry = { request: ExecutorSessionRequest; responder?: SessionRequestResponder; settled: number; writingTicketAnswer?: true }
+type Entry = {
+  request: ExecutorSessionRequest
+  responder?: SessionRequestResponder
+  settled: number
+  writingTicketAnswer?: true
+}
 
 export class SessionRequestBook {
   #entries: Entry[] = []
@@ -108,7 +113,7 @@ export class SessionRequestBook {
     effect?.assertLive()
     try {
       if (!entry.responder?.verifyTicketPrincipal) throw new AgentStartError('agent_connection_unverified')
-      await entry.responder.verifyTicketPrincipal(effect)
+      await entry.responder.verifyTicketPrincipal(answer.requestId, effect)
     } catch (error) {
       if (entry.request.status !== 'pending' || entry.writingTicketAnswer) return 'request_not_pending'
       const reason = error instanceof AgentStartError && error.reason === 'agent_connection_changed'

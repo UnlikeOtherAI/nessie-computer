@@ -42,7 +42,8 @@ const profiledQuestionHarness = async (t: TestContext, agent: 'claude' | 'codex'
     command = [executable]
   }
   return createCodingHarness({ reviewedDigest: true, ownerRequests: true,
-    codingSessions: { ticketQuestions: true, agents: { [agent]: { command, accountProfiles: [profile], discoverModels: true } } },
+    codingSessions: { ticketQuestions: true,
+      agents: { [agent]: { command, accountProfiles: [profile], discoverModels: true } } },
     agentEnv: { inheritUserSession: false, set: { NESSIE_SCRIPTED_PROFILES: '1' } },
   })
 }
@@ -213,7 +214,8 @@ for (const agent of ['claude', 'codex'] as const) {
           const after = await status()
           assert.equal(after.reason, reason)
           assert.deepEqual(after.inputReceipts, [])
-          const frames = (await harness.agents()).filter(e => e.sessionId === original.agentSessionId && e.providerRequestId === question.providerRequestId)
+          const frames = (await harness.agents()).filter(e =>
+            e.sessionId === original.agentSessionId && e.providerRequestId === question.providerRequestId)
           assert.deepEqual(frames.map(e => e.event), ['provider-question'])
           assert.doesNotMatch(JSON.stringify(after), /original-organization|another-organization|@example\.com/u)
           await harness.call('session_close', { sessionId }, { owner: OWNER })

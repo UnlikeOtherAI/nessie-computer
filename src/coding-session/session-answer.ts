@@ -68,6 +68,7 @@ export const ticketQuestionWriteOutcome = async (
   paths: CodingSessionPaths, inputId: string, requestId: string, turn: number,
 ): Promise<'written' | 'stale' | 'uncertain' | 'in_progress'> => {
   const deadline = Date.now() + 3_000
+  let answered = false
   do {
     const state = await readJson<CodingSessionState>(paths.state)
     if (state?.inputReceipts?.some(row => row.kind === 'question_reply_written'
@@ -75,9 +76,11 @@ export const ticketQuestionWriteOutcome = async (
     const request = (await readSessionRequests(paths, true)).find(row => row.id === requestId)
     if (request?.reason === 'delivery_unknown') return 'uncertain'
     if (request?.status === 'expired' || request?.status === 'cancelled') return 'stale'
+    if (request?.status === 'answered') answered = true
     await delay(100)
   } while (Date.now() < deadline)
-  return 'in_progress'
+  // A settled request without this input's retained write receipt cannot advance on a retry.
+  return answered ? 'uncertain' : 'in_progress'
 }
 
 const writerGone = (claim: Claim, now = Date.now()): boolean => {

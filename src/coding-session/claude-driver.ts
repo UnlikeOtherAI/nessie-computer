@@ -124,9 +124,11 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       return
     }
     const opened = context.requests.open(plan.draft, {
-      verifyTicketPrincipal: async () => {
+      verifyTicketPrincipal: async requestId => {
         if (!asker || asker !== verifiedAgent || !await context.verifyProfileOrganization?.()
-          || agent !== asker || !asker.alive()) throw new AgentStartError('agent_connection_unverified')
+          || agent !== asker || !asker.alive() || asked.get(prompt.requestId) !== requestId) {
+          throw new AgentStartError('agent_connection_unverified')
+        }
       },
       answer: async (answer, effect) => {
         asked.delete(prompt.requestId)

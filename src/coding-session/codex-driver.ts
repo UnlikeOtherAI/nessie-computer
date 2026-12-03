@@ -163,13 +163,15 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     if (plan.kind === 'reply') { await connection.respond(request.id, plan.result); return }
     if (plan.kind === 'unsupported') return connection.respondError(request.id, 'This client does not serve that request.')
     const opened = context.requests.open(plan.draft, {
-      verifyTicketPrincipal: async effect => {
+      verifyTicketPrincipal: async (requestId, effect) => {
         if (!context.profileIdentity || threadProvider !== 'openai' || rpc !== connection) {
           throw new AgentStartError('agent_connection_unverified')
         }
         checkPrincipal(await readIdentity(connection, effect))
-        if (rpc !== connection || !agent?.alive() || !turnActive || request.params.threadId !== threadId
-          || request.params.turnId !== turnId) throw new AgentStartError('agent_connection_unverified')
+        if (rpc !== connection || asked.get(request.id) !== requestId || !agent?.alive() || !turnActive
+          || request.params.threadId !== threadId || request.params.turnId !== turnId) {
+          throw new AgentStartError('agent_connection_unverified')
+        }
       },
       answer: async (answer, effect) => {
         effect?.assertLive()

@@ -47,7 +47,8 @@ test('ticket writes require proof, retain the original waiter, and publish answe
   const written = Promise.withResolvers<void>()
   const started = Promise.withResolvers<void>()
   let writes = 0
-  const live = book.open(oneQuestion, { verifyTicketPrincipal: async () => undefined,
+  const checked: string[] = []
+  const live = book.open(oneQuestion, { verifyTicketPrincipal: async id => { checked.push(id) },
     answer: () => { writes++; started.resolve(); return written.promise }, withdraw: unexpectedWrite })!
   const answer = { requestId: live.id, answers }
   const pending = book.answerTicketQuestion(answer)
@@ -60,6 +61,13 @@ test('ticket writes require proof, retain the original waiter, and publish answe
   assert.equal(await pending, undefined)
   assert.equal(book.get(live.id)?.status, 'answered')
   assert.equal(writes, 1)
+  assert.deepEqual(checked, [live.id])
+
+  const uncertain = book.open(oneQuestion, { verifyTicketPrincipal: async () => undefined,
+    answer: async () => { throw new Error('write acknowledgement lost') }, withdraw: unexpectedWrite })!
+  assert.equal(await book.answerTicketQuestion({ requestId: uncertain.id, answers }), 'delivery_unknown')
+  assert.equal(book.get(uncertain.id)?.reason, 'delivery_unknown')
+  assert.equal(await book.answerTicketQuestion({ requestId: uncertain.id, answers }), 'request_not_pending')
 })
 
 test('an answer must fit its request: pending, answerable, and of its own shape', () => {

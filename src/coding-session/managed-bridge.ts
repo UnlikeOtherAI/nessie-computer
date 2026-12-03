@@ -548,6 +548,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
           const row = rows.find(r => r.requestId === fields.requestId
             && r.providerRequestId === fields.providerRequestId)
           if (!row || !Array.isArray(fields.answers)) return invalidArguments('No matching ordinary provider question or answers.')
+          if (row.reason === 'delivery_unknown') throw new CodingBridgeError('coding_session_question_uncertain',
+            'The original answer delivery is uncertain. Check its receipt in this session.')
           if (row.status === 'expired' || row.status === 'cancelled') throw new CodingBridgeError(
             'coding_session_question_stale', 'The original provider request is no longer pending. Read status for its outcome.')
           const outcome = await answerSessionRequest({
@@ -559,7 +561,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
             folder: async () => invalidArguments('Ticket questions have no file destination.'), ensureHost: async () => {} })
           const write = outcome.state === 'accepted'
             ? await ticketQuestionWriteOutcome(paths, commandId, row.requestId, row.turn) : undefined
-          if (write === 'stale') throw new CodingBridgeError(
+          if (write === 'stale' || outcome.code === 'request_not_pending') throw new CodingBridgeError(
             'coding_session_question_stale', 'The original provider request is no longer pending. Read status for its outcome.')
           if (write === 'in_progress' || outcome.code === 'answer_in_progress') throw new CodingBridgeError('coding_session_question_in_progress',
             'The original answer is still being delivered. Read this session for its receipt.')

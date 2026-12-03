@@ -129,8 +129,8 @@ const fixtureProfile = directory => {
 if (argv[0] === 'auth' && argv[1] === 'status') {
   const loggedIn = process.env.NESSIE_SCRIPTED_LOGGED_OUT !== '1'
   const profile = fixtureProfile(process.env.CLAUDE_CONFIG_DIR)
-  const status = profile ? { loggedIn, apiProvider: 'firstParty', authMethod: 'claude.ai',
-    email: 'person@example.com', orgName: 'Private Org', orgId: profile.name } : { loggedIn, email: 'person@example.com', orgName: 'Private Org' }
+  const status = { loggedIn, email: 'person@example.com', orgName: 'Private Org',
+    ...(profile ? { apiProvider: 'firstParty', authMethod: 'claude.ai', orgId: profile.name } : {}) }
   process.stdout.write(JSON.stringify(status) + '\n')
   process.exit(loggedIn ? 0 : 1)
 }
