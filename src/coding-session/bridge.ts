@@ -54,14 +54,16 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         const result = await managed.call(tool, {}, meta)
         const native = project(await existing.inventory())
         const rows = [...(result.sessions as Record<string, unknown>[]), ...native]
-        inventory = { id: randomUUID(), observedAt: new Date().toISOString(), complete: result.complete === true && existing.inventoryIsComplete() && rows.length < 5000,
+        inventory = { id: randomUUID(), observedAt: new Date().toISOString(),
+          complete: result.complete === true && existing.inventoryIsComplete() && rows.length < 5000,
           sessions: openFirst(rows, 5000) }
       }
       const offset = cursor?.[1] === inventory.id ? Math.min(5000, Number(cursor[2])) : 0
       const sessions = inventory.sessions.slice(offset, offset + 32)
       const end = offset + sessions.length >= inventory.sessions.length
       const complete = end && inventory.complete
-      return { sessions, inventory: { id: inventory.id, observedAt: inventory.observedAt, complete, scanComplete: inventory.complete },
+      return { sessions, inventory: { id: inventory.id, observedAt: inventory.observedAt, complete,
+        scanComplete: inventory.complete },
         nextCursor: end ? null : `${inventory.id}:${offset + sessions.length}` }
     }
     if (tool === 'session_list_all') {

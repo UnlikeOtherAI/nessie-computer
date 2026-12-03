@@ -64,7 +64,8 @@ const statusForServer = async (
     const [open, models] = await Promise.all([
       codingSessions().catch(() => undefined), codingModelCatalog?.().catch(() => undefined),
     ])
-    return { ...base, ...(open === undefined ? {} : { codingSessions: open.sessions, codingSessionsComplete: open.complete }),
+    return { ...base,
+      ...(open === undefined ? {} : { codingSessions: open.sessions, codingSessionsComplete: open.complete }),
       ...(models === undefined ? {} : { codingModelCatalog: models }) }
   }
   if (spec.name !== EXECUTOR_KELPIE_MCP_SERVER_NAME) return base

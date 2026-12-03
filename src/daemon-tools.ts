@@ -70,7 +70,8 @@ const buildDaemonTools = (
   const localMcp = createLocalMcpReporter(servers, mcpSessions, {
     codingSessions: codingBridge.report, codingModelCatalog: codingBridge.modelCatalog,
   })
-  const relayScreens = createSessionViewRelay(codingBridge, ownerRequestsGate.understood, ownerRequestsGate.holdReports, readsScanProof)
+  const relayScreens = createSessionViewRelay(codingBridge, ownerRequestsGate.understood,
+    ownerRequestsGate.holdReports, readsScanProof)
   void localMcp.refresh().catch(() => undefined)
   return { servers, mcpSessions, codingBridge, localMcp, relayScreens }
 }
@@ -111,7 +112,8 @@ export const createDaemonToolbox = (input: {
   const build = (): DaemonTools => {
     const built = ++generation
     void saveStatus?.([])
-    return buildDaemonTools(input.live.view, input.commandRules, input.ownerRequestsGate, input.readsScanProof ?? (() => false), connection, input.runtime,
+    return buildDaemonTools(input.live.view, input.commandRules, input.ownerRequestsGate,
+      input.readsScanProof ?? (() => false), connection, input.runtime,
       saveStatus && ((apps) => { if (built === generation) void saveStatus(apps) }))
   }
   let key = daemonToolsKey(input.live.current)

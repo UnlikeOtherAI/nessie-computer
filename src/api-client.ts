@@ -80,7 +80,8 @@ export type ExecutorApiClient = {
     input: { connectionEpoch: string; executorId: string; observedAt: string; signature: string;
       software?: ExecutorSoftwareStatus; monitorVersion?: 1 },
   ) => Promise<{
-    connectionEpoch: string; status: string; codingScanProof?: true; codingSessionClose?: unknown; existingSessionsAllowed?: boolean;
+    connectionEpoch: string; status: string; codingScanProof?: true; codingSessionClose?: unknown;
+    existingSessionsAllowed?: boolean;
     softwareUpdateRequest?: ExecutorSoftwareUpdateRequest; monitorRequest?: unknown; imessage?: unknown
     imessageOutbox?: unknown
   }>
