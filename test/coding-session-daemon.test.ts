@@ -164,7 +164,7 @@ test('a ticket context is part of the owner key, and without one the key is the 
   const args = { server: 'coding-sessions', tool: 'echo', arguments: {} }
   try {
     const withContext = echoOf(await run('command-t1', { args, owner: { agentId, actorUserId, contextId }, runId }))
-    assert.deepEqual(withContext.meta, { 'nessie/command': 'command-t1', 'nessie/owner': ticket,
+    assert.deepEqual(withContext.meta, { 'nessie/command': 'command-t1', 'nessie/owner': ticket, 'nessie/local-ticket': true,
       'nessie/command-rules': rules, 'nessie/session-pairing-source': pairingSource })
     const without = echoOf(await run('command-t2', { args, owner: { agentId, actorUserId }, runId }))
     assert.deepEqual(without.meta, { 'nessie/command': 'command-t2', 'nessie/owner': plain,
