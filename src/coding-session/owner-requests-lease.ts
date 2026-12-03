@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 
-import { readJson, writeJsonAtomic } from './session-files.js'
+import { ensureCodingStateDir, readJson, writeJsonAtomic } from './session-files.js'
 
 /**
  * Whether a session host may put a provider's prompt to its owner, as the
@@ -33,7 +33,18 @@ export const ownerRequestsLeaseWriter = (stateDir: string) => {
   let writes: Promise<void> = Promise.resolve()
   return (live: boolean): Promise<void> => {
     const lease: Lease = { expiresAt: live ? Date.now() + LEASE_MS : 0 }
-    writes = writes.catch(() => undefined).then(() => writeJsonAtomic(pathOf(stateDir), lease))
+    writes = writes.catch(() => undefined).then(async () => {
+      try {
+        await writeJsonAtomic(pathOf(stateDir), lease)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        // The daemon may hear ready before the first bridge starts. An absent directory has no lease to end.
+        if (live) {
+          await ensureCodingStateDir(stateDir)
+          await writeJsonAtomic(pathOf(stateDir), lease)
+        }
+      }
+    })
     return writes
   }
 }

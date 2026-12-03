@@ -139,10 +139,10 @@ export type CodingSessionsDaemon = {
   closeAll: (reason: string) => Promise<void>
   /** A failed poll, heartbeat or claim: closes only when the failure is definitive or has lasted. */
   connectionFailed: (reason: string, error: unknown) => Promise<void>
-  /** A heartbeat the API accepted. */
-  connectionHealthy: (existingSessionsAllowed?: boolean) => void
+  /** A heartbeat the API accepted. The returned promise settles after publishing the owner-request lease. */
+  connectionHealthy: (existingSessionsAllowed?: boolean) => Promise<void>
   /** Nessie's reading of requests may have changed (the doorbell said `ready`): tells the hosts at once. */
-  ownerRequestsChanged: () => void
+  ownerRequestsChanged: () => Promise<void>
   /**
    * The control plane's instructions from a heartbeat response, plus any an
    * earlier heartbeat could not carry out; anything malformed is ignored.
@@ -207,15 +207,18 @@ export const createCodingSessionsDaemon = (input: {
     ? existingAuthorityWriter(dirname(bridgeConfig)) : async () => undefined
   const writeOwnerRequests = bridgeStateDir ? ownerRequestsLeaseWriter(bridgeStateDir) : async () => undefined
   const ownerRequests = (): boolean => input.facts?.ownerAnswers === true && input.serverReadsRequests?.() === true
-  const tellHosts = (live: boolean): void => { void writeOwnerRequests(live).catch(() => undefined) }
-  // An earlier daemon's lease says nothing about the Nessie this one will meet.
-  if (bridgeStateDir) tellHosts(false)
   const log = input.log ?? ((message: string) => { console.error(`[nessie-executor] ${message}`) })
+  const tellHosts = (live: boolean): Promise<void> => writeOwnerRequests(live).catch(() => {
+    log('could not update the coding-session owner-request lease')
+  })
+  // An earlier daemon's lease says nothing about the Nessie this one will meet.
+  if (bridgeStateDir) void tellHosts(false)
   const owners = new Set<string>()
   let earlierSessionsMayExist = bridge !== undefined
   let queue: Promise<unknown> = Promise.resolve()
   const now = input.now ?? Date.now
   let failingSince: number | undefined
+  let failedEpoch: string | undefined
   const pending = new Map<string, ExecutorCodingSessionClose>()
 
   // Serialised, so a poll failure and a heartbeat failure in the same second
@@ -349,21 +352,24 @@ export const createCodingSessionsDaemon = (input: {
     connectionFailed: async (reason, error) => {
       const code = (error as { code?: unknown } | undefined)?.code
       failingSince ??= now()
+      failedEpoch = input.connectionEpoch?.()
       // A reconnect may meet a different Nessie; until it says `ready`, prompts are turned down.
-      tellHosts(false)
+      const withdrawal = tellHosts(false)
       if (typeof code === 'string' && DEFINITIVE_FAILURES.has(code)) {
         await writeAuthority(false)
         await closeAll(reason)
       } else if (now() - failingSince >= DISCONNECT_CLOSE_MS) {
         await closeAll('connection_lost')
       }
+      await withdrawal
     },
     connectionHealthy: (existingSessionsAllowed = false) => {
       failingSince = undefined
       void writeAuthority(existingSessionsAllowed).catch(() => undefined)
-      tellHosts(ownerRequests())
+      return tellHosts(ownerRequests())
     },
-    ownerRequestsChanged: () => tellHosts(ownerRequests()),
+    ownerRequestsChanged: () => tellHosts(ownerRequests()
+      && (failingSince === undefined || input.connectionEpoch?.() !== failedEpoch)),
     close: (instructions) => serially(async () => {
       if (!bridge) return
       // The heartbeat lists every close the API still has open, and absent
