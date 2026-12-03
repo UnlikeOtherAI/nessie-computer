@@ -116,6 +116,21 @@ computer reports them. Nessie Computer checks the list again before starting
 work. A CLI may serve a cached list or require additional account access when
 a turn begins. A failed or missing catalog leaves availability unknown.
 
+To use several existing sign-ins for the same coding agent, set its optional
+`accountProfiles` to an ordered list of up to four absolute CLI profile
+directories in the same local `configure` file. Use already signed-in Codex
+homes or Claude configuration directories. Saving this setting changes the
+configuration digest the owner reviews. Computers with no list keep their
+configured sign-in.
+
+At start, the computer checks which profiles offer the requested model and
+effort. It compares fresh provider-reported remaining percentages when the
+plan and allowance windows match. A profile must have at least as much left
+in every window to win. Ties and unknown comparisons use the first eligible
+profile in the owner's order. The session keeps its chosen profile on
+follow-ups and resume. If its login changes, the computer stops before
+sending the next prompt. Paths, account names and balances stay local.
+
 ## Who decides what
 
 | Decided on this computer (Nessie Computer) | Decided in Nessie |

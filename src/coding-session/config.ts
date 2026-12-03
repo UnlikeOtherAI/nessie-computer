@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, normalize } from 'node:path'
 
 import {
   canonicalExecutorJson,
@@ -50,6 +50,8 @@ export type CodingAgentConfig = {
   models?: string[]
   /** The owner explicitly permits provider-advertised choices when no list is set. */
   discoverModels?: true
+  /** Owner-listed, already signed-in CLI homes, in fallback order. Paths never enter the tool schema. */
+  accountProfiles?: string[]
   /** The thinking efforts a session's start may choose; `DEFAULT_CODING_EFFORTS` when unset. */
   efforts?: CodingEffort[]
 }
@@ -178,9 +180,9 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
   if (!record(value)) return refuse(`${where} must be an object.`)
   onlyKeys(value, name === 'claude'
     ? ['command', 'args', 'permissionMode', 'allowedTools', 'disallowedTools',
-      'model', 'models', 'efforts', 'discoverModels']
+      'model', 'models', 'efforts', 'discoverModels', 'accountProfiles']
     : name === 'terminal' ? ['command', 'args']
-      : ['command', 'args', 'model', 'models', 'efforts', 'discoverModels'], where)
+      : ['command', 'args', 'model', 'models', 'efforts', 'discoverModels', 'accountProfiles'], where)
   const command = stringList(value.command, `${where}.command`, 8, 4_096)
   if (command.length === 0) refuse(`${where}.command names the program to run.`)
   // Fixed npm .cmd forwarders resolve to an executable at launch; arbitrary shell scripts do not.
@@ -209,6 +211,12 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
     refuse(`${where}.discoverModels must be true or false.`)
   }
   const choices = name === 'terminal' ? {} : agentChoiceLists(name, value, where)
+  const accountProfiles = value.accountProfiles === undefined ? undefined
+    : stringList(value.accountProfiles, `${where}.accountProfiles`, 4, 4_096).map(directory => normalize(directory))
+  if (accountProfiles && (!accountProfiles.length || accountProfiles.some(directory => !isAbsolute(directory))
+    || new Set(accountProfiles).size !== accountProfiles.length)) {
+    refuse(`${where}.accountProfiles must name distinct absolute CLI profile directories.`)
+  }
   return {
     command,
     args,
@@ -217,6 +225,7 @@ const agentConfig = (name: CodingAgentName, value: unknown): CodingAgentConfig =
     disallowedTools: stringList(value.disallowedTools, `${where}.disallowedTools`, 64, 200),
     ...(value.model === undefined ? {} : { model: value.model as string }),
     ...(value.discoverModels === true ? { discoverModels: true } : {}),
+    ...(accountProfiles ? { accountProfiles } : {}),
     ...choices,
   }
 }
@@ -391,6 +400,7 @@ export const codingSessionsConfigInput = (config: CodingSessionsConfig): unknown
     ...(agent.model !== undefined ? { model: agent.model } : {}),
     ...(agent.models !== undefined ? { models: agent.models } : {}),
     ...(agent.discoverModels === true ? { discoverModels: true } : {}),
+    ...(agent.accountProfiles ? { accountProfiles: agent.accountProfiles } : {}),
     ...(agent.efforts !== undefined ? { efforts: agent.efforts } : {}),
   }])),
 })

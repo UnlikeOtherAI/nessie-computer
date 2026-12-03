@@ -133,6 +133,8 @@ if (argv[0] === 'login' && argv[1] === 'status') {
 
 if (argv.includes('app-server')) {
   // ---- Codex: one app-server per session, JSON-RPC over stdio. ----
+  const profile = process.env.NESSIE_SCRIPTED_PROFILES === '1'
+    ? JSON.parse(readFileSync(join(process.env.CODEX_HOME, 'fixture.json'), 'utf8')) : undefined
   record({ agent: 'codex', event: 'start', cwd: process.cwd() })
   process.on('exit', () => record({ agent: 'codex', event: 'exit' }))
   let threadId
@@ -218,16 +220,23 @@ if (argv.includes('app-server')) {
     }
     const { id, method, params = {} } = message
     if (method === 'initialize') reply(id, { userAgent: 'scripted' })
+    else if (profile && method === 'model/list') reply(id, { nextCursor: null,
+      data: [{ model: profile.model, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] })
+    else if (profile && method === 'account/rateLimits/read') reply(id, { accountId: profile.name,
+      rateLimits: { planType: 'pro', primary: { usedPercent: profile.used, windowDurationMins: 300,
+        resetsAt: Math.floor(Date.now() / 1000) + 3_600 } } })
     else if (method === 'account/read') {
       const account = process.env.NESSIE_SCRIPTED_CODEX_ACCOUNT_EMPTY === '1' ? null
         : { type: 'chatgpt', email: 'person@example.com', workspaceName: 'My Personal Workspace', planType: 'pro' }
-      reply(id, { account, requiresOpenaiAuth: true })
+      reply(id, { account: profile ? { type: 'chatgpt', email: `${profile.name}@example.test`, planType: 'pro' } : account,
+        requiresOpenaiAuth: true })
     }
     else if (method === 'thread/start' || method === 'thread/resume') {
       if (process.env.NESSIE_SCRIPTED_CODEX_SIGNED_OUT === '1') {
         return send({ id, error: { code: -32600, message: 'Not logged in' } })
       }
       threadId = method === 'thread/resume' ? params.threadId : randomUUID()
+      if (profile) record({ event: 'profile-thread', name: profile.name, threadId, method })
       config = params.config ?? {}
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
         approvalPolicy: params.approvalPolicy, configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })

@@ -64,6 +64,7 @@ export type CodingSessionMeta = {
   /** The thinking effort this session's start chose from the owner's list; absent for the CLI's own default. */
   effort?: import('@nessie/executor-protocol').ExecutorCodingEffort
   selectionReason?: string
+  profilePin?: import('./profile-choice.js').CodingProfilePin
 }
 
 export type CodingPermissionDenial = { tool: string; summary: string }
