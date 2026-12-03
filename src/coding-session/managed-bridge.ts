@@ -514,11 +514,16 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
           if (fields.role !== 'implementer' && fields.role !== 'reviewer') invalidArguments('A ticket session role is required.')
           const { paths, meta: session } = await owned(fields.sessionId, ownerKey, authority)
           const state = await readState(paths)
-          const { hostLive } = await deriveCodingStatus(paths, state)
+          const derived = await deriveCodingStatus(paths, state)
+          const { hostLive } = derived
           const rows = ticketQuestionRows(state, await readSessionRequests(paths, hostLive))
           if (read) {
             const current = rows.find(row => row.status === 'pending') ?? rows.at(-1)
-            return { ...await status({ sessionId: session.sessionId, detail: fields.detail }, ownerKey, authority),
+            if (fields.detail !== undefined && fields.detail !== 'summary' && fields.detail !== 'events') {
+              invalidArguments('detail must be summary or events.')
+            }
+            return { ...await composeCodingStatus({ paths, meta: session, state, derived,
+              detail: fields.detail === 'events' ? 'events' : 'summary' }),
               ...(current ? { providerQuestion: current } : {}), inputReceipts: (state?.inputReceipts ?? []).slice(-6) }
           }
           const row = rows.find(r => r.requestId === fields.requestId && r.providerRequestId === fields.providerRequestId)

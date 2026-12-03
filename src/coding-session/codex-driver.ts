@@ -187,6 +187,10 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     const { notification, request } = rpc?.accept(line) ?? {}
     if (request) await serve(request)
     if (!notification) return
+    const { params } = notification
+    if (threadId && typeof params.threadId === 'string' && params.threadId !== threadId) return
+    const nativeTurn = record(params.turn) ? params.turn.id : params.turnId
+    if (turnId && typeof nativeTurn === 'string' && nativeTurn !== turnId) return
     if (notification.method === 'model/rerouted' && turnActive && notification.params.threadId === threadId
       && (turnId === undefined || notification.params.turnId === turnId)) {
       const resolvedModel = CodingModelIdSchema.safeParse(notification.params.toModel).data

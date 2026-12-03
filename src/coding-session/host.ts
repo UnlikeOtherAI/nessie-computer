@@ -150,8 +150,10 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   })
   // Only live provider callbacks may associate a later result with an input on this host.
   const confirmed = new Set<string>()
-  const receipt = (row: NonNullable<CodingSessionState['inputReceipts']>[number]): void => {
-    confirmed.add(row.inputId)
+  type InputReceipt = NonNullable<CodingSessionState['inputReceipts']>[number]
+  let answering: InputReceipt | undefined
+  const receipt = (row: InputReceipt): void => {
+    if (!row.result) confirmed.add(row.inputId)
     const rows = state.inputReceipts ?? []
     update({ inputReceipts: [...rows.filter(r => r.inputId !== row.inputId), row].slice(-16) })
   }
@@ -162,9 +164,11 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
           receipt({ inputId: message.inputId, turn: state.turn, kind: 'provider_input_seen' })
         }
       }
-      if (body.kind === 'result' && state.inputReceipts?.length) {
+      if (body.kind === 'result') {
         const result = { text: body.text.slice(0, 300), isError: body.isError }
-        update({ inputReceipts: state.inputReceipts.map(r => confirmed.has(r.inputId) && r.turn === state.turn
+        // A provider can finish while the original write is still draining its pipe.
+        if (answering?.turn === state.turn) answering.result = result
+        if (state.inputReceipts?.length) update({ inputReceipts: state.inputReceipts.map(r => confirmed.has(r.inputId) && r.turn === state.turn
           ? { ...r, result } : r) })
         confirmed.clear()
       }
@@ -368,10 +372,15 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
           || pending.status !== 'pending' || pending.questions?.some(q => q.secret)
           || !answer?.answers || answer.decision || answer.sealed || answer.secretSaved) return
       }
-      const problem = answer ? await book.answer(answer, effect) : 'answer_shape_mismatch'
-      if (!problem && ticket) receipt({ inputId: request.id.slice('answer-'.length),
-        requestId: ticket.requestId, turn: ticket.turn, kind: 'question_reply_written' })
-      if (problem) log(`an answer was not delivered: ${problem}`)
+      answering = ticket && { inputId: request.id.slice('answer-'.length),
+        requestId: ticket.requestId, turn: ticket.turn, kind: 'question_reply_written' }
+      try {
+        const problem = answer ? await book.answer(answer, effect) : 'answer_shape_mismatch'
+        if (!problem && answering) receipt(answering)
+        if (problem) log(`an answer was not delivered: ${problem}`)
+      } finally {
+        answering = undefined
+      }
     } else if (request.kind === 'close') {
       await book.withdrawAll('cancelled', 'session_closed')
       // The daemon's close carries its categorical reason; an owner's carries none.
