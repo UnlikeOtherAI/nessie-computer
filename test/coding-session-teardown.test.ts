@@ -163,7 +163,7 @@ test('a heartbeat close ends one owner\'s sessions, or one session, and the repo
       assert.equal(page?.sessions.find(row => row.sessionId === a2)?.status, proven ? 'closed' : undefined)
     }
     try {
-      for (const invalid of [{ status: 'closed' }, { ...closed, sessionId: a1 },
+      for (const invalid of [{ status: 'closed' }, { ...closed, sessionId: a1 }, { ...closed, queued: 1 },
         { ...closed, lastSeq: closed.lastSeq + 1 }, { ...closed, turnStartedAt: closed.updatedAt }]) {
         await writeFile(file, JSON.stringify(invalid))
         await checkClosure(false)
@@ -175,6 +175,14 @@ test('a heartbeat close ends one owner\'s sessions, or one session, and the repo
       await writeFile(file, saved)
     }
     await checkClosure(true)
+    const journal = join(dir, 'events.jsonl')
+    const events = await readFile(journal, 'utf8')
+    try {
+      await writeFile(journal, events + '{\n')
+      await checkClosure(false)
+    } finally {
+      await writeFile(journal, events)
+    }
     assert.equal((await harness.call('session_status', { sessionId: a1 }, { owner: OWNER_A })).body.status, 'waiting_for_input')
 
     await daemon.close([{ ownerKey: OWNER_A, reason: 'lease_ended' }])

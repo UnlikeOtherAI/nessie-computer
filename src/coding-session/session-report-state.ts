@@ -1,24 +1,39 @@
-import { stat } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 
-import { EVENT_LINE_MAX_BYTES, readEventPage } from './session-events.js'
+import { EVENT_LINE_MAX_BYTES } from './session-events.js'
 import { readJsonFile, type CodingSessionPaths } from './session-files.js'
-import type { CodingSessionMeta, CodingSessionState } from './types.js'
+import type { CodingSessionEvent, CodingSessionMeta, CodingSessionState } from './types.js'
 
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const statuses = new Set(['starting', 'working', 'waiting_for_input', 'interrupted', 'failed', 'closed'])
 
 /** The host appends each status transition before its final state flush. Read only its bounded journal tail. */
 const closedTransition = async (paths: CodingSessionPaths, state: CodingSessionState, createdAt: number) => {
-  if (state.lastSeq === 0 || state.agentIdentity !== undefined || state.turnStartedAt !== undefined) return false
-  const size = (await stat(paths.events)).size
-  const maxBytes = EVENT_LINE_MAX_BYTES * 4
-  const offset = Math.max(0, size - maxBytes)
-  const page = await readEventPage(paths, state.eventsGeneration, { generation: state.eventsGeneration, offset, seq: 0 },
-    { maxBytes, maxEvents: maxBytes })
-  if (page.more || page.events.at(-1)?.seq !== state.lastSeq) return false
-  const last = page.events.reverse().find(row => row?.kind === 'system' && row.subtype === 'status')
-  return last?.kind === 'system' && last.status === 'closed' && last.reason === state.reason
-    && count(last.seq) && last.seq > 0 && last.seq <= state.lastSeq && Date.parse(last.at) >= createdAt
+  if (state.lastSeq === 0 || state.queued !== 0 || (state.backgroundTasks !== undefined && state.backgroundTasks !== 0)
+    || state.agentIdentity !== undefined || state.turnStartedAt !== undefined) return false
+  const journal = await open(paths.events, 'r')
+  try {
+    const { size } = await journal.stat()
+    const tail = Buffer.alloc(Math.min(size, EVENT_LINE_MAX_BYTES * 4))
+    const offset = size - tail.length
+    const { bytesRead } = await journal.read(tail, 0, tail.length, offset)
+    if (bytesRead !== tail.length || tail.at(-1) !== 10) return false
+    const lines = tail.toString('utf8').split('\n')
+    lines.pop()
+    if (offset) lines.shift()
+    let seq = state.lastSeq
+    for (const line of lines.reverse()) {
+      const row = JSON.parse(line) as CodingSessionEvent
+      if (seq <= 0 || row.seq !== seq || typeof row.at !== 'string' || !(Date.parse(row.at) >= createdAt)) return false
+      if (row.kind === 'system' && row.subtype === 'status') {
+        return row.status === 'closed' && row.reason === state.reason
+      }
+      seq -= 1
+    }
+    return false
+  } finally {
+    await journal.close()
+  }
 }
 
 export const readReportState = async (paths: CodingSessionPaths, meta: CodingSessionMeta) => {
