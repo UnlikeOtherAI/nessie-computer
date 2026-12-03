@@ -1,3 +1,4 @@
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { EXECUTOR_CODING_SESSION_OPEN_STATUSES, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM,
   ExecutorCodingSessionSummarySchema } from '@nessie/executor-protocol'
@@ -33,6 +34,22 @@ export const costOf = (state: CodingSessionState | undefined): { totalCostUsd?: 
   state?.totalCostUsd === undefined ? {} : { totalCostUsd: state.totalCostUsd }
 )
 
+export const managedSessionsIdle = async (stateDir: string): Promise<boolean> => {
+  const scan = await scanSessionMetas(stateDir)
+  if (!scan.complete) return false
+  for (const session of scan.metas) {
+    const paths = codingSessionPaths(stateDir, session.sessionId)
+    // The host flushes the resumed turn before unlinking its request. Observe the inbox before reading that state.
+    const inbox = await readdir(paths.inbox).catch(() => undefined)
+    if (!inbox || inbox.some(name => name.endsWith('.json'))) return false
+    const state = await readReportState(paths, session)
+    if (!state || state.agentIdentity !== undefined) return false
+    const derived = await deriveCodingStatus(paths, state, 0)
+    if (derived.hostStarting || !['closed', 'failed', 'interrupted'].includes(derived.status)) return false
+  }
+  return true
+}
+
 /**
  * What the daemon reports on its heartbeat (open sessions only) and in its
  * inventory (closed ones too): newest first, by title, status, agent, root,
@@ -44,7 +61,6 @@ export const reportCodingSessions = async (
 ) => {
   const scan = await scanSessionMetas(stateDir)
   let complete = scan.complete
-  let managedIdle = true
   const sessions = []
   for (const session of scan.metas) {
     const paths = codingSessionPaths(stateDir, session.sessionId)
@@ -54,8 +70,6 @@ export const reportCodingSessions = async (
       continue
     }
     const derived = await deriveCodingStatus(paths, state)
-    if (derived.hostStarting || derived.inboxPending > 0 || state.agentIdentity !== undefined
-      || !['closed', 'failed', 'interrupted'].includes(derived.status)) managedIdle = false
     if (!includeClosed && derived.status === 'closed') continue
     const claim = session.localTicketStart && session.localTranscriptExecutorId
       ? await readJsonPatiently<CommandRecord>(join(paths.dir, 'local-ticket-start.json')) : undefined
@@ -83,6 +97,5 @@ export const reportCodingSessions = async (
   }
   sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
   const maximum = includeClosed ? 5000 : EXECUTOR_CODING_SESSION_REPORT_MAXIMUM
-  return { sessions: openFirst(sessions, maximum), complete: complete && sessions.length < maximum,
-    managedIdle: complete && managedIdle }
+  return { sessions: openFirst(sessions, maximum), complete: complete && sessions.length < maximum }
 }

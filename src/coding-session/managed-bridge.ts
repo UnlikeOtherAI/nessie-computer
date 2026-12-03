@@ -61,7 +61,7 @@ import { readSessionRequests } from './session-request-file.js'
 import { ticketQuestionRows } from './ticket-questions.js'
 import { answerSessionRequest, ticketQuestionWriteOutcome } from './session-answer.js'
 import { composeCodingStatus, deriveCodingStatus } from './status.js'
-import { costOf, reportCodingSessions } from './session-report.js'
+import { costOf, managedSessionsIdle, reportCodingSessions } from './session-report.js'
 import { readSessionScreen, sessionScreenText } from './session-view.js'
 import { terminalLaunch } from './terminal-launch.js'
 import { startDiscoveredChoice, type CodingSessionChoice } from './session-choice.js'
@@ -483,7 +483,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     value: unknown, meta: CodingBridgeCallMeta, includeClosed = false,
   ): Promise<Record<string, unknown>> => {
     daemonOnly(meta)
-    argumentsFor(value, [])
+    const args = argumentsFor(value, includeClosed ? [] : ['managedOnly'])
+    if (args.managedOnly === true) return { managedIdle: await managedSessionsIdle(stateDir) }
     return reportCodingSessions(stateDir, rootSet.rewriter, includeClosed)
   }
 

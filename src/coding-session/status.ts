@@ -37,12 +37,12 @@ export type DerivedCodingStatus = {
 }
 
 export const deriveCodingStatus = async (
-  paths: CodingSessionPaths, state: CodingSessionState | undefined,
+  paths: CodingSessionPaths, state: CodingSessionState | undefined, observedInboxPending?: number,
 ): Promise<DerivedCodingStatus> => {
   const lock = await readHostLock(paths.lock)
   const hostLive = lock !== undefined && !hostLockIsStale(lock)
   const hostStarting = !hostLive && await codingHostSpawnPending(paths)
-  const inboxPending = (await listRequests(paths)).length
+  const inboxPending = observedInboxPending ?? (await listRequests(paths)).length
   const base = { hostLive, hostStarting, inboxPending }
   if (state?.status !== 'closed' && state?.status !== 'failed' && inboxPending > 0 && !hostLive && !hostStarting
     && await codingHostSpawnFailed(paths)) {

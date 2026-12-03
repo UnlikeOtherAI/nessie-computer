@@ -1,17 +1,26 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import fs, { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-import { ExecutorCodingSessionSummarySchema } from '@nessie/executor-protocol'
+import { EXISTING_CODING_SESSION_OWNER_KEY, ExecutorCodingSessionSummarySchema } from '@nessie/executor-protocol'
 
 import {
   CODING_SESSIONS_CONFIG_DIGEST_ENV,
   codingSessionsConfigDigest,
+  loadCodingSessionsConfig,
   normalizeCodingSessionsConfig,
 } from '../src/coding-session/config.js'
 import { initialCodingSessionState } from '../src/coding-session/types.js'
+import { createCodingBridge } from '../src/coding-session/bridge.js'
+import { codingSessionPaths, writeJsonAtomic } from '../src/coding-session/session-files.js'
+import { acquireHostLock } from '../src/coding-session/session-lock.js'
+import { removeRequest, writeRequest } from '../src/coding-session/session-requests.js'
+import { ExistingSessions } from '../src/existing-session/manager.js'
 import { createCodingSessionsDaemon } from '../src/coding-sessions-daemon.js'
 import { newLocalCommandPolicy } from '../src/command-policy.js'
 import { codingSessionsFacts } from '../src/coding-sessions-policy.js'
@@ -99,7 +108,7 @@ test('update drain checks the entire managed registry independently of a saturat
     const state = { ...initialCodingSessionState(now), status: 'failed' }
     for (const id of ids) {
       const dir = join(directory, id)
-      await mkdir(dir)
+      await mkdir(join(dir, 'inbox'), { recursive: true })
       await writeFile(join(dir, 'meta.json'), JSON.stringify({ version: 1, sessionId: id, ownerKey: OWNER_A,
         agent: 'terminal', rootName: 'terminal', path: '.', title: id, createdAt: now }))
       await writeFile(join(dir, 'session.json'), JSON.stringify(state))
@@ -115,6 +124,61 @@ test('update drain checks the entire managed registry independently of a saturat
     await Promise.all(ids.map(id => rm(join(directory, id), { recursive: true })))
   } finally {
     await harness.cleanup()
+  }
+})
+
+test('update drain ignores a full external page and sees a retained host consume a resume', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nessie-update-drain-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const config = join(directory, 'coding-sessions.json')
+  await writeJsonAtomic(config, { codingSessions: { agents: {}, roots: [] } })
+  const loaded = await loadCodingSessionsConfig(config)
+  const entry = process.argv[1]!
+  process.argv[1] = fileURLToPath(new URL('../src/index.ts', import.meta.url))
+  const bridge = await createCodingBridge(loaded).finally(() => { process.argv[1] = entry })
+  const now = new Date().toISOString()
+  const native = Array.from({ length: 33 }, () => ({ origin: 'external', ownerKey: EXISTING_CODING_SESSION_OWNER_KEY,
+    sessionId: randomUUID(), agent: 'codex', status: 'working', title: 'Native', root: 'existing', updatedAt: now }))
+  const discovery = t.mock.method(ExistingSessions.prototype, 'inventory', async () => native)
+  const list = (args: Record<string, unknown>) => bridge.call('session_list_all', args, { daemonControl: true })
+  const idle = async () => (await list({ managedOnly: true })).managedIdle
+  const sample = await list({})
+  assert.equal((sample.sessions as typeof native).length, 32)
+  assert.ok((sample.sessions as typeof native).every(row => row.origin === 'external'))
+  assert.equal(sample.complete, false)
+  assert.equal(await idle(), true)
+  assert.equal(discovery.mock.callCount(), 1, 'drain needs only the managed registry')
+
+  const id = randomUUID()
+  const paths = codingSessionPaths(loaded.stateDir, id)
+  await mkdir(paths.inbox, { recursive: true })
+  await writeJsonAtomic(paths.meta, { version: 1, sessionId: id, ownerKey: OWNER_A, agent: 'claude',
+    title: 'Resumable', rootName: 'work', path: '.', createdAt: now })
+  const state = { ...initialCodingSessionState(now), sessionId: id, turn: 1, status: 'interrupted' }
+  await writeJsonAtomic(paths.state, state)
+  assert.ok(await acquireHostLock(paths.lock, loaded.digest))
+  assert.equal(await idle(), true, 'a retained interrupted host has no work yet')
+  const resume = randomUUID()
+  await writeRequest(paths, { kind: 'send', id: resume, at: now, text: 'resume' })
+  assert.equal(await idle(), false, 'the pending request prevents drain')
+  const original = fs.readdir
+  let consumed = false
+  fs.readdir = (async (...args: Parameters<typeof original>) => {
+    if (args[0] === paths.inbox && !consumed) {
+      // host.ts handles a request, flushes its turn and only then removes the inbox entry.
+      await writeJsonAtomic(paths.state, { ...state, status: 'working', turn: 2, turnStartedAt: now })
+      await removeRequest(paths, resume)
+      consumed = true
+    }
+    return original(...args)
+  }) as typeof original
+  syncBuiltinESMExports()
+  try {
+    assert.equal(await idle(), false, 'the empty inbox belongs to the new working turn')
+    assert.equal(consumed, true)
+  } finally {
+    fs.readdir = original
+    syncBuiltinESMExports()
   }
 })
 
