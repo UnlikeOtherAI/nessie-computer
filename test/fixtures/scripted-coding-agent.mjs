@@ -9,13 +9,13 @@
  * invoked: `--version`, `--help` (the help texts captured from those versions,
  * in `agent-help/`; `NESSIE_SCRIPTED_HELP=older` answers with the edited
  * Claude help that lacks `--permission-prompts`), `auth status` /
- * `login status`, `-p …` (Claude), or `exec …` (Codex). What a turn does is
+ * `login status`, `-p â€¦` (Claude), or `exec â€¦` (Codex). What a turn does is
  * chosen by directives in the message:
  *
  *   #sleep=<ms>   a foreground tool call that takes that long (interruptible;
  *                 a follow-up written meanwhile folds into the running turn)
  *   #hold=<name>  the same foreground tool call, held until the test writes
- *                 `release-<name>` into the record directory — for a test that
+ *                 `release-<name>` into the record directory â€” for a test that
  *                 must observe the turn while it runs, however slowly the
  *                 bridge or host starts
  *   #quiet=<name> (Claude) says nothing about the turn, not even its init,
@@ -133,8 +133,12 @@ if (argv[0] === 'login' && argv[1] === 'status') {
 
 if (argv.includes('app-server')) {
   // ---- Codex: one app-server per session, JSON-RPC over stdio. ----
-  const profile = process.env.NESSIE_SCRIPTED_PROFILES === '1'
-    ? JSON.parse(readFileSync(join(process.env.CODEX_HOME, 'fixture.json'), 'utf8')) : undefined
+  const fixtureProfile = () => {
+    if (process.env.NESSIE_SCRIPTED_PROFILES !== '1') return undefined
+    const selected = JSON.parse(readFileSync(join(process.env.CODEX_HOME, 'fixture.json'), 'utf8'))
+    const override = join(process.cwd(), 'fixture-routing.json')
+    return existsSync(override) ? { ...selected, ...JSON.parse(readFileSync(override, 'utf8')) } : selected
+  }
   record({ agent: 'codex', event: 'start', cwd: process.cwd() })
   process.on('exit', () => record({ agent: 'codex', event: 'exit' }))
   let threadId
@@ -160,7 +164,7 @@ if (argv.includes('app-server')) {
       turn = undefined
     }
     if (prompt.includes('#codexfail')) {
-      const message = 'You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits.'
+      const message = 'Youâ€™ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits.'
       notify('error', { threadId, turnId: id, willRetry: false, error: { message } })
       return finish('failed', { error: { message } })
     }
@@ -221,17 +225,22 @@ if (argv.includes('app-server')) {
       return
     }
     const { id, method, params = {} } = message
+    const profile = fixtureProfile()
     if (method === 'initialize') reply(id, { userAgent: 'scripted' })
     else if (profile && method === 'model/list') reply(id, { nextCursor: null,
       data: [{ model: profile.model, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] })
-    else if (profile && method === 'account/rateLimits/read') reply(id, { accountId: profile.name,
-      rateLimits: { planType: 'pro', primary: { usedPercent: profile.used, windowDurationMins: 300,
+    else if (profile && method === 'account/rateLimits/read' && profile.quotaTimeout) return
+    else if (profile && method === 'account/rateLimits/read' && profile.quotaError) {
+      send({ id, error: { code: -1, message: 'Quota unavailable' } })
+    } else if (profile && method === 'account/rateLimits/read') reply(id, {
+      ...(profile.missingQuotaId ? {} : { accountId: profile.name }), ordinaryUsageAllowed: !profile.blocked,
+      rateLimits: { planType: 'pro', rateLimitReachedType: profile.reached, primary: { usedPercent: profile.used, windowDurationMins: 300,
         resetsAt: Math.floor(Date.now() / 1000) + 3_600 } } })
     else if (method === 'account/read') {
       const account = process.env.NESSIE_SCRIPTED_CODEX_ACCOUNT_EMPTY === '1' ? null
         : { type: 'chatgpt', email: 'person@example.com', workspaceName: 'My Personal Workspace', planType: 'pro' }
       reply(id, { account: profile ? { type: 'chatgpt', email: `${profile.name}@example.test`, planType: 'pro' } : account,
-        requiresOpenaiAuth: true })
+        ...(profile ? { workspaceRouting: { chatgptAccountId: profile.name } } : {}), requiresOpenaiAuth: true })
     }
     else if (method === 'thread/start' || method === 'thread/resume') {
       if (process.env.NESSIE_SCRIPTED_CODEX_SIGNED_OUT === '1') {
@@ -244,10 +253,12 @@ if (argv.includes('app-server')) {
         approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
         configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
       const model = process.env.NESSIE_SCRIPTED_RESOLVED_MODEL ?? (params.model ? `${params.model}-resolved` : undefined)
-      reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' }, model })
+      reply(id, { thread: { id: threadId }, modelProvider: profile?.provider ?? 'openai',
+        approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' }, model })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''
-      record({ agent: 'codex', event: 'message', text: prompt, ...(params.effort ? { effort: params.effort } : {}) })
+      record({ agent: 'codex', event: 'message', text: prompt, ...(profile ? { profile: profile.name } : {}),
+        ...(params.effort ? { effort: params.effort } : {}) })
       const current = { id: randomUUID(), interrupted: false, wake: undefined }
       reply(id, { turn: { id: current.id, status: 'inProgress', items: [] } })
       const startDelay = Number(process.env.NESSIE_SCRIPTED_TURN_START_DELAY_MS ?? 0)

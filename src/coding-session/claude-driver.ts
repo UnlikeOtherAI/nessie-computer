@@ -91,7 +91,7 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       context.update({ resolvedModel: signals.resolvedModel })
     }
     if (signals.ready) ready.resolve()
-    if (signals.initializeFailed) ready.reject(new AgentStartError('agent_exited'))
+    if (signals.initializeFailed) ready.reject(new AgentStartError(signals.initializeFailed))
     // It becomes `--resume <id>` for every later process, so only an id of the documented shape is kept.
     const sessionId = signals.agentSessionId
     if (sessionId && !context.state().agentSessionStarted && AGENT_SESSION_ID_PATTERN.test(sessionId)) {
@@ -161,9 +161,11 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
     const resume = state.agentSessionId !== undefined && state.agentSessionStarted === true
     if (state.agentSessionId === undefined) context.update({ agentSessionId: sessionId })
     if (!await context.stillOwner()) throw new AgentStartError('host_superseded')
-    const current = createClaudeStreamState(context.projector)
-    stream = current
     const useSdk = supportsMacClaudeSdk(context.agent)
+    const current = useSdk ? createClaudeStreamState(context.projector)
+      : createClaudeStreamState(context.projector, context.profileIdentity, context.observeProfileIdentity)
+    stream = current
+    let startupComplete = false
     let resolveReady = (): void => undefined
     let rejectReady = (_error: Error): void => undefined
     const ready = new Promise<void>((resolve, reject) => {
@@ -175,7 +177,14 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       resolve: () => { if (!useSdk) resolveReady() },
       reject: (error: Error) => { if (!useSdk) rejectReady(error) },
     }
-    const onLine = (line: string): void => { void handle(current.accept(line), readyHooks).catch(replyFailed) }
+    const onLine = (line: string): void => {
+      const signals = current.accept(line)
+      if (context.profileIdentity !== undefined && !startupComplete && !signals.ready && !signals.initializeFailed) {
+        if (signals.providerFailure) providerFailure = signals.providerFailure
+        return
+      }
+      void handle(signals, readyHooks).catch(replyFailed)
+    }
     providerFailure = undefined
     const currentSdk = useSdk ? startMacClaudeSdk(context, sessionId, resume, onLine, effect) : undefined
     sdk = currentSdk
@@ -196,7 +205,6 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       })
     agent = spawned
     context.update({ agentIdentity: spawned.identity })
-    let startupComplete = false
     agentExit = spawned.exited.then(async ({ code }) => {
       if (agent === spawned) agent = undefined
       const reason = providerFailure ?? agentFailureReason(spawned.stderrTail())
@@ -253,9 +261,12 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
 
   const ensureAgent = async (effect?: SessionEffectAuthority): Promise<AgentProcess> => {
     if (stopDebt) throw stopDebt
+    if (starting) return starting
     if (agent?.alive()) return agent
-    if (agent || context.state().agentIdentity) await stop(effect)
-    starting ??= start(effect).finally(() => { starting = undefined })
+    starting = (async () => {
+      if (agent || context.state().agentIdentity) await stop(effect)
+      return start(effect)
+    })().finally(() => { starting = undefined })
     return starting
   }
 

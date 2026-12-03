@@ -18,8 +18,7 @@ import {
   type LoadedCodingSessionsConfig,
 } from './config.js'
 import { launchChoice } from './session-choice.js'
-import { codingProfiles } from './profile-environment.js'
-import { verifyPinnedProfile } from './profile-choice.js'
+import { hostCodingProfile } from './host-profile.js'
 import { ensureCodingSessionHost, executorRuntimeDigest, resolveExecutorEntry } from './host-spawn.js'
 import { stopOwnUserUnit } from './host-unit.js'
 import type { CodingProcessControl } from './process-control.js'
@@ -64,7 +63,7 @@ import {
  * detached process that owns one session's coding agent and all of its state.
  *
  * It takes the session's lock, acts on inbox requests in order, and exits once
- * no agent is alive and nothing is left to do — removing its lock and then
+ * no agent is alive and nothing is left to do â€” removing its lock and then
  * looking at the inbox once more, so a request written in that instant is
  * never stranded. A host that finds its lock taken over exits at once without
  * writing anything, and every host kills a previous host's still-running agent
@@ -261,7 +260,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   // An agent session id the agent never confirmed may or may not exist: Claude
   // creates it on the first message, and refuses `--session-id` for an id it
   // already has. So an unconfirmed id is dropped and the next agent starts
-  // afresh — given the first message again (`deliver`), which the lost one took with it.
+  // afresh â€” given the first message again (`deliver`), which the lost one took with it.
   if (state.agentIdentity) {
     log('stopping the previous host\'s agent')
     await control.killTree(state.agentIdentity)
@@ -270,7 +269,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   if (state.agentSessionId !== undefined && state.agentSessionStarted !== true) update({ agentSessionId: undefined })
 
   let driver: AgentDriver | undefined
-  let verifyConnection: (() => Promise<boolean>) | undefined
+  let verifyOrganization: (() => Promise<void>) | undefined
   let retiring = false
   let superseded = false
   /** An interrupt still waiting for its turn to end, and which turn that is. */
@@ -291,16 +290,13 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
           throw error
         })
     let env = await buildAgentEnvironment({ config: loaded.config.agentEnv })
-    if (meta.agent !== 'terminal' && (meta.profilePin || configured.accountProfiles)) {
-      const pin = meta.profilePin
-      const agent = meta.agent
-      const profiles = await codingProfiles(agent, configured.accountProfiles ?? [], env)
-      const profile = profiles.find(candidate => candidate.key === pin?.key)
-      if (!profile || !pin) throw new AgentStartError('agent_connection_changed')
-      env = profile.env
-      context.projector.redactSecrets([profile.directory])
-      verifyConnection = () => verifyPinnedProfile(agent, configured, env, pin)
-    }
+    const command = await resolveProgramLaunch(configured.command, env)
+    if (command === undefined) throw new AgentStartError('agent_missing')
+    const route = meta.agent === 'terminal' ? undefined : await hostCodingProfile(meta.agent, configured, command,
+      env, folder, meta.profilePin, state.originalProfile, originalProfile => update({ originalProfile }))
+    if (route) env = route.env
+    if (route?.directory) context.projector.redactSecrets([route.directory])
+    verifyOrganization = route?.verifyOrganization
     // What the host hands the agent as a credential never comes back out in its events.
     context.projector.redactSecrets([
       ...Object.values(loaded.config.agentEnv.set),
@@ -308,8 +304,6 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     ])
     // Once, from the absolute PATH entries only: every probe, the help cache and every agent start run this
     // path, never a program of the same name in the session's folder (`program-path.ts`).
-    const command = await resolveProgramLaunch(configured.command, env)
-    if (command === undefined) throw new AgentStartError('agent_missing')
     // The model and effort the start chose, while the reviewed configuration still allows them.
     const choice = terminal ? {} : launchChoice(configured, meta)
     if (choice === undefined) throw new AgentStartError('agent_choice_withdrawn')
@@ -344,6 +338,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
         update({ ticketQuestions: [...(state.ticketQuestions ?? []),
           { requestId, providerRequestId: id, turn: state.turn }].slice(-16) })
       },
+      get profileIdentity() { return route?.currentPrincipal },
+      observeProfileIdentity: route?.observe,
       requests: book, secretServer: sessionSecretServer(paths),
       roots: context.roots.roots.flatMap((root) => [root.declared, ...(root.canonical ? [root.canonical] : [])]),
       personalAuthority: meta.personalAuthority,
@@ -377,7 +373,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (unconfirmed && !effect && !inputId) update({ firstPrompt: held === undefined ? text : `${held}\n\n${text}` })
     try {
       const currentDriver = await prepare()
-      if (verifyConnection && !await verifyConnection()) throw new AgentStartError('agent_connection_changed')
+      await verifyOrganization?.()
       await currentDriver.send(message, inputId ?? randomUUID(), effect)
     } catch (error) {
       if (error instanceof SessionEffectRefused) throw error
@@ -467,8 +463,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   // Checked between requests, never beside one, so ending an idle agent cannot race a follow-up.
   // A turn past maxTurnMinutes is interrupted. Any interrupt whose turn has
   // still not ended a grace later (30 s, or the turn limit when that is
-  // shorter) ends the agent process instead — an agent that ignores it, or a
-  // message the CLI dropped, never keeps a session working — and the session
+  // shorter) ends the agent process instead â€” an agent that ignores it, or a
+  // message the CLI dropped, never keeps a session working â€” and the session
   // stays resumable. A terminal has no turns: it starts none, so neither
   // limit applies, and it ends when its program exits or the session closes.
   const enforceLimits = async (): Promise<void> => {
@@ -508,7 +504,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       for (const request of requests) {
         if (request.kind === 'answer' && book.hasPending() && !await refreshOwnerLease()) continue
         await handle(request)
-        // What the request changed — a new turn, a queued message — is on disk
+        // What the request changed â€” a new turn, a queued message â€” is on disk
         // before it leaves the inbox, so a read that finds the inbox empty
         // never finds the state from before it and takes the old turn's end
         // for the answer.

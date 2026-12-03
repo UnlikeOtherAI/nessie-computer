@@ -1,5 +1,6 @@
 import { CodingModelIdSchema } from '@nessie/executor-protocol'
 import type { CodingAgentLaunch } from './config.js'
+import { claudeCodingPrincipal } from './profile-identity.js'
 import { CODING_EVENT_LIMITS, exitCodeFromToolResult, looksLikeTestCommand, type Projector } from './projection.js'
 import { claudeFileDiff, claudePromptOf, type ClaudePrompt } from './claude-requests.js'
 import { AGENT_SESSION_ID_PATTERN, type CodingEventBody, type CodingSessionResult } from './types.js'
@@ -86,7 +87,7 @@ export type ClaudeSignals = {
   resolvedModel?: string
   events: CodingEventBody[]
   ready?: true
-  initializeFailed?: true
+  initializeFailed?: ClaudeInitializationFailure
   interruptAcknowledged?: true
   /** How many background tasks run now, whenever that changes. */
   backgroundTasks?: number
@@ -118,6 +119,23 @@ const record = (value: unknown): value is Record<string, unknown> => (
   !!value && typeof value === 'object' && !Array.isArray(value)
 )
 
+type ClaudeInitializationFailure = 'agent_exited' | 'agent_connection_unverified' | 'agent_connection_changed'
+
+export const claudeInitializationFailure = (
+  initialization: unknown, projector: Projector, profileIdentity: string | undefined,
+  observeProfileIdentity?: (principal: string) => void,
+): ClaudeInitializationFailure | undefined => {
+  const account = record(initialization) && record(initialization.account) ? initialization.account : {}
+  projector.redact([account.email, account.organization])
+  const principal = claudeCodingPrincipal(initialization)
+  if (profileIdentity !== undefined) {
+    if (!principal) return 'agent_connection_unverified'
+    if (principal !== profileIdentity) return 'agent_connection_changed'
+  }
+  if (principal) observeProfileIdentity?.(principal)
+  return undefined
+}
+
 const DROPPED_TYPES = new Set(['rate_limit_event', 'stream_event', 'keep_alive'])
 
 /** The uuids an interrupt answer says are still queued; its entries are ids or records carrying one. */
@@ -148,7 +166,9 @@ const stillQueued = (response: Record<string, unknown>): Set<string> => {
  * waiting to start, except those its answer lists as still queued, so a
  * message the CLI dropped never keeps the session busy.
  */
-export const createClaudeStreamState = (projector: Projector): ClaudeStreamState => {
+export const createClaudeStreamState = (
+  projector: Projector, profileIdentity?: string, observeProfileIdentity?: (principal: string) => void,
+): ClaudeStreamState => {
   const stream = createTranscriptStream(projector)
   const fileEdits = new Map<string, TranscriptDraft>()
   let messageId: string | undefined
@@ -356,14 +376,11 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
         case 'control_response': {
           const response = record(event.response) ? event.response : {}
           if (response.request_id === INITIALIZE_ID) {
-            if (response.subtype === 'success') signals.ready = true
-            else signals.initializeFailed = true
-            // The answer itself is dropped. Its account's e-mail and organisation
-            // are read for one thing: to become redactions, because the model
-            // knows who is logged in and repeats it (see projection.ts).
-            const answer = record(response.response) ? response.response : {}
-            const account = record(answer.account) ? answer.account : {}
-            projector.redact([account.email, account.organization])
+            const failure = response.subtype === 'success'
+              ? claudeInitializationFailure(response.response, projector, profileIdentity, observeProfileIdentity)
+              : profileIdentity === undefined ? 'agent_exited' : 'agent_connection_unverified'
+            if (failure) signals.initializeFailed = failure
+            else signals.ready = true
           }
           if (response.request_id === INTERRUPT_ID) {
             signals.interruptAcknowledged = true
