@@ -1,4 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { EXECUTOR_COMMAND_UNKNOWN_OUTCOME_RESULT } from './command-recovery.js'
+import { CODING_SESSION_LOCAL_TICKET_META } from './coding-session/meta-keys.js'
 import type { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { GuardedStdioTransport, localAppLaunch, stopLocalApp } from './mcp-host-execution.js'
 import { createCodingProcessControl, type CodingProcessControl } from './coding-session/process-control.js'
@@ -399,6 +401,10 @@ export const createExecutorMcpSessionManager = (
           { timeout: callTimeoutMs },
         )
       } catch (error) {
+        // A detached ticket host can survive a lost tools/call reply.
+        if (tool === 'session_start' && requestMeta?.[CODING_SESSION_LOCAL_TICKET_META] === true) {
+          return { ...EXECUTOR_COMMAND_UNKNOWN_OUTCOME_RESULT }
+        }
         if (session.dead) {
           log(`local MCP server "${server}" died during tools/call`, guard ? undefined : error)
           return unavailable(`The MCP server "${server}" stopped during the call.`)
