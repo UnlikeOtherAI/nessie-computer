@@ -59,7 +59,7 @@ import {
 } from './session-requests.js'
 import { readSessionRequests } from './session-request-file.js'
 import { ticketQuestionRows } from './ticket-questions.js'
-import { answerSessionRequest } from './session-answer.js'
+import { answerSessionRequest, ticketQuestionWriteOutcome } from './session-answer.js'
 import { composeCodingStatus, deriveCodingStatus } from './status.js'
 import { costOf, reportCodingSessions } from './session-report.js'
 import { readSessionScreen, sessionScreenText } from './session-view.js'
@@ -557,9 +557,13 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
               authority: authority ? executorCodingSessionResultScope(authority) : null }),
             answer: { requestId: row.requestId, answers: fields.answers },
             folder: async () => invalidArguments('Ticket questions have no file destination.'), ensureHost: async () => {} })
-          if (outcome.code === 'answer_in_progress') throw new CodingBridgeError('coding_session_question_in_progress',
+          const write = outcome.state === 'accepted'
+            ? await ticketQuestionWriteOutcome(paths, commandId, row.requestId, row.turn) : undefined
+          if (write === 'stale') throw new CodingBridgeError(
+            'coding_session_question_stale', 'The original provider request is no longer pending. Read status for its outcome.')
+          if (write === 'in_progress' || outcome.code === 'answer_in_progress') throw new CodingBridgeError('coding_session_question_in_progress',
             'The original answer is still being delivered. Read this session for its receipt.')
-          if (outcome.code === 'answer_delivery_uncertain') throw new CodingBridgeError('coding_session_question_uncertain',
+          if (write === 'uncertain' || outcome.code === 'answer_delivery_uncertain') throw new CodingBridgeError('coding_session_question_uncertain',
             'The original answer delivery is uncertain. Check its receipt in this session.')
           if (outcome.state !== 'accepted') throw new CodingBridgeError('coding_session_question_refused',
             outcome.code)

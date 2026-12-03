@@ -269,7 +269,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   if (state.agentSessionId !== undefined && state.agentSessionStarted !== true) update({ agentSessionId: undefined })
 
   let driver: AgentDriver | undefined
-  let verifyOrganization: (() => Promise<void>) | undefined
+  let verifyOrganization: (() => Promise<boolean>) | undefined
   let retiring = false
   let superseded = false
   /** An interrupt still waiting for its turn to end, and which turn that is. */
@@ -340,6 +340,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       },
       get profileIdentity() { return route?.currentPrincipal },
       observeProfileIdentity: route?.observe,
+      verifyProfileOrganization: route?.verifyOrganization,
       requests: book, secretServer: sessionSecretServer(paths),
       roots: context.roots.roots.flatMap((root) => [root.declared, ...(root.canonical ? [root.canonical] : [])]),
       personalAuthority: meta.personalAuthority,
@@ -410,8 +411,12 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       const acknowledgement = ticket && { inputId: request.id.slice('answer-'.length), requestId: ticket.requestId,
         turn: ticket.turn, kind: 'question_reply_written' as const }
       const problem = await questionWrite.deliver(acknowledgement,
-        () => answer ? book.answer(answer, effect) : 'answer_shape_mismatch')
+        () => ticket && answer ? book.answerTicketQuestion(answer, effect)
+          : answer ? book.answer(answer, effect) : 'answer_shape_mismatch')
       if (problem) {
+        if (problem === 'agent_connection_changed' || problem === 'agent_connection_unverified') {
+          update({ status: 'interrupted', reason: problem, turnStartedAt: undefined })
+        }
         log('an answer was not delivered: ' + problem)
         return
       }

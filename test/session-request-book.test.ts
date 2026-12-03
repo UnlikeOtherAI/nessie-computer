@@ -28,6 +28,40 @@ const question: SessionRequestDraft = {
 }
 const silent = { answer: () => undefined, withdraw: () => undefined }
 
+test('ticket writes require proof, retain the original waiter, and publish answered only after the write', async () => {
+  const book = new SessionRequestBook(() => undefined)
+  const oneQuestion = { ...question, questions: [question.questions![0]!] }
+  const answers = [{ questionId: 'a', values: ['x'] }]
+  const unexpectedWrite = () => assert.fail('an unverified or duplicate response reached the provider')
+  const unsupported = book.open(oneQuestion, { answer: unexpectedWrite, withdraw: unexpectedWrite })!
+  assert.equal(await book.answerTicketQuestion({ requestId: unsupported.id, answers }), 'agent_connection_unverified')
+  assert.equal(book.get(unsupported.id)?.status, 'expired')
+  const verification = Promise.withResolvers<void>()
+  const cancelled = book.open(oneQuestion, { verifyTicketPrincipal: () => verification.promise,
+    answer: unexpectedWrite, withdraw: () => undefined })!
+  const checking = book.answerTicketQuestion({ requestId: cancelled.id, answers })
+  await book.withdraw(cancelled.id, 'cancelled', 'provider_cancelled')
+  verification.resolve()
+  assert.equal(await checking, 'request_not_pending')
+
+  const written = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  let writes = 0
+  const live = book.open(oneQuestion, { verifyTicketPrincipal: async () => undefined,
+    answer: () => { writes++; started.resolve(); return written.promise }, withdraw: unexpectedWrite })!
+  const answer = { requestId: live.id, answers }
+  const pending = book.answerTicketQuestion(answer)
+  await started.promise
+  assert.equal(book.get(live.id)?.status, 'pending')
+  assert.equal(await book.answerTicketQuestion(answer), 'request_not_pending')
+  assert.equal(book.answer(answer), 'request_not_pending')
+  await book.withdraw(live.id, 'expired', 'turn_ended')
+  written.resolve()
+  assert.equal(await pending, undefined)
+  assert.equal(book.get(live.id)?.status, 'answered')
+  assert.equal(writes, 1)
+})
+
 test('an answer must fit its request: pending, answerable, and of its own shape', () => {
   const book = new SessionRequestBook(() => undefined)
   const command = book.open(approval, silent)!

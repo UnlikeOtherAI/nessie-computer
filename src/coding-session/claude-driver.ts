@@ -47,6 +47,7 @@ const delay = (ms: number): Promise<void> => new Promise((settle) => { setTimeou
 
 export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => {
   let agent: AgentProcess | undefined
+  let verifiedAgent: AgentProcess | undefined
   let agentExit: Promise<void> | undefined
   let stream: ClaudeStreamState | undefined
   let sdk: ReturnType<typeof startMacClaudeSdk> | undefined
@@ -123,6 +124,10 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       return
     }
     const opened = context.requests.open(plan.draft, {
+      verifyTicketPrincipal: async () => {
+        if (!asker || asker !== verifiedAgent || !await context.verifyProfileOrganization?.()
+          || agent !== asker || !asker.alive()) throw new AgentStartError('agent_connection_unverified')
+      },
       answer: async (answer, effect) => {
         asked.delete(prompt.requestId)
         const reply = plan.answer(answer)
@@ -239,6 +244,7 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
         await Promise.race([ready, currentSdk.ready])
       }
       startupComplete = true
+      verifiedAgent = context.profileIdentity ? spawned : undefined
     } catch (error) {
       const failure = error instanceof AgentStartError || error instanceof SessionEffectRefused ? error
         : new AgentStartError(providerFailure ?? agentFailureReason(spawned.stderrTail()))

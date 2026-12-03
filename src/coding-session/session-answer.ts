@@ -2,6 +2,7 @@ import { SessionEffectRefused, type SessionEffectAuthority } from './session-eff
 import { createHash, randomUUID } from 'node:crypto'
 import { stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import {
   ExecutorSessionAnswerSchema, type ExecutorSessionActionReceipt, type ExecutorSessionAnswer,
@@ -61,6 +62,23 @@ const IN_PROGRESS: Outcome = { state: 'outcome_unknown', code: 'answer_in_progre
 const BRIDGE_LIFE = randomUUID()
 /** Delivering takes moments; a claim this old was left by a bridge that stopped. */
 const DELIVERY_MS = 60_000
+
+/** Inbox delivery alone cannot acknowledge the account check or the provider write. */
+export const ticketQuestionWriteOutcome = async (
+  paths: CodingSessionPaths, inputId: string, requestId: string, turn: number,
+): Promise<'written' | 'stale' | 'uncertain' | 'in_progress'> => {
+  const deadline = Date.now() + 3_000
+  do {
+    const state = await readJson<CodingSessionState>(paths.state)
+    if (state?.inputReceipts?.some(row => row.kind === 'question_reply_written'
+      && row.inputId === inputId && row.requestId === requestId && row.turn === turn)) return 'written'
+    const request = (await readSessionRequests(paths, true)).find(row => row.id === requestId)
+    if (request?.reason === 'delivery_unknown') return 'uncertain'
+    if (request?.status === 'expired' || request?.status === 'cancelled') return 'stale'
+    await delay(100)
+  } while (Date.now() < deadline)
+  return 'in_progress'
+}
 
 const writerGone = (claim: Claim, now = Date.now()): boolean => {
   // However it was written, a delivery this old did not finish: even this process's own failed one.

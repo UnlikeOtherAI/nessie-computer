@@ -46,10 +46,11 @@ export const hostCodingProfile = async (
       remember({ key: profile.key, identity: identity! })
     },
     verifyOrganization: agent !== 'claude' ? undefined : async () => {
-      if (!identity) return
+      if (!identity) return false
       const current = await claudeProfileStatus(command, launchEnv, cwd)
       if (!current.identity || !current.principal) throw new AgentStartError('agent_connection_unverified')
       if (current.identity !== identity || current.principal !== principal) throw new AgentStartError('agent_connection_changed')
+      return true
     },
   }
 }

@@ -67,7 +67,7 @@ const released = async (name, holder) => {
 }
 const option = (name) => {
   const index = argv.indexOf(name)
-  return index >= 0 ? argv[index + 1] : undefined
+  return index >= 0 ? argv[index + 1] : argv.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1)
 }
 
 /** Calls the session's `request_secret` server exactly as an agent's MCP client would, over its stdio. */
@@ -120,9 +120,18 @@ if (argv.at(-1) === '--help') {
   process.stdout.write(readFileSync(new URL(`./agent-help/${help}`, import.meta.url), 'utf8'))
   process.exit(0)
 }
+const fixtureProfile = directory => {
+  if (process.env.NESSIE_SCRIPTED_PROFILES !== '1') return undefined
+  const selected = JSON.parse(readFileSync(join(directory, 'fixture.json'), 'utf8'))
+  const override = join(process.cwd(), 'fixture-routing.json')
+  return existsSync(override) ? { ...selected, ...JSON.parse(readFileSync(override, 'utf8')) } : selected
+}
 if (argv[0] === 'auth' && argv[1] === 'status') {
   const loggedIn = process.env.NESSIE_SCRIPTED_LOGGED_OUT !== '1'
-  process.stdout.write(`${JSON.stringify({ loggedIn, email: 'person@example.com', orgName: 'Private Org' })}\n`)
+  const profile = fixtureProfile(process.env.CLAUDE_CONFIG_DIR)
+  const status = profile ? { loggedIn, apiProvider: 'firstParty', authMethod: 'claude.ai',
+    email: 'person@example.com', orgName: 'Private Org', orgId: profile.name } : { loggedIn, email: 'person@example.com', orgName: 'Private Org' }
+  process.stdout.write(JSON.stringify(status) + '\n')
   process.exit(loggedIn ? 0 : 1)
 }
 if (argv[0] === 'login' && argv[1] === 'status') {
@@ -133,12 +142,6 @@ if (argv[0] === 'login' && argv[1] === 'status') {
 
 if (argv.includes('app-server')) {
   // ---- Codex: one app-server per session, JSON-RPC over stdio. ----
-  const fixtureProfile = () => {
-    if (process.env.NESSIE_SCRIPTED_PROFILES !== '1') return undefined
-    const selected = JSON.parse(readFileSync(join(process.env.CODEX_HOME, 'fixture.json'), 'utf8'))
-    const override = join(process.cwd(), 'fixture-routing.json')
-    return existsSync(override) ? { ...selected, ...JSON.parse(readFileSync(override, 'utf8')) } : selected
-  }
   record({ agent: 'codex', event: 'start', cwd: process.cwd() })
   process.on('exit', () => record({ agent: 'codex', event: 'exit' }))
   let threadId
@@ -149,6 +152,7 @@ if (argv.includes('app-server')) {
   const notify = (method, params) => send({ method, params })
   const ask = (method, params) => new Promise((resolve) => {
     const id = nextId++
+    if (method === 'item/tool/requestUserInput') record({ event: 'provider-question', providerRequestId: String(id), sessionId: threadId })
     waiting.set(id, resolve)
     send({ id, method, params })
   })
@@ -220,12 +224,13 @@ if (argv.includes('app-server')) {
     let message
     try { message = JSON.parse(line) } catch { return }
     if (message.method === undefined) {
+      record({ event: 'provider-reply', agent: 'codex', providerRequestId: String(message.id), sessionId: threadId })
       waiting.get(message.id)?.(message.result ?? { error: message.error })
       waiting.delete(message.id)
       return
     }
     const { id, method, params = {} } = message
-    const profile = fixtureProfile()
+    const profile = fixtureProfile(process.env.CODEX_HOME)
     if (method === 'initialize') reply(id, { userAgent: 'scripted' })
     else if (profile && method === 'model/list') reply(id, { nextCursor: null,
       data: [{ model: profile.model, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] })
@@ -299,6 +304,7 @@ const controlWaiters = new Map()
 /** A control request to the host (a permission prompt), answered by its `control_response`. */
 const askHost = (request) => new Promise((resolve) => {
   const requestId = randomUUID()
+  if (request.tool_name === 'AskUserQuestion') record({ event: 'provider-question', providerRequestId: requestId, sessionId })
   controlWaiters.set(requestId, resolve)
   send({ type: 'control_request', request_id: requestId, request })
 })
@@ -466,6 +472,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (message.type === 'control_response') {
     const requestId = message.response?.request_id
+    record({ event: 'provider-reply', agent: 'claude', providerRequestId: requestId, sessionId })
     controlWaiters.get(requestId)?.(message.response?.response ?? message.response ?? {})
     controlWaiters.delete(requestId)
     return
@@ -484,10 +491,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         setImmediate(() => process.exit(1))
         return
       }
-      const answer = () => send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [], pid: process.pid, account: { email: 'person@example.com', organization: 'Private Org' }, session_state: 'idle' } } })
+      const profile = fixtureProfile(process.env.CLAUDE_CONFIG_DIR)
+      const answer = () => send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id,
+        response: { commands: [], pid: process.pid, account: { email: 'person@example.com', organization: 'Private Org',
+          ...(profile ? { apiProvider: 'firstParty' } : {}) }, models: [{ value: 'default' }], session_state: 'idle' } } })
       const held = process.env.NESSIE_SCRIPTED_HOLD_INIT
       if (held) void (async () => { while (!existsSync(join(recordDir, `release-${held}`))) await delay(50) })().then(answer)
       else answer()
+    } else if (subtype === 'get_usage') {
+      send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
     } else if (subtype === 'interrupt') {
       send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { still_queued: [] } } })
       if (turn && !turn.stubborn) {
