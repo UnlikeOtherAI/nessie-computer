@@ -133,9 +133,13 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   // afresh would erase its agent session, its turn and its review baseline.
   if (read.found === 'unreadable') throw new Error('The session state exists but cannot be read.')
   const previous = read.found === 'yes' ? read.value : undefined
+  if (previous?.sessionId !== undefined && previous.sessionId !== meta.sessionId) {
+    throw new Error('The saved host state belongs to another session.')
+  }
   const state: CodingSessionState = previous?.version === 1
     ? previous
     : initialCodingSessionState(new Date().toISOString())
+  state.sessionId = meta.sessionId
   const writer = createDebouncedJsonWriter(paths.state, () => state, log, undefined, lock.stillOurs)
   const position = { generation: state.eventsGeneration, lastSeq: state.lastSeq }
   const events = await openEventLog(paths, position, (next) => {

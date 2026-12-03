@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
@@ -11,10 +11,11 @@ import {
   codingSessionsConfigDigest,
   normalizeCodingSessionsConfig,
 } from '../src/coding-session/config.js'
+import { initialCodingSessionState } from '../src/coding-session/types.js'
 import { createCodingSessionsDaemon } from '../src/coding-sessions-daemon.js'
 import { newLocalCommandPolicy } from '../src/command-policy.js'
 import { codingSessionsFacts } from '../src/coding-sessions-policy.js'
-import { createCodingHarness, type CodingHarness } from './coding-session-harness.js'
+import { createCodingHarness, waitUntil, type CodingHarness } from './coding-session-harness.js'
 
 /**
  * The daemon's teardown and report against a real bridge: a heartbeat's
@@ -66,6 +67,8 @@ test('managed report and inventory distinguish complete empty scans from unreada
       version: 1, sessionId: good, ownerKey: OWNER_A, agent: 'claude', rootName: 'work',
       path: '.', title: 'Retained', createdAt: new Date().toISOString(),
     }))
+    const initial = initialCodingSessionState(new Date().toISOString())
+    await writeFile(join(directory, good, 'session.json'), JSON.stringify(initial))
     await mkdir(join(directory, bad))
     await check(false, [good])
     await writeFile(join(directory, bad, 'meta.json'), '{')
@@ -80,6 +83,36 @@ test('managed report and inventory distinguish complete empty scans from unreada
     }
     await rm(join(directory, bad), { recursive: true })
     await check(true, [good])
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('update drain checks the entire managed registry independently of a saturated display page', async () => {
+  const harness = await createCodingHarness({ reviewedDigest: true })
+  try {
+    const daemon = await daemonFor(harness)
+    assert.equal(await daemon.isIdle(), true)
+    const now = new Date().toISOString()
+    const directory = join(harness.stateDir, 'sessions')
+    const ids = Array.from({ length: 33 }, () => randomUUID())
+    const state = { ...initialCodingSessionState(now), status: 'failed' }
+    for (const id of ids) {
+      const dir = join(directory, id)
+      await mkdir(dir)
+      await writeFile(join(dir, 'meta.json'), JSON.stringify({ version: 1, sessionId: id, ownerKey: OWNER_A,
+        agent: 'terminal', rootName: 'terminal', path: '.', title: id, createdAt: now }))
+      await writeFile(join(dir, 'session.json'), JSON.stringify(state))
+    }
+    assert.equal((await daemon.report())?.complete, false)
+    assert.equal(await daemon.isIdle(), true, 'terminal outcomes can outnumber the display limit')
+    const live = join(directory, ids[32]!, 'session.json')
+    await writeFile(live, JSON.stringify({ ...state, status: 'waiting_for_input' }))
+    assert.equal(await daemon.isIdle(), false, 'an open managed terminal still blocks an update')
+    await writeFile(live, '{"status":"closed"}')
+    assert.equal(await daemon.isIdle(), false, 'unknown managed work blocks an update')
+    // The fixture did not launch a host for these rows.
+    await Promise.all(ids.map(id => rm(join(directory, id), { recursive: true })))
   } finally {
     await harness.cleanup()
   }
@@ -115,6 +148,33 @@ test('a heartbeat close ends one owner\'s sessions, or one session, and the repo
 
     await daemon.close([{ ownerKey: OWNER_A, sessionId: a2, reason: 'closed_by_person' }])
     await harness.waitForStatus(a2, (body) => body.status === 'closed', OWNER_A)
+    const dir = join(harness.stateDir, 'sessions', a2)
+    await waitUntil(async () => await stat(join(dir, 'host.lock')).then(() => undefined, () => true))
+    const file = join(dir, 'session.json')
+    const saved = await readFile(file, 'utf8')
+    const closed = JSON.parse(saved)
+    assert.equal(closed.sessionId, a2)
+    const checkClosure = async (proven: boolean) => {
+      const heartbeat = await daemon.report()
+      assert.equal(heartbeat?.complete, proven)
+      assert.equal(heartbeat?.sessions.some(row => row.sessionId === a2), false)
+      const page = await daemon.inventory()
+      assert.equal(page?.inventory.complete, proven)
+      assert.equal(page?.sessions.find(row => row.sessionId === a2)?.status, proven ? 'closed' : undefined)
+    }
+    try {
+      for (const invalid of [{ status: 'closed' }, { ...closed, sessionId: a1 },
+        { ...closed, lastSeq: closed.lastSeq + 1 }, { ...closed, turnStartedAt: closed.updatedAt }]) {
+        await writeFile(file, JSON.stringify(invalid))
+        await checkClosure(false)
+      }
+      const { sessionId: _legacy, ...legacy } = closed
+      await writeFile(file, JSON.stringify(legacy))
+      await checkClosure(true)
+    } finally {
+      await writeFile(file, saved)
+    }
+    await checkClosure(true)
     assert.equal((await harness.call('session_status', { sessionId: a1 }, { owner: OWNER_A })).body.status, 'waiting_for_input')
 
     await daemon.close([{ ownerKey: OWNER_A, reason: 'lease_ended' }])

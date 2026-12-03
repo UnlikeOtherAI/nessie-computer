@@ -270,9 +270,8 @@ export const createCodingSessionsDaemon = (input: {
     // Claude conversation found already open belongs to its own client.
     isIdle: async () => {
       if (!bridge) return true
-      const report = await sessionReport()
-      return report?.complete === true && report.sessions.every(session =>
-        session.origin === 'external' || ['closed', 'failed', 'interrupted'].includes(session.status))
+      const result = await serially(() => daemonCall('session_list_all', { managedOnly: true }))
+      return result?.managedIdle === true
     },
     action: async (action) => {
       if (!bridge) return { id: action.id, state: 'outcome_unknown', code: 'delivery_unknown' }

@@ -1,9 +1,11 @@
-import { EXECUTOR_CODING_SESSION_OPEN_STATUSES, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM } from '@nessie/executor-protocol'
+import { EXECUTOR_CODING_SESSION_OPEN_STATUSES, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM,
+  ExecutorCodingSessionSummarySchema } from '@nessie/executor-protocol'
 
 import { ticketQuestionRows } from './ticket-questions.js'
 import type { PathRewriter } from './path-rewrite.js'
-import { codingSessionPaths, readJsonPatiently } from './session-files.js'
+import { codingSessionPaths } from './session-files.js'
 import { pendingOf, readSessionRequests } from './session-request-file.js'
+import { readReportState } from './session-report-state.js'
 import { scanSessionMetas } from './session-requests.js'
 import { deriveCodingStatus } from './status.js'
 import type { CodingSessionState } from './types.js'
@@ -40,25 +42,39 @@ export const reportCodingSessions = async (
   stateDir: string, rewriter: PathRewriter, includeClosed: boolean,
 ) => {
   const scan = await scanSessionMetas(stateDir)
+  let complete = scan.complete
+  let managedIdle = true
   const sessions = []
   for (const session of scan.metas) {
     const paths = codingSessionPaths(stateDir, session.sessionId)
-    const state = await readJsonPatiently<CodingSessionState>(paths.state)
+    const state = await readReportState(paths, session)
+    if (!state) {
+      complete = false
+      continue
+    }
     const derived = await deriveCodingStatus(paths, state)
+    if (derived.hostStarting || derived.inboxPending > 0 || state.agentIdentity !== undefined
+      || !['closed', 'failed', 'interrupted'].includes(derived.status)) managedIdle = false
     if (!includeClosed && derived.status === 'closed') continue
     const requests = await readSessionRequests(paths, derived.hostLive)
     const question = ticketQuestionRows(state, requests).find(row => row.status === 'pending')
-    sessions.push({
+    const row = {
       sessionId: session.sessionId, ownerKey: session.ownerKey,
       title: clipTitle(rewriter.rewrite(session.title)), status: derived.status,
       ...(derived.reason ? { reason: derived.reason } : {}),
-      agent: session.agent, root: session.rootName, updatedAt: state?.updatedAt ?? session.createdAt,
-      turn: state?.turn ?? 0, lastTurnEndedAt: state?.lastTurnEndedAt ?? null, ...costOf(state),
+      agent: session.agent, root: session.rootName, updatedAt: state.updatedAt,
+      turn: state.turn, lastTurnEndedAt: state.lastTurnEndedAt ?? null, ...costOf(state),
       ...pendingOf(requests),
       ...(question ? { ticketQuestionId: question.requestId } : {}),
-    })
+    }
+    if (!ExecutorCodingSessionSummarySchema.safeParse(row).success) {
+      complete = false
+      continue
+    }
+    sessions.push(row)
   }
   sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
   const maximum = includeClosed ? 5000 : EXECUTOR_CODING_SESSION_REPORT_MAXIMUM
-  return { sessions: openFirst(sessions, maximum), complete: scan.complete && sessions.length < maximum }
+  return { sessions: openFirst(sessions, maximum), complete: complete && sessions.length < maximum,
+    managedIdle: complete && managedIdle }
 }

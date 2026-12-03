@@ -94,6 +94,8 @@ export type CodingProcessIdentity = { pid: number; startedAt?: string; containme
 
 /** Host-written, debounced; never carries raw agent output. */
 export type CodingSessionState = {
+  /** The owning directory for state written by an identity-aware host. */
+  sessionId?: string
   version: 1
   status: CodingSessionStatus
   /** Categorical: `host_lost`, `agent_missing`, `agent_exited`, … never free text. */

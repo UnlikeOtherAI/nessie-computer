@@ -67,7 +67,9 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         nextCursor: end ? null : `${inventory.id}:${offset + sessions.length}` }
     }
     if (tool === 'session_list_all') {
-      const result = await managed.call(tool, value, meta)
+      const args = argumentsFor(value, ['managedOnly'])
+      const result = await managed.call(tool, {}, meta)
+      if (args.managedOnly === true) return result
       const native = project(await existing.inventory())
       const rows = [...(result.sessions as Record<string, unknown>[]), ...native]
       return { sessions: openFirst(rows), complete: result.complete === true
