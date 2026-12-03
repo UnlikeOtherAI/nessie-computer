@@ -12,7 +12,7 @@ import { codingSessionsServer } from '../src/coding-sessions-policy.js'
 import { newLocalCommandPolicy } from '../src/command-policy.js'
 import { heartbeatExecutor } from '../src/daemon-connection.js'
 import { createDaemonLiveState } from '../src/daemon-live-state.js'
-import { beginCodingSessionHeartbeat } from '../src/daemon-session-heartbeat.js'
+import { beginCodingSessionExchange, pollSessionCommands } from '../src/daemon-session-exchange.js'
 import { createDaemonToolbox } from '../src/daemon-tools.js'
 import { existingAuthorityIsLive } from '../src/existing-session/authority.js'
 import { createOwnerRequestsGate } from '../src/owner-requests-gate.js'
@@ -44,7 +44,9 @@ test('the daemon retires late heartbeats and withdraws both replaced bridge leas
   const gate = createOwnerRequestsGate(() => live.current.connectionEpoch)
   const tools = createDaemonToolbox({ live, commandRules: newLocalCommandPolicy, ownerRequestsGate: gate,
     runtime, quiesce: async () => undefined })
-  const capture = () => beginCodingSessionHeartbeat(tools, live)
+  const capture = () => beginCodingSessionExchange(tools, live)
+  const idlePoll = (poll: () => Promise<void>, stop: () => Promise<void>) =>
+    pollSessionCommands(tools, live, { poll, dispatcher: { idle: () => true } }, stop)
   const owners = (directory: string) => ownerRequestsLeaseIsLive(join(directory, 'coding-sessions'))
   const old = tools.current.codingBridge
   const cleanup = Promise.withResolvers<void>()
@@ -60,9 +62,13 @@ test('the daemon retires late heartbeats and withdraws both replaced bridge leas
       },
     })
     assert.equal(await owners(original), true)
-    const failure = capture().failed(new Error('offline'), () => cleanup.promise)
+    const failure = capture().failed('heartbeat_failed', new Error('offline'), () => cleanup.promise)
     await waitUntil(async () => await owners(original) ? undefined : true, 5_000, 'withdrawal during blocked cleanup')
 
+    const delayedPoll = Promise.withResolvers<void>()
+    const revoked = Object.assign(new Error('pairing gone'), { code: 'EXECUTOR_NOT_FOUND' })
+    let staleStops = 0
+    const latePoll = assert.rejects(idlePoll(() => delayedPoll.promise, async () => { staleStops += 1 }), revoked)
     live.set(state(original, 2))
     assert.equal(await tools.refresh(), true)
     await tools.current.codingBridge.ownerRequestsChanged()
@@ -76,14 +82,25 @@ test('the daemon retires late heartbeats and withdraws both replaced bridge leas
     await capture().accepted(true)
     assert.equal(await owners(original), true, 'an accepted current heartbeat recovers the same epoch')
     assert.equal(await existingAuthorityIsLive(original), true)
+    delayedPoll.reject(revoked)
+    await latePoll
+    assert.equal(staleStops, 0, 'the retired poll cannot stop a replacement on the same epoch')
+    assert.equal(await owners(original), true)
+    assert.equal(await existingAuthorityIsLive(original), true)
 
     const beforeEpoch = capture()
+    const oldEpoch = Promise.withResolvers<void>()
+    const oldEpochPoll = assert.rejects(idlePoll(() => oldEpoch.promise, async () => { staleStops += 1 }), revoked)
     live.set(state(original, 2, '5'))
     await tools.current.codingBridge.ownerRequestsChanged()
     await beforeEpoch.accepted(true)
     assert.equal(await owners(original), false)
     gate.ready('5')
     await tools.current.codingBridge.ownerRequestsChanged()
+    assert.equal(await owners(original), true)
+    oldEpoch.reject(revoked)
+    await oldEpochPoll
+    assert.equal(staleStops, 0, 'the same bridge cannot use a failure from an older epoch')
     assert.equal(await owners(original), true)
 
     const beforeMove = capture()
@@ -92,6 +109,17 @@ test('the daemon retires late heartbeats and withdraws both replaced bridge leas
     await beforeMove.accepted(true)
     assert.equal((await readOwnerRequestsLease(join(original, 'coding-sessions')))?.revoked, true)
     assert.equal(await existingAuthorityIsLive(original), false)
+    assert.equal(await owners(moved), true)
+    const stop = Promise.withResolvers<void>()
+    const stopped = assert.rejects(idlePoll(async () => { throw revoked }, () => stop.promise), revoked)
+    try {
+      await waitUntil(async () => (await readOwnerRequestsLease(join(moved, 'coding-sessions')))?.revoked,
+        5_000, 'a current command poll withdraws its lease during blocked cleanup')
+    } finally {
+      stop.resolve()
+      await stopped
+    }
+    await capture().accepted(true)
     assert.equal(await owners(moved), true)
     const beforeRemoval = capture()
     live.set(state(undefined, 2, '5'))
@@ -105,6 +133,26 @@ test('the daemon retires late heartbeats and withdraws both replaced bridge leas
     tools.current.localMcp.stop()
     await tools.current.mcpSessions.stopAll()
     await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test('shutdown still withdraws existing-session access when the owner-request lease cannot be written', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nessie-shutdown-lease-'))
+  const file = join(directory, 'coding-sessions', 'owner-requests.json')
+  const errors: string[] = []
+  const connection = createCodingSessionConnection({ readsRequests: () => true, log: message => errors.push(message) })
+  try {
+    const bridge = connection.bind({ directory, digest: 'review', ownerAnswers: true, existingSessions: true },
+      async () => undefined)
+    await bridge.connectionHealthy(true)
+    assert.equal(await existingAuthorityIsLive(directory), true)
+    await rename(file, file + '.saved')
+    await mkdir(file)
+    await connection.stop()
+    assert.ok(errors.length > 0)
+    assert.equal(await existingAuthorityIsLive(directory), false)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
   }
 })
 

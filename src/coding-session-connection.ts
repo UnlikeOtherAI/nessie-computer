@@ -65,9 +65,14 @@ export const createCodingSessionConnection = (input: {
     const target = current
     current = undefined
     return queue(async () => {
-      await retryWithdrawals(target?.directory)
-      await target?.owners?.(false, target.digest)
-      await target?.existing?.(false)
+      // The two receipts are separate files. A failed owner write must not keep existing sessions live.
+      const existing = target?.existing?.(false).catch(() => input.log('could not withdraw existing-session access'))
+      try {
+        await retryWithdrawals(target?.directory)
+        await target?.owners?.(false, target.digest)
+      } finally {
+        await existing
+      }
     })
   }
   return {

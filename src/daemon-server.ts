@@ -1,4 +1,4 @@
-import { beginCodingSessionHeartbeat } from './daemon-session-heartbeat.js'
+import { beginCodingSessionExchange, pollSessionCommands } from './daemon-session-exchange.js'
 import type { Readable, Writable } from 'node:stream'
 import { createRetainedDaemonRuntime } from './t3-session/runtime/daemon-handoff.js'
 import { attachRetainedParentHandoff } from './t3-session/runtime/parent-handoff.js'
@@ -15,7 +15,6 @@ import { createExecutorCommandSessionManager } from './command-session-manager.j
 import { claimExecutor, heartbeatExecutor } from './daemon.js'
 import { createDaemonCommands } from './daemon-commands.js'
 import { createNonOverlappingExecutorTask, waitForExecutorDaemonShutdown } from './daemon-tasks.js'
-import { commandPollFailureStopsSessions } from './command-attachments.js'
 import { FolderSyncEngine } from './folder-sync/engine.js'
 import { startFolderSyncLoop } from './folder-sync/engine-loop.js'
 import { createFolderSyncTransport } from './folder-sync/transport.js'
@@ -165,18 +164,10 @@ export const serveExecutor = async (
     const commandPoll = createNonOverlappingExecutorTask(async () => {
       if (toolbox.stale()) void refreshTools.run().catch(() => undefined)
       try {
-        await commands.poll()
+        await pollSessionCommands(toolbox, live, commands, async () => {
+          await Promise.all([browserSessions.stopAll(), commandSessions.stopAll(), codingSessions.stopAll()])
+        })
       } catch (error) {
-        // Held commands report on their own receipts and the heartbeat watches
-        // the connection; a failed poll beside running work ends none of it.
-        // Idle, it stops the sessions as it always has.
-        if (commands.dispatcher.idle() && commandPollFailureStopsSessions(error)) {
-          await browserSessions.stopAll()
-          await commandSessions.stopAll()
-          await codingSessions.stopAll()
-          // Host coding sessions outlive a failed poll; only a definitive or lasting failure closes them.
-          await tools().codingBridge.connectionFailed('command_poll_failed', error).catch(() => undefined)
-        }
         console.error('[nessie-executor] command poll failed:', error instanceof Error ? error.message : String(error))
       }
     })
@@ -192,7 +183,7 @@ export const serveExecutor = async (
     })
     const readSoftware = heartbeatSoftwareReader()
     const heartbeat = createNonOverlappingExecutorTask(async () => {
-      let inFlight: ReturnType<typeof beginCodingSessionHeartbeat> | undefined
+      let attempt = beginCodingSessionExchange(toolbox, live)
       try {
         const software = await readSoftware()
         if (software?.canInstall && software.draining !== undefined) {
@@ -201,8 +192,7 @@ export const serveExecutor = async (
         }
         // Closing never delays the next heartbeat: it runs beside it, serialised on its own,
         // and every heartbeat retries whatever an earlier one could not carry out.
-        const attempt = beginCodingSessionHeartbeat(toolbox, live)
-        inFlight = attempt
+        attempt = beginCodingSessionExchange(toolbox, live)
         const report = attempt.current()
           ? reportForServer(tools().localMcp.current(), ownerRequestsGate.understood()) : undefined
         const close = await heartbeatExecutor(
@@ -221,8 +211,7 @@ export const serveExecutor = async (
         void attempt.close(close).catch(() => undefined)
         await liveApply.retry().catch(() => undefined)
       } catch (error) {
-        const attempt = inFlight ?? beginCodingSessionHeartbeat(toolbox, live)
-        if (!await attempt.failed(error, async () => {
+        if (!await attempt.failed('heartbeat_failed', error, async () => {
           monitor.connected(false)
           await reportConnecting(true)
           await executingRuntime.stopCurrent()
@@ -232,16 +221,18 @@ export const serveExecutor = async (
           await codingSessions.stopAll()
         })) return
         if (!shuttingDown) {
+          let claim = beginCodingSessionExchange(toolbox, live)
           try {
             // The claim submits the saved revision itself, under its new epoch.
-            live.set(await claimExecutor(stateDir, live.current))
+            live.set(await claimExecutor(stateDir, claim.state))
+            claim = beginCodingSessionExchange(toolbox, live)
             await reportConnecting(false)
             liveApply.submitted()
             live.set(await localInference.supervisor.reconnect(live.current))
             // The doorbell proved the old connection epoch; it rings again under the new one.
             doorbell.restart()
           } catch (claimError) {
-            await tools().codingBridge.connectionFailed('claim_failed', claimError).catch(() => undefined)
+            await claim.failed('claim_failed', claimError)
             console.error('[nessie-executor] reconnect failed:', claimError instanceof Error ? claimError.message : String(claimError))
           }
         }
