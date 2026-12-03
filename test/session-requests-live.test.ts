@@ -69,7 +69,9 @@ const reportedPending = async (harness: CodingHarness, sessionId: string) => {
 
 for (const agent of ['claude', 'codex'] as const) {
   test(`ticket question reaches the same ${agent} turn after a bridge reconnect`, { timeout: 150_000 }, async () => {
-    const harness = await createCodingHarness({ reviewedDigest: true, ownerRequests: true, codingSessions: { ticketQuestions: true } })
+    const harness = await createCodingHarness({
+      reviewedDigest: true, ownerRequests: true, codingSessions: { ticketQuestions: true },
+    })
     try {
       const sessionId = await startSession(harness, agent, '#permit #question design')
       const target = { sessionId, role: 'implementer' }
@@ -95,8 +97,9 @@ for (const agent of ['claude', 'codex'] as const) {
       assert.equal((await harness.call('session_question_answer', { ...target, ...args }, { owner: 'other-owner' })).ok, false)
       const inputId = randomUUID()
       assert.equal((await answer(args, inputId)).body.delivery, 'queued_for_host')
-      const evidence = async () => ((await status()).inputReceipts as { inputId: string; requestId: string; turn: number;
-        kind: string; result?: { text: string } }[]).find(r => r.inputId === inputId && r.result)
+      const evidence = async () => ((await status()).inputReceipts as {
+        inputId: string; requestId: string; turn: number; kind: string; result?: { text: string }
+      }[]).find(r => r.inputId === inputId && r.result)
       const receipt = await waitUntil(evidence)
       assert.deepEqual(receipt, { inputId, requestId: args.requestId, turn: 1, kind: 'question_reply_written',
         result: { text: 'Selected database: SQLite', isError: false } })
@@ -122,7 +125,9 @@ for (const agent of ['claude', 'codex'] as const) {
       const follow = randomUUID()
       const sent = await harness.call('session_send', { sessionId, message: 'follow up' }, { owner: OWNER, command: follow })
       assert.equal(sent.body.inputId, follow)
-      await waitUntil(async () => ((await status()).inputReceipts as { inputId: string; turn: number; result?: { text: string } }[])
+      await waitUntil(async () => ((await status()).inputReceipts as {
+        inputId: string; turn: number; result?: { text: string }
+      }[])
         .find(r => r.inputId === follow && r.turn === 2 && r.result?.text.includes('follow up')))
       const viewerId = randomUUID()
       assert.equal((await act(harness, sessionId, { kind: 'managed', message: 'owner follow up' }, viewerId)).state, 'accepted')
@@ -133,7 +138,9 @@ for (const agent of ['claude', 'codex'] as const) {
 }
 
 test('ticket question expires with the original host', { timeout: 120_000 }, async () => {
-  const harness = await createCodingHarness({ reviewedDigest: true, ownerRequests: true, codingSessions: { ticketQuestions: true } })
+  const harness = await createCodingHarness({
+    reviewedDigest: true, ownerRequests: true, codingSessions: { ticketQuestions: true },
+  })
   try {
     const sessionId = await startSession(harness, 'claude', '#question')
     const target = { sessionId, role: 'implementer' }

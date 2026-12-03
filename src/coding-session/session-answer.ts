@@ -122,7 +122,8 @@ export const answerSessionRequest = async (input: {
   const claimPath = join(paths.answers, `${answer.requestId}.json`)
   const ticketAnswerDigest = input.providerRequestId && createHash('sha256')
     .update(JSON.stringify([input.ticketSelection, input.providerRequestId, answer])).digest('hex')
-  const reported = (claim: Claim): Outcome => (claim.commandId === commandId && claim.ticketAnswerDigest === ticketAnswerDigest
+  const reported = (claim: Claim): Outcome => (claim.commandId === commandId
+    && claim.ticketAnswerDigest === ticketAnswerDigest
     ? claim.outcome : NOT_PENDING)
   const requests = (): Promise<ExecutorSessionRequest[]> => readSessionRequests(paths, input.hostLive)
 
@@ -185,7 +186,8 @@ export const answerSessionRequest = async (input: {
   }
   try {
     await writeRequest(paths, { id: `answer-${commandId}`, kind: 'answer', answer: delivered,
-      ...(input.providerRequestId ? { providerRequestId: input.providerRequestId } : {}), at: new Date().toISOString() }, input.effect)
+      ...(input.providerRequestId ? { providerRequestId: input.providerRequestId } : {}), at: new Date().toISOString(),
+    }, input.effect)
   } catch (error) {
     await release()
     throw error

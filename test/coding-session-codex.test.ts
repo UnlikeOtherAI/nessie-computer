@@ -189,7 +189,8 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
       40_000, 'resumed turn')
     const threads = (await readFile(join(dir, 'agents.jsonl'), 'utf8')).trim().split('\n')
       .map(line => JSON.parse(line)).filter(entry => entry.event === 'thread')
-    assert.deepEqual(threads.map(entry => [entry.resume, entry.sandbox, entry.approvalPolicy, entry.approvalsReviewer]), [
+    const policies = threads.map(entry => [entry.resume, entry.sandbox, entry.approvalPolicy, entry.approvalsReviewer])
+    assert.deepEqual(policies, [
       [false, 'workspace-write', 'on-request', 'auto_review'], [true, 'workspace-write', 'on-request', 'auto_review'],
     ])
     await driver.send('#sleep=1000 interrupt this turn', 'u-5')

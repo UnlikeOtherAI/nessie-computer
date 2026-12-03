@@ -1,8 +1,10 @@
 import type { ExecutorSessionRequest } from '@nessie/executor-protocol'
 import type { CodingSessionState } from './types.js'
 
-/** Join the driver's native question identity to the live, projected request book. Old or foreign prompts have no entry. */
-export const ticketQuestionRows = (state: CodingSessionState | undefined, requests: readonly ExecutorSessionRequest[]) =>
+/** Match native question IDs to the live, projected request book. */
+export const ticketQuestionRows = (
+  state: CodingSessionState | undefined, requests: readonly ExecutorSessionRequest[],
+) =>
   (state?.ticketQuestions ?? []).flatMap(ref => {
     const request = requests.find(r => r.id === ref.requestId)
     if (request?.kind !== 'question' || !request.answerable || !request.questions?.length

@@ -141,7 +141,8 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       && prompt.input.questions.length === opened.questions?.length
       && prompt.input.questions.every((q, i) => q && typeof q.question === 'string' && q.question.trim()
         && Array.isArray(q.options) && q.options.length === opened.questions?.[i]?.options.length
-        && q.options.every((o: { label?: unknown } | null, j: number) => o?.label === opened.questions?.[i]?.options[j]?.label))) {
+        && q.options.every((o: { label?: unknown } | null, j: number) =>
+          o?.label === opened.questions?.[i]?.options[j]?.label))) {
       context.noteQuestion?.(opened.id, prompt.requestId)
     }
     if (opened) asked.set(prompt.requestId, opened.id)

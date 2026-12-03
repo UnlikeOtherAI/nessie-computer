@@ -170,8 +170,11 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
         const result = { text: body.text.slice(0, 300), isError: body.isError }
         // A provider can finish while the original write is still draining its pipe.
         if (answering?.turn === state.turn) answering.result = result
-        if (state.inputReceipts?.length) update({ inputReceipts: state.inputReceipts.map(r => confirmed.has(r.inputId) && r.turn === state.turn
-          ? { ...r, result } : r) })
+        if (state.inputReceipts?.length) {
+          const inputReceipts = state.inputReceipts.map(receipt =>
+            confirmed.has(receipt.inputId) && receipt.turn === state.turn ? { ...receipt, result } : receipt)
+          update({ inputReceipts })
+        }
         confirmed.clear()
       }
     }
@@ -303,7 +306,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
         const question = book.get(requestId)
         if (!loaded.config.ticketQuestions || !/^[a-zA-Z0-9_-]{1,128}$/u.test(id)
           || context.projector.line(id, 128) !== id || !question?.questions?.length
-          || question.questions.some(q => q.secret || !/^[a-zA-Z0-9_-]{1,160}$/u.test(q.id) || context.projector.line(q.id, 160) !== q.id)
+          || question.questions.some(q => q.secret || !/^[a-zA-Z0-9_-]{1,160}$/u.test(q.id)
+            || context.projector.line(q.id, 160) !== q.id)
           || question.questions.some(q => new Set(q.options.map(o => o.label)).size !== q.options.length)
           || new Set(question.questions.map(q => q.question)).size !== question.questions.length
           || new Set(question.questions.map(q => q.id)).size !== question.questions.length) return
@@ -367,7 +371,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       // Sealed for a key this host does not hold: nothing can deliver it, so the request ends rather than waits.
       if (request.answer && !answer) await book.withdraw(request.answer.requestId, 'expired', 'answer_unreadable')
       const ticket = request.providerRequestId === undefined ? undefined : state.ticketQuestions?.find(
-        q => q.requestId === answer?.requestId && q.providerRequestId === request.providerRequestId && q.turn === state.turn)
+        q => q.requestId === answer?.requestId && q.providerRequestId === request.providerRequestId
+          && q.turn === state.turn)
       if (request.providerRequestId !== undefined || (effect && 'operation' in effect.scope && effect.scope.operation === 'session_question_answer')) {
         const pending = answer && book.get(answer.requestId)
         if (!loaded.config.ticketQuestions || !ticket || !pending || pending.kind !== 'question'
