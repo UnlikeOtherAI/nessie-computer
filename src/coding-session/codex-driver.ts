@@ -15,6 +15,7 @@ import { planCodexRequest } from './codex-requests.js'
 import { CODING_EVENT_LIMITS } from './projection.js'
 import type { FileChange } from './request-drafts.js'
 import { AGENT_SESSION_ID_PATTERN } from './types.js'
+import { runCommand } from './agent-env.js'
 
 /** Told to Codex beside its own instructions: who drives, and how to ask for a secret. */
 export const CODEX_DEVELOPER_INSTRUCTIONS = [
@@ -33,6 +34,19 @@ const delay = (ms: number): Promise<void> => new Promise((settle) => { setTimeou
 const record = (value: unknown): value is Record<string, unknown> => (
   !!value && typeof value === 'object' && !Array.isArray(value)
 )
+
+const TURN_SIGN_IN_REQUIRED = Symbol('turn sign-in required')
+
+/** Git author and committer identities are local, reviewed workspace metadata. */
+const redactGitIdentities = async (context: AgentDriverContext): Promise<void> => {
+  const identities = await Promise.all(['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].map(name =>
+    runCommand('git', ['var', name], { cwd: context.folder, env: context.env, timeoutMs: 1_000, maxBytes: 8_192 })))
+  for (const identity of identities) {
+    if (identity.code !== 0) continue
+    const fields = /^([^<\r\n]+) <([^<>\r\n]+)> \d+ [+-]\d{4}$/u.exec(identity.stdout.trim())
+    if (fields) context.projector.redact([fields[1]?.trim(), fields[2]])
+  }
+}
 
 /**
  * One `codex app-server` per live host, holding the session's thread: the
@@ -83,7 +97,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   }
 
   const finishTurn = async (ended: NonNullable<CodexSignals['turnEnded']>): Promise<void> => {
-    const { status, ...result } = ended
+    const { status, signInRequired, ...result } = ended
     // Whatever Codex still asked belongs to the turn that just ended.
     await withdrawAsked('expired', 'turn_ended')
     turnActive = false
@@ -92,7 +106,8 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     const interrupted = status === 'interrupted' || interrupt !== undefined
     context.update({
       status: closing ? 'closed' : interrupted ? 'interrupted' : 'waiting_for_input',
-      reason: interrupted ? interrupt?.reason : undefined, lastResult: result, turnStartedAt: undefined,
+      reason: interrupted ? interrupt?.reason : signInRequired ? 'agent_not_logged_in' : undefined,
+      lastResult: result, turnStartedAt: undefined,
     })
     interrupt = undefined
     if (closing || queue.length === 0) return
@@ -233,16 +248,17 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       await effect?.consume()
       effect?.assertLive()
       await connection.notify('initialized', undefined, effect)
-      const identity = await connection.request('account/read', { refreshToken: false }, effect).catch((error: unknown) => {
-        if (error instanceof CodexRequestFailed && error.code === -32601) return undefined
+      const identity = await connection.request('account/read', { refreshToken: false }, effect,
+        1_000).catch((error: unknown) => {
+        if (error instanceof CodexRequestFailed) return undefined
         throw error
       })
-      if (record(identity)) {
-        if (identity.requiresOpenaiAuth === true && identity.account === null) {
-          throw new AgentStartError('agent_not_logged_in')
-        }
-        if (record(identity.account)) context.projector.redact([identity.account.email, identity.account.name])
+      // Account metadata can be absent for a working login. Only a provider
+      // refusal during a real operation establishes a sign-in failure.
+      if (record(identity) && record(identity.account) && identity.account.type === 'chatgpt') {
+        context.projector.redact([identity.account.email, identity.account.workspaceName])
       }
+      await redactGitIdentities(context).catch(() => undefined)
       const secret = context.secretServer
       const params = {
         cwd: context.folder, sandbox: policy.sandbox, approvalPolicy: policy.approvalPolicy,
@@ -273,6 +289,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     } catch (error) {
       await stop()
       if (error instanceof AgentStartError || error instanceof SessionEffectRefused) throw error
+      if (error instanceof CodexRequestFailed && error.signInRequired) throw new AgentStartError('agent_not_logged_in')
       throw new AgentStartError(resumeFailed(error) ? 'agent_resume_failed' : agentFailureReason(spawned.stderrTail()))
     }
   }
@@ -309,10 +326,12 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
         ...(context.agent.effort === undefined ? {} : { effort: context.agent.effort }),
       }, effect).catch(error => {
         if (error instanceof SessionEffectRefused) throw error
+        if (error instanceof CodexRequestFailed && error.signInRequired) return TURN_SIGN_IN_REQUIRED
         return undefined
       })
-      if (!answer) {
-        if (turnActive) await finishTurn({ status: 'failed', text: '', isError: true, subtype: 'error', permissionDenials: [] })
+      if (!answer || answer === TURN_SIGN_IN_REQUIRED) {
+        if (turnActive) await finishTurn({ status: 'failed', text: '', isError: true, subtype: 'error',
+          permissionDenials: [], signInRequired: answer === TURN_SIGN_IN_REQUIRED })
         return
       }
       // The start reply reserves an id before Codex has an active turn. Only

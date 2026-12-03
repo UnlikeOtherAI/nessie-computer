@@ -159,6 +159,11 @@ if (argv.includes('app-server')) {
       notify('error', { threadId, turnId: id, willRetry: false, error: { message } })
       return finish('failed', { error: { message } })
     }
+    if (prompt.includes('#codex-signed-out')) {
+      const error = { message: 'Sign-in is required to submit a model request.', codexErrorInfo: 'unauthorized' }
+      notify('error', { threadId, turnId: id, willRetry: false, error })
+      return finish('failed', { error })
+    }
     if (prompt.includes('#fork')) fork()
     const command = `ls ${process.cwd()}`
     notify('item/started', { threadId, turnId: id, item: { id: 'item_0', type: 'commandExecution', command, status: 'inProgress' } })
@@ -194,7 +199,10 @@ if (argv.includes('app-server')) {
     notify('item/completed', { threadId, turnId: id, item: { id: 'item_0', type: 'commandExecution', command,
       aggregatedOutput: `listed ${process.cwd()}`, exitCode: 0, status: 'completed' } })
     notify('item/completed', { threadId, turnId: id, item: { id: 'item_1', type: 'reasoning', summary: ['thinking'] } })
-    notify('item/completed', { threadId, turnId: id, item: { id: 'item_2', type: 'agentMessage', text: `Codex done: ${prompt.trim()}` } })
+    const text = prompt.includes('#codex-identity')
+      ? 'Git author Private Codex Holder <git-person@example.com>. Codex account person@example.com, My Personal Workspace.'
+      : `Codex done: ${prompt.trim()}`
+    notify('item/completed', { threadId, turnId: id, item: { id: 'item_2', type: 'agentMessage', text } })
     return finish('completed')
   }
   createInterface({ input: process.stdin }).on('line', (line) => {
@@ -208,10 +216,14 @@ if (argv.includes('app-server')) {
     const { id, method, params = {} } = message
     if (method === 'initialize') reply(id, { userAgent: 'scripted' })
     else if (method === 'account/read') {
-      const account = process.env.NESSIE_SCRIPTED_CODEX_SIGNED_OUT === '1' ? null : { type: 'chatgpt', email: 'person@example.com' }
+      const account = process.env.NESSIE_SCRIPTED_CODEX_ACCOUNT_EMPTY === '1' ? null
+        : { type: 'chatgpt', email: 'person@example.com', workspaceName: 'My Personal Workspace', planType: 'pro' }
       reply(id, { account, requiresOpenaiAuth: true })
     }
     else if (method === 'thread/start' || method === 'thread/resume') {
+      if (process.env.NESSIE_SCRIPTED_CODEX_SIGNED_OUT === '1') {
+        return send({ id, error: { code: -32600, message: 'Not logged in' } })
+      }
       threadId = method === 'thread/resume' ? params.threadId : randomUUID()
       config = params.config ?? {}
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
@@ -425,6 +437,17 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (message.type === 'control_request') {
     const subtype = message.request?.subtype
     if (subtype === 'initialize') {
+      const reason = process.env.NESSIE_SCRIPTED_CLAUDE_STARTUP_FAILURE
+      if (reason) {
+        send({ type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 1,
+          duration_api_ms: 0, num_turns: 0, total_cost_usd: 0, usage: {}, modelUsage: {}, permission_denials: [],
+          errors: ['The provider rejected initialization.'], startup_failure_reason: reason, uuid: randomUUID(),
+          session_id: sessionId })
+        send({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id,
+          error: 'Startup failed' } })
+        setImmediate(() => process.exit(1))
+        return
+      }
       const answer = () => send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [], pid: process.pid, account: { email: 'person@example.com', organization: 'Private Org' }, session_state: 'idle' } } })
       const held = process.env.NESSIE_SCRIPTED_HOLD_INIT
       if (held) void (async () => { while (!existsSync(join(recordDir, `release-${held}`))) await delay(50) })().then(answer)

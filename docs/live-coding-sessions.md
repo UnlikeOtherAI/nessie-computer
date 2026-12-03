@@ -215,9 +215,11 @@ before launch, it looks for `--permission-prompts`.
 Managed Codex runs one `codex app-server` per live host (verified on 0.166.0):
 `thread/start` for the first message, `thread/resume` in a later process,
 `turn/start` per message and `turn/interrupt` for interrupt. A message sent
-during a turn starts the next one. The host reads account status through
-`account/read` without asking Codex to refresh its token. The reviewed arguments become the thread's
-parameters (`codexPolicy` in `src/coding-session/codex-adapter.ts`):
+during a turn starts the next one. The host uses `account/read` for redaction
+of the account email and workspace name. It also redacts the working
+folder’s Git author and committer identities. The thread or turn reports
+whether the provider requires a sign-in. The reviewed arguments become the
+thread's parameters (`codexPolicy` in `src/coding-session/codex-adapter.ts`):
 
 | Reviewed arguments | `sandbox` | `approvalPolicy` |
 | --- | --- | --- |

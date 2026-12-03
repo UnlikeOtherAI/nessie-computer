@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 
-import { query, type Options, type SDKUserMessage, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk/core'
+import {
+  query, type Options, type SDKStartupFailureReason, type SDKUserMessage, type SpawnOptions,
+} from '@anthropic-ai/claude-agent-sdk/core'
 
 import {
   agentFailureReason, AgentStartError, startAgentProcess, type AgentDriverContext, type AgentProcess,
@@ -32,6 +34,12 @@ const deferred = <T>() => {
   return { promise, resolve, reject }
 }
 
+const startupRefusal = (reason: SDKStartupFailureReason | undefined): AgentStartError | undefined => {
+  if (reason === 'cwd_unavailable') return new AgentStartError('folder_unreachable', reason)
+  if (reason === 'gateway_signin_required') return new AgentStartError('agent_not_logged_in', reason)
+  return undefined
+}
+
 export const startMacClaudeSdk = (
   context: AgentDriverContext, sessionId: string, resume: boolean, onLine: (line: string) => void,
   launchEffect?: SessionEffectAuthority,
@@ -49,6 +57,8 @@ export const startMacClaudeSdk = (
   let exited = false
   let exitCode: number | null = null
   let initializing = true
+  let initialized = false
+  let startupFailure: AgentStartError | undefined
   let processReady: Promise<AgentProcess> | undefined
   const abortPrompts = (error: unknown): void => {
     for (const prompt of pending.values()) prompt.reject(error)
@@ -103,9 +113,10 @@ export const startMacClaudeSdk = (
     if (!args) throw new AgentStartError('agent_launch_failed')
     processReady = startAgentProcess({ ...context, env }, [executable, ...args], (line) => {
       // The existing request book owns approval and question replies.
-      onLine(line)
       let frame: { type?: string }
       try { frame = JSON.parse(line) as { type?: string } } catch { return }
+      // Before initialization, only the SDK interprets result frames. No turn has been sent.
+      if (initialized || frame?.type !== 'result') onLine(line)
       if (frame?.type !== 'control_request' && frame?.type !== 'control_cancel_request') stdout.write(`${line}\n`)
     }, launchEffect)
     processStarted.resolve(processReady)
@@ -114,8 +125,7 @@ export const startMacClaudeSdk = (
         exited = true
         exitCode = code
         abortPrompts(new AgentStartError(agentFailureReason(running.stderrTail())))
-        stdout.end()
-        events.emit('exit', code, null)
+        stdout.end(() => setImmediate(() => events.emit('exit', code, null)))
       }),
       (error: unknown) => {
         stdout.end()
@@ -149,11 +159,32 @@ export const startMacClaudeSdk = (
     systemPrompt: { type: 'preset', preset: 'claude_code', append: CLAUDE_APPENDED_SYSTEM_PROMPT },
     extraArgs: { 'replay-user-messages': null, ...(agent.effort ? { effort: agent.effort } : {}) },
   } })
-  void (async () => { for await (const _event of sdk) { /* The projector reads the guarded stream above. */ } })()
-    .catch(abortPrompts)
-  const ready = Promise.race([sdk.initializationResult(), inputFailed.promise]).then(({ account }) => {
-    context.projector.redact([account?.email, account?.organization])
+  const read = (async () => {
+    for await (const message of sdk) {
+      if (initialized || message.type !== 'result' || !('startup_failure_reason' in message) || !message.is_error) {
+        continue
+      }
+      startupFailure = startupRefusal(message.startup_failure_reason)
+      if (startupFailure) inputFailed.reject(startupFailure)
+    }
+  })().catch((error: unknown) => {
+    if (!initialized && error instanceof Error && 'startupFailureReason' in error) {
+      const reason = error.startupFailureReason as SDKStartupFailureReason | undefined
+      startupFailure ??= startupRefusal(reason)
+      if (startupFailure) inputFailed.reject(startupFailure)
+    }
+    abortPrompts(startupFailure ?? error)
   })
+  const initialize = sdk.initializationResult().then(({ account }) => {
+    if (startupFailure) throw startupFailure
+    context.projector.redact([account?.email, account?.organization])
+    initialized = true
+  }, async (error: unknown) => {
+    // An exit can reject initialization before the iterator has drained its last result.
+    await read
+    throw startupFailure ?? error
+  })
+  const ready = Promise.race([initialize, inputFailed.promise])
   void ready.catch((error: unknown) => { processStarted.reject(error) })
   return {
     ready,

@@ -1,5 +1,5 @@
 import type { CodingAgentConfig } from './config.js'
-import type { CodexNotification } from './codex-app-connection.js'
+import { codexSignInRequired, type CodexNotification } from './codex-app-connection.js'
 import { CODING_EVENT_LIMITS, looksLikeTestCommand, type Projector } from './projection.js'
 import type { CodingEventBody, CodingPermissionDenial, CodingSessionResult } from './types.js'
 
@@ -57,7 +57,7 @@ export const codexAppServerArguments = (agent: CodingAgentConfig): string[] => [
 export type CodexSignals = {
   events: CodingEventBody[]
   turnId?: string
-  turnEnded?: CodingSessionResult & { status: 'completed' | 'interrupted' | 'failed' }
+  turnEnded?: CodingSessionResult & { status: 'completed' | 'interrupted' | 'failed'; signInRequired?: boolean }
   test?: { command: string; exitCode: number | null }
   /** The server withdrew one of its own requests (`serverRequest/resolved`). */
   resolvedRequest?: string | number
@@ -74,6 +74,7 @@ export const createCodexTurnState = (projector: Projector) => {
   let lastMessage = ''
   let denials: CodingPermissionDenial[] = []
   let started = Date.now()
+  let signInRequired = false
 
   const item = (method: string, value: Record<string, unknown>, signals: CodexSignals): void => {
     const completed = method === 'item/completed'
@@ -117,7 +118,7 @@ export const createCodexTurnState = (projector: Projector) => {
   }
 
   return {
-    begin: (): void => { lastMessage = ''; denials = []; started = Date.now() },
+    begin: (): void => { lastMessage = ''; denials = []; started = Date.now(); signInRequired = false },
     accept: (notification: CodexNotification): CodexSignals => {
       const signals: CodexSignals = { events: [] }
       const { method, params } = notification
@@ -127,6 +128,7 @@ export const createCodexTurnState = (projector: Projector) => {
         item(method, params.item, signals)
       } else if (method === 'error' && params.willRetry !== true) {
         const error = record(params.error) ? params.error.message : undefined
+        signInRequired ||= codexSignInRequired(params.error)
         signals.events.push({ kind: 'system', subtype: 'error', message: projector.line(error, CODING_EVENT_LIMITS.system) })
       } else if (method === 'serverRequest/resolved' && (typeof params.requestId === 'number' || typeof params.requestId === 'string')) {
         signals.resolvedRequest = params.requestId
@@ -136,7 +138,8 @@ export const createCodexTurnState = (projector: Projector) => {
         const durationMs = Date.now() - started
         signals.turnEnded = status === 'failed'
           ? { status, text: projector.text(error, CODING_EVENT_LIMITS.result) || lastMessage, isError: true, subtype: 'error', durationMs,
-            permissionDenials: denials }
+            permissionDenials: denials,
+            ...(signInRequired || codexSignInRequired(params.turn.error) ? { signInRequired: true } : {}) }
           : { status, text: lastMessage, isError: status === 'interrupted', subtype: status === 'interrupted' ? 'interrupted' : 'success',
             durationMs, permissionDenials: denials }
       }

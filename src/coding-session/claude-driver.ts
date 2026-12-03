@@ -151,6 +151,7 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
     if (!await context.stillOwner()) throw new AgentStartError('host_superseded')
     const current = createClaudeStreamState(context.projector)
     stream = current
+    const useSdk = supportsMacClaudeSdk(context.agent)
     let resolveReady = (): void => undefined
     let rejectReady = (_error: Error): void => undefined
     const ready = new Promise<void>((resolve, reject) => {
@@ -158,11 +159,13 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       rejectReady = reject
     })
     void ready.catch(() => undefined)
-    const readyHooks = { resolve: () => resolveReady(), reject: (error: Error) => rejectReady(error) }
+    const readyHooks = {
+      resolve: () => { if (!useSdk) resolveReady() },
+      reject: (error: Error) => { if (!useSdk) rejectReady(error) },
+    }
     const onLine = (line: string): void => { void handle(current.accept(line), readyHooks).catch(replyFailed) }
     providerFailure = undefined
-    const currentSdk = supportsMacClaudeSdk(context.agent)
-      ? startMacClaudeSdk(context, sessionId, resume, onLine, effect) : undefined
+    const currentSdk = useSdk ? startMacClaudeSdk(context, sessionId, resume, onLine, effect) : undefined
     sdk = currentSdk
     const spawned = await (currentSdk?.process ?? startAgentProcess(context, [
       context.agent.command[0]!,
@@ -181,17 +184,20 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       })
     agent = spawned
     context.update({ agentIdentity: spawned.identity })
+    let startupComplete = false
     agentExit = spawned.exited.then(async ({ code }) => {
       if (agent === spawned) agent = undefined
-      currentSdk?.close()
-      if (sdk === currentSdk) sdk = undefined
       const reason = providerFailure ?? agentFailureReason(spawned.stderrTail())
-      rejectReady(new AgentStartError(reason))
+      if (!currentSdk) rejectReady(new AgentStartError(reason))
+      else if (startupComplete) {
+        currentSdk.close()
+        if (sdk === currentSdk) sdk = undefined
+      }
       // Nothing is left to answer what this process asked.
       for (const id of asked.values()) await context.requests.withdraw(id, 'expired', 'provider_exited')
       asked.clear()
       // An agent we are stopping, or one whose session is already closed, exited as asked.
-      if (ending || context.state().status === 'closed') return
+      if (!startupComplete || ending || context.state().status === 'closed') return
       context.log(`claude exited with code ${code}`)
       const busy = current.busy()
       context.update({ agentIdentity: undefined,
@@ -212,11 +218,21 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
       } else {
         await Promise.race([ready, currentSdk.ready])
       }
+      startupComplete = true
     } catch (error) {
-      const reason = providerFailure ?? agentFailureReason(spawned.stderrTail())
-      await stop()
-      if (error instanceof AgentStartError || error instanceof SessionEffectRefused) throw error
-      throw new AgentStartError(reason)
+      const failure = error instanceof AgentStartError || error instanceof SessionEffectRefused ? error
+        : new AgentStartError(providerFailure ?? agentFailureReason(spawned.stderrTail()))
+      try {
+        await stop()
+      } catch (cleanup: unknown) {
+        stopDebt = cleanup instanceof AgentProcessStopUnproved ? cleanup
+          : new AgentProcessStopUnproved(spawned.identity)
+        context.log('Provider cleanup failed; retaining the process identity.')
+      } finally {
+        currentSdk?.close()
+        if (sdk === currentSdk) sdk = undefined
+      }
+      throw failure
     } finally {
       clearTimeout(timer)
     }
