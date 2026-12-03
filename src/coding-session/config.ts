@@ -151,6 +151,10 @@ const record = (value: unknown): value is Record<string, unknown> => (
 
 const refuse = (message: string): never => { throw new CodingSessionConfigError(message) }
 
+export const assertCodingSessionsConfigSize = (bytes: number): void => {
+  if (bytes > MAX_CONFIG_BYTES) refuse('The coding-sessions configuration is too large.')
+}
+
 const onlyKeys = (value: Record<string, unknown>, allowed: readonly string[], where: string): void => {
   const unknown = Object.keys(value).filter((key) => !allowed.includes(key))
   if (unknown.length > 0) refuse(`${where} has unknown keys: ${unknown.slice(0, 5).join(', ')}.`)
@@ -427,7 +431,7 @@ export const loadCodingSessionsConfig = async (configPath: string): Promise<Load
   if (!isAbsolute(configPath)) refuse('The coding-sessions --config path must be absolute.')
   const info = await lstat(configPath).catch(() => undefined)
   if (!info?.isFile() || info.isSymbolicLink()) refuse('The coding-sessions --config path must be an ordinary file.')
-  if (info!.size > MAX_CONFIG_BYTES) refuse('The coding-sessions configuration is too large.')
+  assertCodingSessionsConfigSize(info!.size)
   let parsed: unknown
   try {
     parsed = JSON.parse(await readFile(configPath, 'utf8'))

@@ -10,10 +10,10 @@ import {
 
 import {
   CODING_SESSIONS_CONFIG_DIGEST_ENV,
+  assertCodingSessionsConfigSize,
   codingAgentChoices,
   CodingSessionConfigError,
   codingSessionsConfigDigest,
-  codingSessionsConfigInput,
   loadCodingSessionsConfig,
   normalizeCodingSessionsConfig,
   offeredCodingAgents,
@@ -272,7 +272,13 @@ const chosenPolicy = async (
     return { policy: previous, write: nothingToWrite }
   }
   // Only reviewed writes materialize the new limits. Untouched files keep their signed defaults.
-  const config = normalizeCodingSessionsConfig({ codingSessions: input.requested })
+  const file = JSON.parse(JSON.stringify({ codingSessions: input.requested })) as {
+    codingSessions: Record<string, unknown>
+  }
+  const config = normalizeCodingSessionsConfig(file)
+  file.codingSessions.maxLiveSessionsPerOwner = config.maxLiveSessionsPerOwner
+  file.codingSessions.maxTurnMinutes = config.maxTurnMinutes
+  assertCodingSessionsConfigSize(Buffer.byteLength(JSON.stringify(file)) + 1)
   await assertCodingRootsClear({ config, configPath, stateDir, workspaceFolders })
   const digest = codingSessionsConfigDigest(config)
   return {
@@ -280,9 +286,7 @@ const chosenPolicy = async (
       facts: codingSessionsFacts(config, digest, input.upgrade ? previous?.facts.ownerAnswers === true : true),
       server: codingSessionsServer(configPath, digest, input.runtime),
     },
-    write: () => (input.writeConfig ?? replaceOwnerOnlyJson)(configPath, {
-      codingSessions: codingSessionsConfigInput(config),
-    }),
+    write: () => (input.writeConfig ?? replaceOwnerOnlyJson)(configPath, file),
   }
 }
 
