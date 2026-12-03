@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -166,11 +166,68 @@ test('ticket question failures require the original scope and publish only fixed
     const authority = ExecutorCodingSessionAuthoritySchema.parse({ ...base, operation, admissions: [evidence],
       purpose: operation === 'session_question_answer' ? 'control' : 'read' })
     const resultScope = executorCodingSessionResultScope(authority)
-    const hostile = { isError: true, content: [{ type: 'text',
-      text: JSON.stringify({ resultScope, code: 'coding_session_question_uncertain', message: 'private provider text' }) }] }
-    assert.throws(() => validateScopedCodingResult(hostile, { ...authority, commandId: randomUUID() }))
-    const normalized = JSON.stringify(validateScopedCodingResult(hostile, authority))
-    assert.doesNotMatch(normalized, /private provider text/)
-    assert.equal(normalized.includes('coding_session_question_uncertain'), operation === 'session_question_answer')
+    for (const code of ['coding_session_question_in_progress', 'coding_session_question_uncertain', 'coding_session_question_stale']) {
+      const hostile = { isError: true, content: [{ type: 'text',
+        text: JSON.stringify({ resultScope, code, message: 'private provider text' }) }] }
+      assert.throws(() => validateScopedCodingResult(hostile, { ...authority, commandId: randomUUID() }))
+      const normalized = JSON.stringify(validateScopedCodingResult(hostile, authority))
+      assert.doesNotMatch(normalized, /private provider text/)
+      assert.equal(normalized.includes(code), operation === 'session_question_answer')
+    }
   }
+})
+
+test('ticket question result before write acknowledgement survives managed status reconnect with private text redacted', async t => {
+  const { createProjector } = await import('../src/coding-session/projection.js')
+  const { TicketQuestionWrite } = await import('../src/coding-session/ticket-questions.js')
+  const { acceptSessionPairingSource, prepareManagedBridgeCall } = await import('../src/coding-session/session-authority.js')
+  const { callCodingBridgeTool } = await import('../src/coding-session/bridge-server.js')
+  const { codingSessionPaths, readJson, writeJsonAtomic } = await import('../src/coding-session/session-files.js')
+  const keys = await import('../src/coding-session/meta-keys.js')
+  const directory = await mkdtemp(join(tmpdir(), 'nessie-question-ack-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const base = scope(), sessionId = randomUUID(), inputId = randomUUID(), requestId = 'req-' + randomUUID()
+  const original = { executorId: base.executorId, originalOwnerGeneration: base.originalOwnerGeneration, startCommandId: randomUUID() }
+  const authority = ExecutorCodingSessionAuthoritySchema.parse({ ...base, operation: 'session_question_status',
+    admissions: [managedSessionEvidence(original, sessionId, base.ownerKey)] })
+  const source = { kind: 'bound' as const, executorId: base.executorId, originalOwnerGeneration: base.originalOwnerGeneration,
+    acceptedPairing: { kind: 'code' as const, id: randomUUID() }, machinePublicKeyDigest: 'c'.repeat(64) }
+  await acceptSessionPairingSource(directory, source)
+  const paths = codingSessionPaths(directory, sessionId)
+  await mkdir(paths.dir, { recursive: true })
+  await writeJsonAtomic(paths.meta, { version: 1, sessionId, ownerKey: base.ownerKey, originalManagedStart: original,
+    agent: 'codex', rootName: 'test', path: '.', title: 'Q&A', createdAt: new Date().toISOString() })
+  const identity = (s: string) => s
+  const rewriter = { rewrite: identity, rewritePaths: identity, rewriteBranch: identity }
+  const projector = createProjector(rewriter)
+  const canary = 'private-fixture-' + randomUUID()
+  projector.redactSecrets([canary])
+  const receipts: unknown[] = []
+  const write = new TicketQuestionWrite(projector, row => receipts.push(row))
+  let acknowledge!: () => void
+  const handoff = write.deliver({ inputId, requestId, turn: 3, kind: 'question_reply_written' },
+    () => new Promise<void>(resolve => { acknowledge = resolve }))
+  write.finish(2, 'foreign turn', false)
+  write.finish(3, 'Result ' + canary, false)
+  assert.deepEqual(receipts, [])
+  acknowledge()
+  await handoff
+  assert.deepEqual(receipts, [{ inputId, requestId, turn: 3, kind: 'question_reply_written',
+    result: { text: 'Result <secret>', isError: false } }])
+  await writeJsonAtomic(paths.state, { inputReceipts: receipts })
+  // A fresh bridge reads only the persisted receipt. Its status operation has its own grant.
+  const read = async (grant: ExecutorCodingSessionAuthority) => {
+    const bridge = { rewriter, call: async (tool: string, args: unknown, meta: import('../src/coding-session/bridge.js').CodingBridgeCallMeta) => {
+      await prepareManagedBridgeCall(directory, directory, tool, args, meta)
+      return { sessionId, ...await readJson<{ inputReceipts: unknown[] }>(paths.state) }
+    } }
+    const raw = await callCodingBridgeTool(bridge, { name: 'session_question_status', arguments: { sessionId, role: 'implementer' },
+      _meta: { [keys.CODING_SESSION_AUTHORITY_META]: grant, [keys.CODING_SESSION_COMMAND_META]: grant.commandId,
+        [keys.CODING_SESSION_OWNER_META]: grant.ownerKey, [keys.CODING_SESSION_PAIRING_SOURCE_META]: source,
+        [keys.CODING_SESSION_CONNECTION_META]: grant.connectionEpoch } })
+    return validateScopedCodingResult(raw, grant)
+  }
+  assert.deepEqual(await read(authority), await read({ ...authority, expiresAt: new Date(Date.now() + 20_000).toISOString() }))
+  assert.equal(JSON.stringify(await read(authority)).includes(canary), false)
+  await assert.rejects(read({ ...authority, originalOwnerGeneration: randomUUID() }))
 })

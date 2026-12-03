@@ -513,6 +513,7 @@ export type ExecutorCodingSessionCloseAccepted = z.infer<typeof ExecutorCodingSe
 /** Only these fixed failures from an original ticket answer can reach its caller. */
 export const ticketQuestionFailure = (operation: string, code: unknown) => {
   if (operation !== 'session_question_answer') return undefined
+  if (code === 'coding_session_question_in_progress') return { code, message: 'The original answer is still being delivered. Read this session for its receipt.' }
   if (code === 'coding_session_question_stale') return { code, message: 'The original provider request is no longer pending. Read status for its outcome.' }
   if (code === 'coding_session_question_uncertain') return { code, message: 'The original answer delivery is uncertain. Check its receipt in this session.' }
   return undefined
