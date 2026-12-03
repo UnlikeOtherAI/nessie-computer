@@ -255,7 +255,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   const start = async (
     value: unknown, ownerKey: string, commandId: string, commandRules: LocalCommandPolicy | undefined,
     personalAuthority?: PersonalInferenceAuthority,
-    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority, localTranscriptExecutorId?: string, localTicket?: boolean,
+    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority,
+    localTranscriptExecutorId?: string, localTicket?: boolean,
   ): Promise<Record<string, unknown>> => {
     // A command already acted on answers with its first outcome, before anything is checked again: rules
     // tightened or a folder removed since then must not turn the retry of a start that happened into a refusal.

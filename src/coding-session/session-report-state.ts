@@ -13,8 +13,8 @@ const closedTransition = async (paths: CodingSessionPaths, state: CodingSessionS
   const size = (await stat(paths.events)).size
   const maxBytes = EVENT_LINE_MAX_BYTES * 4
   const offset = Math.max(0, size - maxBytes)
-  const page = await readEventPage(paths, state.eventsGeneration, { generation: state.eventsGeneration, offset, seq: 0 },
-    { maxBytes, maxEvents: maxBytes })
+  const page = await readEventPage(paths, state.eventsGeneration,
+    { generation: state.eventsGeneration, offset, seq: 0 }, { maxBytes, maxEvents: maxBytes })
   if (page.more || page.events.at(-1)?.seq !== state.lastSeq) return false
   const last = page.events.reverse().find(row => row?.kind === 'system' && row.subtype === 'status')
   return last?.kind === 'system' && last.status === 'closed' && last.reason === state.reason
