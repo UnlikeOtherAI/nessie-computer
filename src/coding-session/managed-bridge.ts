@@ -98,7 +98,10 @@ export type CodingBridgeCallMeta = {
 }
 
 export type CodingBridge = {
-  call: (tool: string, args: unknown, meta: CodingBridgeCallMeta) => Promise<Record<string, unknown>>
+  /** Only the viewer-action adapter supplies the admitted composer input ID. */
+  call: (
+    tool: string, args: unknown, meta: CodingBridgeCallMeta, viewerInputId?: string,
+  ) => Promise<Record<string, unknown>>
   /** What every answer passes through once more on its way out (`bridge-server.ts`). */
   rewriter: PathRewriter
 }
@@ -314,7 +317,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   /** send, interrupt and close: one request per executor command, then a live host. */
   const request = async (
     kind: 'send' | 'interrupt' | 'close', value: unknown, ownerKey: string, commandId: string,
-    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority,
+    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority, viewerInputId?: string,
   ): Promise<Record<string, unknown>> => {
     const args = argumentsFor(value, kind === 'send' ? ['sessionId', 'message', 'terminal'] : ['sessionId'])
     const { paths, meta } = await owned(args.sessionId, ownerKey, authority)
@@ -346,7 +349,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     }
     await claimCommand(stateDir, { commandId, ownerKey, tool: `session_${kind}`, sessionId: meta.sessionId, at: new Date().toISOString() }, effect)
     const at = new Date().toISOString()
-    await writeRequest(paths, { id: commandId, kind, ...(text === undefined ? {} : { text }), at }, effect)
+    await writeRequest(paths, { id: commandId, kind, ...(text === undefined ? {} : { text }),
+      ...(viewerInputId ? { inputId: viewerInputId } : {}), at }, effect)
     await ensureHost(paths, meta.sessionId, true, effect)
     return {
       sessionId: meta.sessionId,
@@ -453,7 +457,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
 
   return {
     rewriter: rootSet.rewriter,
-    call: async (tool, args, meta) => {
+    call: async (tool, args, meta, viewerInputId) => {
       try {
         const authority = preparedManagedSessionAuthority(meta)
         const effectScope = originalManagedEffectScope(meta)
@@ -496,7 +500,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
             meta.sessionPairingSource?.kind === 'unbound_local' ? meta.sessionPairingSource.executorId : undefined)
         }
         if (tool === 'session_status') return await status(args, ownerKey, authority)
-        if (tool === 'session_send') return await request('send', args, ownerKey, commandId, authority, effect)
+        if (tool === 'session_send') return await request('send', args, ownerKey, commandId, authority, effect, viewerInputId)
         if (tool === 'session_interrupt') return await request('interrupt', args, ownerKey, commandId, authority, effect)
         if (tool === 'session_close') return await request('close', args, ownerKey, commandId, authority, effect)
         if (tool === 'session_review') return await review(args, ownerKey, authority)

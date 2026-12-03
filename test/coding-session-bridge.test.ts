@@ -452,9 +452,12 @@ test('no host path, no account data and no OS user or host name reach any answer
       harness.root, harness.dir, homedir(), tmpdir(), 'person@example.com', 'Private Org', 'Private Docs',
       // A token the agent printed, and a value the configuration set, never leave the host.
       `ghp_${'Z9y8'.repeat(9)}`, 'from-config',
-      // Nor do the OS user and host names git and a shell prompt print (a generic or two-letter one is left alone).
-      ...names,
     ]
+    for (const name of names) {
+      // The projector redacts whole account and host names. For example, "pro" also occurs in "providers".
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+      assert.doesNotMatch(all, new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu'))
+    }
     for (const value of forbidden) {
       for (const spelling of new Set([value, value.replaceAll('\\', '/'), value.replaceAll('\\', '\\\\'), value.toLowerCase()])) {
         assert.equal(all.includes(spelling), false, `an answer carried ${spelling}`)

@@ -69,8 +69,7 @@ export const writeRequest = async (
   const temporary = effect ? join(intents, `${request.id}.json`) : join(paths.dir, `.request-${randomUUID()}.tmp`)
   await effect?.consume()
   effect?.assertLive()
-  const sendId = request.kind === 'send' && AGENT_SESSION_ID_PATTERN.test(request.id) ? request.id : undefined
-  const retained = { ...request, ...(sendId ? { inputId: sendId } : {}),
+  const retained = { ...request,
     ...(effect ? { sessionAuthority: effect.queuedCarrier } : {}) }
   await writeFile(temporary, `${JSON.stringify(retained)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   try {

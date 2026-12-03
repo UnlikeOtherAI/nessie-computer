@@ -265,7 +265,7 @@ if (argv.includes('app-server')) {
 } else {
 // ---- Claude Code: one long-lived process, stream-json over stdio. ----
 const sessionId = option('--resume') ?? option('--session-id') ?? randomUUID()
-record({ agent: 'claude', event: 'start', sessionId, resume: argv.includes('--resume'), cwd: process.cwd(), argv })
+record({ agent: 'claude', event: argv.includes('--no-session-persistence') ? 'probe' : 'start', sessionId, resume: argv.includes('--resume'), cwd: process.cwd(), argv })
 process.on('exit', () => record({ agent: 'claude', event: 'exit' }))
 
 let totalCost = 0
@@ -472,7 +472,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const content = message.message?.content
   const text = typeof content === 'string' ? content : content?.map((block) => block.text ?? '').join('') ?? ''
   const entry = { uuid: message.uuid ?? randomUUID(), text }
-  record({ agent: 'claude', event: 'message', text })
+  record({ agent: 'claude', event: 'message', text, uuid: entry.uuid })
   lifecycle(entry.uuid, 'queued')
   queued.push(entry)
   if (!turn) void drain()
