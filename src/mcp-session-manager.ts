@@ -386,6 +386,11 @@ export const createExecutorMcpSessionManager = (
         }
       }
       if (requestMeta && !session.trustedCodingBridge) delete requestMeta['nessie/personal-authority']
+      const ticketStart = tool === 'session_start' && requestMeta?.[CODING_SESSION_LOCAL_TICKET_META] === true
+      // A queued start can reach its turn after the previous call lost the bridge.
+      if (ticketStart && (session.dead || session.client.transport !== session.transport)) {
+        return unavailable(`The MCP server "${server}" stopped before the call was sent.`)
+      }
       let result
       try {
         result = await session.client.callTool(
@@ -402,9 +407,7 @@ export const createExecutorMcpSessionManager = (
         )
       } catch (error) {
         // A detached ticket host can survive a lost tools/call reply.
-        if (tool === 'session_start' && requestMeta?.[CODING_SESSION_LOCAL_TICKET_META] === true) {
-          return { ...EXECUTOR_COMMAND_UNKNOWN_OUTCOME_RESULT }
-        }
+        if (ticketStart) return { ...EXECUTOR_COMMAND_UNKNOWN_OUTCOME_RESULT }
         if (session.dead) {
           log(`local MCP server "${server}" died during tools/call`, guard ? undefined : error)
           return unavailable(`The MCP server "${server}" stopped during the call.`)

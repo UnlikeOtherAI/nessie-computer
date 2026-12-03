@@ -185,6 +185,12 @@ had started executing reports `EXECUTOR_COMMAND_UNKNOWN_OUTCOME`, because its
 side effect may have happened; one with a result sends it again. A journal
 left by an older daemon (`command-recovery.json`) is taken over at start.
 
+If the coding-session bridge disconnects before it receives a queued ticket
+start, Nessie Computer reports `EXECUTOR_MCP_UNAVAILABLE` and the role can
+retry. If a dispatched ticket start loses its reply, the result is
+`EXECUTOR_COMMAND_UNKNOWN_OUTCOME`. The original host can still report its
+start command ID so Nessie can recover that session.
+
 ## Local shapes the apps read
 
 The daemon keeps `sessions.json` in the team's state directory (owner-only)
