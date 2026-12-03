@@ -1,3 +1,4 @@
+import { CodingModelIdSchema } from '@nessie/executor-protocol'
 import type { CodingAgentLaunch } from './config.js'
 import { CODING_EVENT_LIMITS, exitCodeFromToolResult, looksLikeTestCommand, type Projector } from './projection.js'
 import { claudePromptOf, type ClaudePrompt } from './claude-requests.js'
@@ -80,6 +81,7 @@ export const claudeUnsupportedLine = (requestId: string): string => line(
 )
 
 export type ClaudeSignals = {
+  resolvedModel?: string
   events: CodingEventBody[]
   ready?: true
   initializeFailed?: true
@@ -168,6 +170,8 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
   const acceptSystem = (event: Record<string, unknown>, signals: ClaudeSignals): void => {
     if (event.subtype === 'init') {
       if (typeof event.session_id === 'string') signals.agentSessionId = event.session_id
+      const reported = CodingModelIdSchema.safeParse(event.model).data
+      if (reported) signals.resolvedModel = reported
       const model = projector.line(event.model, 100)
       const permissionMode = projector.line(event.permissionMode, 40)
       if (`${model}|${permissionMode}` !== lastInit) {
@@ -199,6 +203,8 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
       || event.error === 'cloud_credential_error') turnFailure = 'agent_not_logged_in'
     if (event.error === 'rate_limit') turnFailure = 'agent_quota_exhausted'
     if (turnFailure) signals.providerFailure = turnFailure
+    const reported = record(event.message) && CodingModelIdSchema.safeParse(event.message.model).data
+    if (reported) signals.resolvedModel = reported
     const content = record(event.message) && Array.isArray(event.message.content) ? event.message.content : []
     for (const block of content) {
       if (!record(block)) continue
@@ -258,9 +264,11 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
     const costUsd = total === undefined ? undefined : Math.max(0, Math.round((total - processCostUsd) * 1e6) / 1e6)
     if (total !== undefined) processCostUsd = total
     const origin = record(event.origin) && typeof event.origin.kind === 'string' ? projector.line(event.origin.kind, 40) : undefined
-    const errors = Array.isArray(event.errors) ? event.errors.filter((error) => typeof error === 'string') : []
+    const errors = event.is_error === true && Array.isArray(event.errors)
+      ? event.errors.filter((value): value is string => typeof value === 'string').slice(0, 5).join('\n') : undefined
     const result: CodingSessionResult = {
-      text: projector.text(event.result ?? errors.join('\n'), CODING_EVENT_LIMITS.result),
+      text: projector.text(errors, CODING_EVENT_LIMITS.result)
+        || projector.text(event.result, CODING_EVENT_LIMITS.result),
       isError: event.is_error === true,
       subtype: projector.line(event.subtype, 60) || 'unknown',
       ...(typeof event.num_turns === 'number' ? { turns: event.num_turns } : {}),

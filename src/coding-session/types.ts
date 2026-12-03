@@ -62,6 +62,7 @@ export type CodingSessionMeta = {
   model?: string
   /** The thinking effort this session's start chose from the owner's list; absent for the CLI's own default. */
   effort?: import('@nessie/executor-protocol').ExecutorCodingEffort
+  selectionReason?: string
 }
 
 export type CodingPermissionDenial = { tool: string; summary: string }
@@ -74,6 +75,7 @@ export type CodingSessionResult = {
   /** This turn's cost: the CLI reports a per-process running total, so this is its delta. */
   costUsd?: number
   durationMs?: number
+  resolvedModel?: string
   permissionDenials: CodingPermissionDenial[]
   /** Set when the turn started without a message from us (a finished background task). */
   origin?: string
@@ -95,6 +97,10 @@ export type CodingSessionState = {
   updatedAt: string
   turn: number
   agentSessionId?: string
+  /** Identity reported by the provider, separate from the requested model or alias. */
+  resolvedModel?: string
+  /** Projected refusal from protocol setup before there was a turn result. */
+  providerFailure?: string
   /** True once the agent has written a transcript, so a new process resumes it. */
   agentSessionStarted?: boolean
   /**

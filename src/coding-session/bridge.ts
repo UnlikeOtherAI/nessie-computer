@@ -27,7 +27,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   process.stdin.once('end', () => { void existing.close() })
   return { rewriter: managed.rewriter, call: async (tool, value, meta) => {
     // Inventory/withdrawal are system operations. They never establish content or input authority.
-    const system = ['session_inventory', 'session_list_all', 'session_close_all', 'existing_session_refresh'].includes(tool)
+    const system = ['session_inventory', 'session_list_all', 'session_close_all', 'existing_session_refresh',
+      'session_model_catalog'].includes(tool)
     const authority = system && meta.daemonControl ? null
       : await prepareManagedBridgeCall(dirname(loaded.configPath), loaded.stateDir, tool, value, meta)
     if (authority) {
@@ -96,7 +97,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       return managed.call(tool, value, meta)
     }
     if (tool === 'session_list') {
-      const args = argumentsFor(value, ['provider', 'cursor', 'search'])
+      const args = argumentsFor(value, ['provider', 'cursor', 'search', 'managedOnly'])
+      if (args.managedOnly === true) return managed.call(tool, {}, meta)
       if (args.provider !== undefined && args.provider !== 'codex' && args.provider !== 'claude') {
         throw new CodingBridgeError('coding_session_invalid_arguments', 'provider must be codex or claude.')
       }

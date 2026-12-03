@@ -150,6 +150,9 @@ if (argv.includes('app-server')) {
     turn = current
     const { id } = current
     notify('turn/started', { threadId, turn: { id, status: 'inProgress', items: [] } })
+    if (prompt.includes('#reroute')) notify('model/rerouted', {
+      threadId, turnId: id, fromModel: 'gpt-5.5-resolved', toModel: 'gpt-5.5-rerouted',
+    })
     const finish = (status, extra = {}) => {
       notify('turn/completed', { threadId, turn: { id, status, items: [], ...extra } })
       turn = undefined
@@ -228,7 +231,8 @@ if (argv.includes('app-server')) {
       config = params.config ?? {}
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
         approvalPolicy: params.approvalPolicy, configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
-      reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } })
+      reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' },
+        ...(params.model ? { model: `${params.model}-resolved` } : {}) })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''
       record({ agent: 'codex', event: 'message', text: prompt, ...(params.effort ? { effort: params.effort } : {}) })

@@ -11,6 +11,7 @@ import {
 } from './executor-coding-sessions.js'
 import { RunIdSchema } from './ids.js'
 import { TimestampSchema } from './schema-primitives.js'
+import { ExecutorCodingModelCatalogSchema } from './executor-coding-models.js'
 
 /**
  * A paired executor can front MCP servers that are installed on its own host
@@ -267,11 +268,13 @@ export const ExecutorLocalMcpStatusSchema = z
       .array(ExecutorCodingSessionSummarySchema)
       .max(EXECUTOR_CODING_SESSION_REPORT_MAXIMUM)
       .optional(),
+    codingModelCatalog: ExecutorCodingModelCatalogSchema.optional(),
     observedAt: TimestampSchema,
   })
   .strict()
   .refine(
-    (status) => status.codingSessions === undefined || status.server === EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
+    (status) => (status.codingSessions === undefined && status.codingModelCatalog === undefined)
+      || status.server === EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
     'Only the coding-sessions bridge reports coding sessions.',
   )
 export type ExecutorLocalMcpStatus = z.infer<typeof ExecutorLocalMcpStatusSchema>

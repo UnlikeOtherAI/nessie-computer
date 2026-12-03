@@ -11,7 +11,10 @@ export type CodexNotification = { method: string; params: Record<string, unknown
 
 export class CodexRequestFailed extends Error {
   override readonly name = 'CodexRequestFailed'
-  constructor(readonly method: string, readonly code: number | undefined, readonly signInRequired = false) {
+  constructor(
+    readonly method: string, readonly code: number | undefined, readonly signInRequired = false,
+    readonly providerReason?: string,
+  ) {
     super(`Codex refused ${method}.`)
   }
 }
@@ -103,7 +106,9 @@ export class CodexAppConnection {
     clearTimeout(pending.timer)
     if (message.error !== undefined) {
       const code = record(message.error) && typeof message.error.code === 'number' ? message.error.code : undefined
-      pending.reject(new CodexRequestFailed(pending.method, code, codexSignInRequired(message.error)))
+      const reason = record(message.error) && typeof message.error.message === 'string'
+        ? message.error.message.slice(0, 4_096) : undefined
+      pending.reject(new CodexRequestFailed(pending.method, code, codexSignInRequired(message.error), reason))
     } else pending.resolve(message.result)
     return {}
   }

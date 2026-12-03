@@ -72,7 +72,7 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
     context.update({
       status: interruptRequested ? 'interrupted' : 'waiting_for_input',
       reason: interruptRequested ? interruptReason : result.isError ? providerFailure : undefined,
-      lastResult: result,
+      lastResult: { ...result, ...(state.resolvedModel ? { resolvedModel: state.resolvedModel } : {}) },
       permissionDenials: [...state.permissionDenials, ...result.permissionDenials].slice(-20),
       ...(result.costUsd === undefined ? {} : { totalCostUsd: (state.totalCostUsd ?? 0) + result.costUsd }),
       turnStartedAt: undefined,
@@ -87,6 +87,9 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
   ): Promise<void> => {
     for (const event of signals.events) context.emit(event)
     if (signals.providerFailure) providerFailure = signals.providerFailure
+    if (signals.resolvedModel !== undefined && context.state().resolvedModel !== signals.resolvedModel) {
+      context.update({ resolvedModel: signals.resolvedModel })
+    }
     if (signals.ready) ready.resolve()
     if (signals.initializeFailed) ready.reject(new AgentStartError('agent_exited'))
     // It becomes `--resume <id>` for every later process, so only an id of the documented shape is kept.
