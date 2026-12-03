@@ -201,7 +201,9 @@ a decline is told to the agent (Claude's deny message; Codex's running turn via
 
 On macOS, the session host restores your login name and shell from the OS
 account. It picks up the executable path, locale and supported tool
-settings from the interactive login shell. Claude and Codex use their own
+settings from the interactive login shell. Sessions inherit `HTTP_PROXY`,
+`HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, including their lowercase forms.
+Claude and Codex use their own
 sign-ins on the Mac. The host does not open their credential stores.
 
 For a directly configured Claude executable, the official Claude Agent SDK

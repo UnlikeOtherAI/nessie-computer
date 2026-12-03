@@ -156,6 +156,28 @@ test('macOS: launchctl supplies the agent socket, the login shell the rest, past
   assert.deepEqual(parseLoginEnvironment('no marker at all'), {})
 })
 
+test('macOS: provider launches inherit proxy settings exported only in the login shell', {
+  skip: process.platform === 'win32' && 'requires the POSIX shell used for login environment capture',
+}, async () => {
+  const proxies = {
+    HTTP_PROXY: 'http://http.example:8080', HTTPS_PROXY: 'http://https.example:8080',
+    ALL_PROXY: 'socks5://all.example:1080', NO_PROXY: 'localhost,.example.org',
+    http_proxy: 'http://lower-http.example:8080', https_proxy: 'http://lower-https.example:8080',
+    all_proxy: 'socks5://lower-all.example:1080', no_proxy: '127.0.0.1,.example.net',
+  }
+  const environment = await buildAgentEnvironment({
+    platform: 'darwin', received: { PATH: '/usr/bin:/bin' }, config: { inheritUserSession: true, pass: [], set: {} },
+    run: async (file, args) => {
+      if (file === '/bin/launchctl') return { code: 0, missing: false, stdout: '' }
+      return runCommand('/bin/sh', ['-c', args[1]!], {
+        env: { PATH: '/usr/bin:/bin', ...proxies, UNRELATED_PROFILE_VALUE: 'local-only' },
+      })
+    },
+  })
+  for (const [name, value] of Object.entries(proxies)) assert.equal(environment[name], value)
+  assert.equal(environment.UNRELATED_PROFILE_VALUE, undefined)
+})
+
 test('macOS: a failed login shell gets one slower retry, then launchd supplies PATH', async () => {
   const shellTimeouts: number[] = []
   const env = await captureUserSessionEnvironment('darwin', { PATH: '/usr/bin' }, async (file, args, options) => {
