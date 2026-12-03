@@ -66,6 +66,9 @@ export type CodingAgentLaunch = CodingAgentConfig & { effort?: CodingEffort }
  */
 export const DEFAULT_CODING_EFFORTS: readonly CodingEffort[] = ['low', 'medium', 'high']
 
+// These are the limits older builds signed when the file omitted them.
+export const LEGACY_CODING_SESSION_LIMITS = { maxLiveSessionsPerOwner: 3, maxTurnMinutes: 45 } as const
+
 export type CodingSessionsConfig = {
   ticketQuestions?: true
   existingSessions?: true
@@ -365,12 +368,14 @@ export const normalizeCodingSessionsConfig = (
     agents,
     agentEnv: agentEnvironment(value.agentEnv),
     maxLiveSessionsPerOwner: value.maxLiveSessionsPerOwner === null ? null : boundedNumber(
-      value.maxLiveSessionsPerOwner, 'codingSessions.maxLiveSessionsPerOwner', options.storedFile ? 3 : undefined,
+      value.maxLiveSessionsPerOwner, 'codingSessions.maxLiveSessionsPerOwner',
+      options.storedFile ? LEGACY_CODING_SESSION_LIMITS.maxLiveSessionsPerOwner : undefined,
       { min: 0, max: 20, integer: true },
     ) ?? null,
     idleMinutes: boundedNumber(value.idleMinutes, 'codingSessions.idleMinutes', 30, { min: 0, max: 1_440 })!,
     maxTurnMinutes: value.maxTurnMinutes === null ? null : boundedNumber(
-      value.maxTurnMinutes, 'codingSessions.maxTurnMinutes', options.storedFile ? 45 : undefined, { min: 0, max: 1_440 },
+      value.maxTurnMinutes, 'codingSessions.maxTurnMinutes',
+      options.storedFile ? LEGACY_CODING_SESSION_LIMITS.maxTurnMinutes : undefined, { min: 0, max: 1_440 },
     ) ?? null,
     ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }),
     closeOnDaemonShutdown: value.closeOnDaemonShutdown === true,

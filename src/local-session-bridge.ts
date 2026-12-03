@@ -1,4 +1,4 @@
-import { codingSessionsConfigInput, loadCodingSessionsConfig } from './coding-session/config.js'
+import { codingSessionsConfigInput, LEGACY_CODING_SESSION_LIMITS, loadCodingSessionsConfig } from './coding-session/config.js'
 import { codingSessionsConfigPath, type ExecutorRuntime } from './coding-sessions-policy.js'
 import { configureExecutorLocalPolicy } from './pair.js'
 import type { ExecutorLocalState } from './state-store.js'
@@ -24,7 +24,9 @@ export const enableLocalSessionBridge = async (
     [...new Set([...state.descriptor.operationKeys, 'mcp.tools', 'mcp.call'])],
     undefined, undefined, undefined, undefined, undefined,
     {
-      requested: loaded ? codingSessionsConfigInput(loaded.config) : { roots: [], agents: {}, existingSessions: true },
+      // A daemon adding its built-in terminal to an old pairing has no new review from the owner.
+      requested: loaded ? codingSessionsConfigInput(loaded.config)
+        : { roots: [], agents: {}, existingSessions: true, ...LEGACY_CODING_SESSION_LIMITS },
       upgrade: true,
       runtime,
     })

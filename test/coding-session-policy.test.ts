@@ -439,6 +439,7 @@ test('a pairing without the bridge gains it, terminal included, with no roots', 
     const upgraded = await enableLocalSessionBridge(s.stateDir, state, runtime)
     assert.deepEqual(upgraded.descriptor.operationKeys.filter((key) => key.startsWith('mcp.')).sort(), ['mcp.call', 'mcp.tools'])
     assert.deepEqual(upgraded.descriptor.codingSessions?.agents, ['terminal'])
+    assert.equal(upgraded.descriptor.codingSessions?.maxLiveSessionsPerOwner, 3)
     assert.deepEqual(upgraded.descriptor.codingSessions?.rootNames, [])
     assert.equal(upgraded.descriptor.codingSessions?.terminalCommands, 'commandRules')
     assert.equal(upgraded.descriptor.codingSessions?.ownerAnswers, undefined, 'a terminal has no prompts to answer')
