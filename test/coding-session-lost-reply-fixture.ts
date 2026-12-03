@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { ExecutorCodingSessionSummarySchema } from '@nessie/executor-protocol'
+import { ExecutorCodingSessionSummarySchema, type ExecutorCodingSessionSummary } from '@nessie/executor-protocol'
 import { createCodingHarness, waitUntil } from './coding-session-harness.js'
 
 /** Exercise the daemon transport with the original dispatched command and ticket owner. */
-export const loseTicketStartReply = async (command: string, owner: string) => {
+export const withLostTicketStartReply = async (command: string, owner: string, launch: Record<string, unknown>,
+  check: (result: Record<string, unknown>, session: ExecutorCodingSessionSummary) => Promise<void>) => {
   const harness = await createCodingHarness({ reviewedDigest: true })
-  const launch = { agent: 'claude', root: 'work', prompt: 'Review this change' }
   try {
     const refused = await harness.call('session_start', { ...launch, root: 'unavailable' }, { owner, localTicket: true })
     assert.equal(refused.ok, false)
@@ -25,7 +25,7 @@ export const loseTicketStartReply = async (command: string, owner: string) => {
     })
     assert.equal(session.localStartCommandId, command)
     assert.equal(session.ownerKey, owner)
-    return { result: lost.body, session }
+    await check(lost.body, session)
   } finally {
     await harness.cleanup()
   }
