@@ -146,7 +146,9 @@ export type CodingSessionsDaemon = {
   /** At shutdown, when the reviewed configuration opts in. */
   shutdown: () => Promise<void>
   /** The open sessions for the local-MCP report, or undefined when the bridge could not say. */
-  report: () => Promise<{ sessions: ExecutorCodingSessionSummary[]; complete: boolean; scanStartedAt?: string } | undefined>
+  report: () => Promise<{
+    sessions: ExecutorCodingSessionSummary[]; complete: boolean; scanStartedAt?: string
+  } | undefined>
   modelCatalog: () => Promise<import('@nessie/executor-protocol').ExecutorCodingModelCatalog | undefined>
   /** The file every session host replaces when a session changes, or undefined without a bridge. */
   changeMarker: () => string | undefined

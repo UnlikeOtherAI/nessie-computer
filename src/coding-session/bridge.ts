@@ -75,8 +75,9 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       const result = await managed.call(tool, {}, meta)
       const native = project(await existing.inventory())
       const rows = [...(result.sessions as Record<string, unknown>[]), ...native]
-      return { sessions: openFirst(rows), scanStartedAt: result.scanStartedAt, verifiedScanComplete: result.complete === true
-        && existing.inventoryIsComplete() && rows.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM }
+      return { sessions: openFirst(rows), scanStartedAt: result.scanStartedAt,
+        verifiedScanComplete: result.complete === true && existing.inventoryIsComplete()
+          && rows.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM }
     }
     if (tool === 'session_conversation' && meta.daemonControl) {
       const args = argumentsFor(value, ['sessionId', 'ownerKey'])
