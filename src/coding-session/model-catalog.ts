@@ -172,7 +172,7 @@ export const readProviderCatalog = async (
 
 /** A start rechecks the exact model/effort pair on the chosen profile. The
  * catalog exposes model choices only, never profile identities or balances. */
-const profileCatalog = async (agent: Agent, configured: CodingAgentConfig, env: NodeJS.ProcessEnv) => {
+const profileCatalog = async (agent: Agent, configured: CodingAgentConfig, env: Record<string, string>) => {
   if (!configured.accountProfiles) return readProviderCatalog(agent, configured, env)
   const profiles = await codingProfiles(agent, configured.accountProfiles, env)
   const catalogs = await Promise.all(profiles.map(profile =>
