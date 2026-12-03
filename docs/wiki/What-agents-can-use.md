@@ -125,7 +125,9 @@ configured sign-in.
 
 At start, the computer checks which profiles offer the requested model and
 effort. It compares fresh provider-reported remaining percentages when the
-plan and allowance windows match. A profile must have at least as much left
+plan and allowance windows match for the same confirmed model and effort.
+A CLI default that the launch leaves to the profile or project yields an unknown comparison.
+A profile must have at least as much left
 in every window to win. Ties and unknown comparisons use the first eligible
 profile in the owner's order. The session keeps its chosen profile on
 follow-ups and resume. A missing quota reading leaves the comparison unknown.

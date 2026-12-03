@@ -1,14 +1,14 @@
 import {
-  CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE,
+  CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE, ExecutorCodingEffortSchema, type ExecutorCodingModel,
 } from '@nessie/executor-protocol'
 import { buildAgentEnvironment, runCommand } from './agent-env.js'
 import { CodingBridgeError } from './bridge-tools.js'
 import { highestComparableAllowance } from './connection-allowance.js'
 import type { CodingAgentConfig, LoadedCodingSessionsConfig } from './config.js'
-import { readProviderCatalog } from './model-catalog.js'
+import { codingModelPolicy, readProviderCatalog } from './model-catalog.js'
 import { codingProfiles } from './profile-environment.js'
 import { claudeStatusPrincipal, type ProfileObservation } from './profile-identity.js'
-import { offeredCodingModel, requestedCodingChoice } from './session-choice.js'
+import { offeredCodingModel, requestedCodingChoice, type CodingSessionChoice } from './session-choice.js'
 import type { StructuredCodingAgentName } from './types.js'
 
 /** Owner-only session metadata. The bridge exposes only the selection reason. */
@@ -16,6 +16,24 @@ export type CodingProfilePin = {
   key: string
   identity: string
   selection: 'only_eligible' | 'highest_comparable' | 'unknown'
+}
+
+/** Catalog defaults describe a model. Profile and project settings may change what an omitted
+ * choice actually runs. Only compare a tuple the launch fixes and the provider offers. */
+export const confirmedAllowanceChoice = (
+  agent: StructuredCodingAgentName, configured: CodingAgentConfig,
+  choice: CodingSessionChoice, row: ExecutorCodingModel,
+): string | undefined => {
+  const requested = choice.model ?? codingModelPolicy(configured).defaultModel
+  if (!requested) return undefined
+  const model = row.resolvedModel ?? (agent === 'codex' && !/^(?:auto|default|latest)$|-latest$/iu.test(requested)
+    ? row.id : undefined)
+  const flag = configured.args.map(arg => arg === '--effort' || arg.startsWith('--effort=')).lastIndexOf(true)
+  const fixed = flag < 0 ? undefined : configured.args[flag] === '--effort'
+    ? configured.args[flag + 1] : configured.args[flag]?.slice('--effort='.length)
+  const effort = choice.effort ?? ExecutorCodingEffortSchema.safeParse(fixed).data
+  if (!model || !effort || !row.efforts?.some(entry => entry.level === effort)) return undefined
+  return JSON.stringify([model, effort])
 }
 
 export const startProfileChoice = async (
@@ -38,7 +56,7 @@ export const startProfileChoice = async (
     if (evidence?.blocked) { blocked = true; return }
     if (!evidence?.identity) { incomplete = true; return }
     return { key: profile.key, identity: evidence.identity, reading: evidence.reading,
-      model: model.resolvedModel ?? model.id }
+      bucket: confirmedAllowanceChoice(agent, configured, choice, model) }
   }))
   const eligible = choices.filter(candidate => candidate !== undefined)
   if (!eligible.length && (incomplete || blocked)) {
@@ -47,12 +65,13 @@ export const startProfileChoice = async (
       : 'The provider currently blocks use of the approved connections for this session.')
   }
   if (!eligible.length) throw new CodingBridgeError(CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE)
-  const [first] = eligible
+  const bucket = eligible[0]!.bucket
   const identities = new Set(eligible.map(candidate => candidate.identity))
   const workspaces = eligible.map(candidate => candidate.reading?.workspaceKey)
   const distinct = identities.size === eligible.length && workspaces.every(Boolean)
     && new Set(workspaces).size === eligible.length
-  const index = !incomplete && distinct && eligible.every(candidate => candidate.model === first!.model)
+  const equivalent = bucket !== undefined && eligible.every(candidate => candidate.bucket === bucket)
+  const index = !incomplete && distinct && equivalent
     ? highestComparableAllowance(eligible.map(candidate => candidate.reading)) : undefined
   const selected = eligible[index ?? 0]!
   const selection = !incomplete && eligible.length === 1 ? 'only_eligible'

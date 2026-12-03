@@ -10,6 +10,7 @@ import { createCodingHarness, SCRIPTED_AGENT, waitUntil } from './coding-session
 import { codexCodingPrincipal, codexProfileObservation } from '../src/coding-session/profile-identity.js'
 import { hostCodingProfile } from '../src/coding-session/host-profile.js'
 import { codingProfiles } from '../src/coding-session/profile-environment.js'
+import { confirmedAllowanceChoice } from '../src/coding-session/profile-choice.js'
 
 test('remaining allowance requires current, comparable provider windows across every eligible route', () => {
   const now = Date.now()
@@ -30,6 +31,21 @@ test('remaining allowance requires current, comparable provider windows across e
     { ...high, windows: high.windows.map(window => ({ ...window, resetsAt: new Date(now - 1).toISOString() })) }]) {
     assert.equal(highestComparableAllowance([low, rival], now), undefined)
   }
+})
+
+test('a comparison requires the same confirmed model and effective effort', () => {
+  const config = { command: ['claude'], args: [], allowedTools: [], disallowedTools: [] }
+  const alias = { id: 'default', displayName: 'Default', isDefault: true, selectable: true, defaultEffort: 'high',
+    efforts: [{ level: 'high' }] } as const
+  const row = { ...alias, efforts: [...alias.efforts], resolvedModel: 'model-v1' }
+  const selected = { model: 'default', effort: 'high' } as const
+  const bucket = confirmedAllowanceChoice('claude', config, selected, row)
+  assert.ok(bucket)
+  assert.notEqual(confirmedAllowanceChoice('claude', config, selected, { ...row, resolvedModel: 'model-v2' }), bucket)
+  assert.equal(confirmedAllowanceChoice('claude', config, { model: 'default' }, row), undefined)
+  assert.equal(confirmedAllowanceChoice('codex', config, { effort: 'high' }, row), undefined)
+  assert.equal(confirmedAllowanceChoice('codex', config, selected, { ...row, resolvedModel: undefined }), undefined)
+  assert.equal(confirmedAllowanceChoice('claude', { ...config, model: 'default', args: ['--effort', 'high'] }, {}, row), bucket)
 })
 
 test('Codex account identity survives missing quota and cannot take its authority from another workspace', () => {
@@ -147,8 +163,11 @@ test('a managed start ranks eligible profiles on the computer and keeps its conn
     const exhausted = await harness.call('session_start', { agent: 'codex', root: 'work', model: 'role-model',
       effort: 'high', prompt: 'Both accounts are explicitly blocked' })
     assert.equal(exhausted.ok, false)
+    await Promise.all([setUsage(0, 60), setUsage(1, 10)])
+    const defaultEffort = await harness.call('session_start', { agent: 'codex', root: 'work', model: 'role-model',
+      prompt: 'Keep the effort chosen by the local profile' })
+    assert.equal(defaultEffort.body.connectionSelection, 'unknown')
     // Discovery sees the approved login; the actual provider's project routes to a different one.
-    await setUsage(1, 10)
     await writeFile(join(harness.root, 'fixture-routing.json'), JSON.stringify({ name: 'reconnected-login' }))
     const rejected = await harness.call('session_send', { sessionId, message: 'Do not forward to another login' })
     assert.equal(rejected.ok, true)
