@@ -131,7 +131,8 @@ export const createCodexTurnState = (projector: Projector) => {
       } else if (method === 'serverRequest/resolved' && (typeof params.requestId === 'number' || typeof params.requestId === 'string')) {
         signals.resolvedRequest = params.requestId
       } else if (method === 'turn/completed' && record(params.turn)) {
-        const status = params.turn.status === 'interrupted' ? 'interrupted' : params.turn.status === 'failed' ? 'failed' : 'completed'
+        const status = params.turn.status === 'completed' ? 'completed'
+          : params.turn.status === 'interrupted' ? 'interrupted' : 'failed'
         const error = record(params.turn.error) ? params.turn.error.message : undefined
         const durationMs = Date.now() - started
         signals.turnEnded = status === 'failed'

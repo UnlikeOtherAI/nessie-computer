@@ -76,6 +76,10 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   let turnActive = false
   let turnBeginning = false
   let turnId: string | undefined
+  let resolvedModel: string | undefined
+  let turnModel: string | undefined
+  const providerModel = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(v)
+    ? v : undefined
   let interrupt: { reason?: string; sent: boolean; effect?: SessionEffectAuthority } | undefined
   let closing = false
   let ending = false
@@ -180,6 +184,14 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     const { notification, request } = rpc?.accept(line) ?? {}
     if (request) await serve(request)
     if (!notification) return
+    const { method, params } = notification
+    if (typeof params.threadId === 'string' && params.threadId !== threadId) return
+    if (turnId && typeof params.turnId === 'string' && params.turnId !== turnId) return
+    if (method === 'model/rerouted' && turnActive) {
+      turnModel = params.threadId === threadId && params.turnId === turnId ? providerModel(params.toModel) : undefined
+    }
+    if (method === 'item/completed' && record(params.item) && params.item.type === 'agentMessage'
+      && (!turnId || params.threadId !== threadId || params.turnId !== turnId)) turnModel = undefined
     const item = notification.params.item
     const started = notification.method === 'item/started' && record(item) && item.type === 'fileChange'
     if (started && typeof item.id === 'string') {
@@ -204,7 +216,11 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       const id = asked.get(signals.resolvedRequest)
       if (id) await context.requests.withdraw(id, 'cancelled', 'provider_cancelled')
     }
-    if (signals.turnEnded && turnActive) await finishTurn(signals.turnEnded)
+    if (signals.turnEnded && turnActive) {
+      const confirmed = signals.turnEnded.status === 'completed' && params.threadId === threadId
+        && turnId && record(params.turn) && params.turn.id === turnId
+      await finishTurn({ ...signals.turnEnded, ...(confirmed && turnModel ? { providerModel: turnModel } : {}) })
+    }
   }
 
   const exited = async (spawned: AgentProcess): Promise<void> => {
@@ -281,6 +297,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
         throw new AgentStartError('agent_session_id_invalid')
       }
       threadId = thread.id
+      resolvedModel = record(answer) ? providerModel(answer.model) : undefined
       if (!state.agentSessionStarted) context.update({ agentSessionId: thread.id, agentSessionStarted: true })
     } catch (error) {
       await stop()
@@ -313,6 +330,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       context.emit({ kind: 'user', text: context.projector.text(text, CODING_EVENT_LIMITS.user) })
       context.update({ status: 'working', reason: undefined, turn: state.turn + 1, turnStartedAt: new Date().toISOString() })
       turn.begin()
+      turnModel = resolvedModel
       turnActive = true
       // The session's chosen effort rides every turn: the app server applies it to this turn and the
       // ones after, and a resumed thread in a new process gets it again with its next turn.

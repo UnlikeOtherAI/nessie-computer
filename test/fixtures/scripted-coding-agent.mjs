@@ -212,7 +212,8 @@ if (argv.includes('app-server')) {
       config = params.config ?? {}
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
         approvalPolicy: params.approvalPolicy, configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
-      reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } })
+      reply(id, { thread: { id: threadId }, model: process.env.NESSIE_SCRIPTED_RESOLVED_MODEL,
+        approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''
       record({ agent: 'codex', event: 'message', text: prompt, ...(params.effort ? { effort: params.effort } : {}) })
