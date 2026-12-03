@@ -43,6 +43,7 @@ export const codingSessionIsLive = (status: CodingSessionStatus): boolean => (
 export type CodingSessionMeta = {
   /** Written only by the actual new managed start; absent legacy/native metadata stays unknown. */
   originalManagedStart?: import('./session-authority.js').ManagedStart
+  localTicketStart?: true
   localTranscriptExecutorId?: string
   personalAuthority?: PersonalInferenceAuthority
   version: 1

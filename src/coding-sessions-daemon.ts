@@ -33,7 +33,7 @@ import { readSessionScreen } from './coding-session/session-view.js'
 import { requireManagedSessionEvidence } from './coding-session/session-authority.js'
 import { callSessionSurface } from './session-surface-call.js'
 import {
-  CODING_SESSION_COMMAND_META,
+  CODING_SESSION_COMMAND_META, CODING_SESSION_LOCAL_TICKET_META,
   CODING_SESSION_COMMAND_RULES_META,
   CODING_SESSION_DAEMON_CONTROL_META,
   CODING_SESSION_OWNER_META,
@@ -339,6 +339,8 @@ export const createCodingSessionsDaemon = (input: {
       if (ownerKey) owners.add(ownerKey)
       return {
         [CODING_SESSION_COMMAND_META]: call.commandId,
+        ...(call.owner?.contextId?.startsWith('ticket:') && input.pairingSource?.()?.kind === 'unbound_local'
+          ? { [CODING_SESSION_LOCAL_TICKET_META]: true } : {}),
         [CODING_SESSION_COMMAND_RULES_META]: input.commandRules(),
         ...(input.pairingSource?.() ? { [CODING_SESSION_PAIRING_SOURCE_META]: input.pairingSource() } : {}),
         ...(input.connectionEpoch?.() ? { [CODING_SESSION_CONNECTION_META]: input.connectionEpoch() } : {}),

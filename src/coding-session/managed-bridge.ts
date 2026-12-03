@@ -1,6 +1,6 @@
 import { SessionEffectAuthority } from './session-effect-authority.js'
 import { randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { link, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import {
@@ -89,6 +89,7 @@ import {
  * daemon's close-all and list-all) answers `coding_session_config_changed`.
  */
 export type CodingBridgeCallMeta = {
+  localTicket?: boolean
   connectionEpoch?: string
   sessionPairingSource?: import('@nessie/executor-protocol').ExecutorSessionPairingSource
   codingSessionAuthority?: import('@nessie/executor-protocol').ExecutorCodingSessionAuthority
@@ -254,7 +255,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   const start = async (
     value: unknown, ownerKey: string, commandId: string, commandRules: LocalCommandPolicy | undefined,
     personalAuthority?: PersonalInferenceAuthority,
-    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority, localTranscriptExecutorId?: string,
+    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority, localTranscriptExecutorId?: string, localTicket?: boolean,
   ): Promise<Record<string, unknown>> => {
     // A command already acted on answers with its first outcome, before anything is checked again: rules
     // tightened or a folder removed since then must not turn the retry of a start that happened into a refusal.
@@ -303,6 +304,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const meta: CodingSessionMeta = {
       version: 1, sessionId, ownerKey, agent, rootName, path, title, createdAt: new Date().toISOString(),
       localTranscriptExecutorId,
+      ...(localTicket && localTranscriptExecutorId && !authority ? { localTicketStart: true } : {}),
       ...(authority ? { originalManagedStart: { executorId: authority.executorId,
         originalOwnerGeneration: authority.originalOwnerGeneration, startCommandId: commandId } } : {}),
       ...(personalAuthority ? { personalAuthority } : {}),
@@ -311,6 +313,10 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
       ...(target.selectionReason ? { selectionReason: target.selectionReason } : {}),
+    }
+    // Retain the original exclusive claim with the session, including after commands/ cleanup.
+    if (localTicket && localTranscriptExecutorId && !authority) {
+      await link(join(codingCommandsDir(stateDir), `${commandId}.json`), join(paths.dir, 'local-ticket-start.json'))
     }
     const created = await createJsonExclusive(paths.meta, meta, effect)
     if (authority && !created) throw new CodingBridgeError('coding_session_start_outcome_unknown',
@@ -522,7 +528,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         }
         if (tool === 'session_start') {
           return await start(args, ownerKey, commandId, meta.commandRules, meta.personalAuthority, authority, effect,
-            meta.sessionPairingSource?.kind === 'unbound_local' ? meta.sessionPairingSource.executorId : undefined)
+            meta.sessionPairingSource?.kind === 'unbound_local' ? meta.sessionPairingSource.executorId : undefined, meta.localTicket)
         }
         if (tool === 'session_question_status' || tool === 'session_question_answer') {
           if (!loaded.config.ticketQuestions) throw new CodingBridgeError('coding_session_question_unavailable',

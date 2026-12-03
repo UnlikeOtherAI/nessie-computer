@@ -9,6 +9,7 @@
  *   nessie/command-rules   this computer's command rules, which decide what a terminal session may start
  */
 export const CODING_SESSION_OWNER_META = 'nessie/owner'
+export const CODING_SESSION_LOCAL_TICKET_META = 'nessie/local-ticket'
 export const CODING_SESSION_COMMAND_META = 'nessie/command'
 export const CODING_SESSION_DAEMON_CONTROL_META = 'nessie/daemon-control'
 export const CODING_SESSION_COMMAND_RULES_META = 'nessie/command-rules'

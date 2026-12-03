@@ -1,10 +1,11 @@
+import { join } from 'node:path'
 import { EXECUTOR_CODING_SESSION_OPEN_STATUSES, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM } from '@nessie/executor-protocol'
 
 import { ticketQuestionRows } from './ticket-questions.js'
 import type { PathRewriter } from './path-rewrite.js'
 import { codingSessionPaths, readJsonPatiently } from './session-files.js'
 import { pendingOf, readSessionRequests } from './session-request-file.js'
-import { scanSessionMetas } from './session-requests.js'
+import { scanSessionMetas, type CommandRecord } from './session-requests.js'
 import { deriveCodingStatus } from './status.js'
 import type { CodingSessionState } from './types.js'
 
@@ -46,10 +47,15 @@ export const reportCodingSessions = async (
     const state = await readJsonPatiently<CodingSessionState>(paths.state)
     const derived = await deriveCodingStatus(paths, state)
     if (!includeClosed && derived.status === 'closed') continue
+    const claim = session.localTicketStart && session.localTranscriptExecutorId && (state || derived.hostLive)
+      ? await readJsonPatiently<CommandRecord>(join(paths.dir, 'local-ticket-start.json')) : undefined
+    const localStartCommandId = claim && claim.tool === 'session_start' && claim.ownerKey === session.ownerKey
+      && claim.sessionId === session.sessionId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(claim.commandId)
+      ? claim.commandId : undefined
     const requests = await readSessionRequests(paths, derived.hostLive)
     const question = ticketQuestionRows(state, requests).find(row => row.status === 'pending')
     sessions.push({
-      sessionId: session.sessionId, ownerKey: session.ownerKey,
+      sessionId: session.sessionId, ownerKey: session.ownerKey, ...(localStartCommandId ? { localStartCommandId } : {}),
       title: clipTitle(rewriter.rewrite(session.title)), status: derived.status,
       ...(derived.reason ? { reason: derived.reason } : {}),
       agent: session.agent, root: session.rootName, updatedAt: state?.updatedAt ?? session.createdAt,

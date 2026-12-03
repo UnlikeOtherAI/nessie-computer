@@ -32,7 +32,7 @@ export type BridgeAnswer = { ok: boolean; body: Record<string, unknown>; code?: 
 
 /** `commandRules: null` sends none, as a bridge reached other than through the daemon would have. */
 export type CallOptions = {
-  owner?: string; command?: string; daemon?: true; commandRules?: Record<string, unknown> | null
+  owner?: string; command?: string; daemon?: true; localTicket?: true; commandRules?: Record<string, unknown> | null
 }
 
 export type CodingHarness = {
@@ -204,6 +204,7 @@ export const createCodingHarness = async (options: {
     tool: string, args: Record<string, unknown>, callOptions: CallOptions = {},
   ): Promise<BridgeAnswer> => {
     const meta: Record<string, unknown> = {
+      ...(callOptions.localTicket ? { 'nessie/local-ticket': true } : {}),
       'nessie/command': callOptions.command ?? randomUUID(),
       'nessie/session-pairing-source': pairingSource,
       ...(callOptions.owner === '' ? {} : { 'nessie/owner': callOptions.owner ?? OWNER_A }),

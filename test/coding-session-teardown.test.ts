@@ -91,18 +91,24 @@ test('a heartbeat close ends one owner\'s sessions, or one session, and the repo
   const harness = await createCodingHarness({ reviewedDigest: true })
   try {
     const daemon = await daemonFor(harness)
-    const start = async (owner: string, prompt: string) => {
-      const started = await harness.call('session_start', { agent: 'claude', root: 'work', prompt }, { owner })
+    const command = randomUUID()
+    const start = async (owner: string, prompt: string, ticket = false) => {
+      const started = await harness.call('session_start', { agent: 'claude', root: 'work', prompt },
+        ticket ? { owner, command, localTicket: true } : { owner })
       const sessionId = started.body.sessionId as string
       await harness.waitForStatus(sessionId, (body) => body.status === 'waiting_for_input', owner)
       return sessionId
     }
-    const a1 = await start(OWNER_A, 'Fix the flaky login test\nthen open a PR')
+    const a1 = await start(OWNER_A, 'Fix the flaky login test\nthen open a PR', true)
     const a2 = await start(OWNER_A, 'Upgrade the lint config')
     const b1 = await start(OWNER_B, 'Owner B work')
 
     const report = (await daemon.report())?.sessions
     assert.deepEqual(new Set(report?.map((session) => session.sessionId)), new Set([a1, a2, b1]))
+    assert.equal(report?.find(row => row.sessionId === a1)?.localStartCommandId, command)
+    assert.equal(report?.find(row => row.sessionId === a2)?.localStartCommandId, undefined)
+    await rm(join(harness.stateDir, 'commands', `${command}.json`))
+    assert.equal((await daemon.report())?.sessions.find(row => row.sessionId === a1)?.localStartCommandId, command)
     for (const session of report ?? []) {
       assert.equal(ExecutorCodingSessionSummarySchema.safeParse(session).success, true)
     }
