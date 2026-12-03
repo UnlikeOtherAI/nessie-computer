@@ -8,7 +8,7 @@ import { loadCodingSessionsConfig } from './config.js'
 import { debugFailure, executorDebugChild } from '../debug-mode.js'
 import { parseLocalCommandPolicy, type LocalCommandPolicy } from '../command-policy.js'
 import {
-  CODING_SESSION_COMMAND_META,
+  CODING_SESSION_COMMAND_META, CODING_SESSION_LOCAL_TICKET_META,
   CODING_SESSION_COMMAND_RULES_META,
   CODING_SESSION_DAEMON_CONTROL_META,
   CODING_SESSION_OWNER_META,
@@ -53,6 +53,7 @@ export const codingBridgeCallMeta = (meta: unknown): CodingBridgeCallMeta => {
   return {
     ...(typeof owner === 'string' ? { ownerKey: owner } : {}),
     ...(typeof command === 'string' ? { commandId: command } : {}),
+    localTicket: fields[CODING_SESSION_LOCAL_TICKET_META] === true,
     daemonControl: fields[CODING_SESSION_DAEMON_CONTROL_META] === true,
     ...(commandRules ? { commandRules } : {}),
     ...(personalAuthority.success ? { personalAuthority: personalAuthority.data } : {}),

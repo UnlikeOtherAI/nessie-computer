@@ -413,6 +413,7 @@ export const ExecutorCodingSessionSummarySchema = z
     sessionId: z.string().uuid(),
     ownerKey: ExecutorCodingSessionOwnerKeySchema,
     origin: z.literal('external').optional(),
+    localStartCommandId: z.string().uuid().optional(),
     title: z.string().min(1).max(120),
     status: ExecutorCodingSessionStatusSchema,
     reason: CodingReasonSchema.optional(),
