@@ -28,6 +28,7 @@ import { findCodingRoot, resolveCodingFolder, resolveCodingRoots } from './roots
 import { runCodingSelfCheck, runsUnderWindowsService } from './self-check.js'
 import { createTerminalDriver } from './terminal-driver.js'
 import { openEventLog } from './session-events.js'
+import { openHostTranscript } from './host-transcript.js'
 import {
   codingAgentHelpCache,
   codingSessionPaths,
@@ -141,8 +142,16 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (next.rotated) void writer.flush()
     else writer.schedule()
   })
-  const emit = (body: CodingEventBody): void => {
-    void events.append(body).catch((error: unknown) => log(`event append failed: ${String(error)}`))
+  const transcript = await openHostTranscript({ dir: paths.dir, stateDir: loaded.stateDir,
+    meta, projector: context.projector, state, log, save: writer.flush }).catch(() => {
+    log('transcript log unavailable')
+    return null
+  })
+  const emit = ({ transcript: content, ...body }: CodingEventBody): void => {
+    transcript?.emit({ ...body, transcript: content })
+    if (body.kind !== 'transcript') {
+      void events.append(body).catch((error: unknown) => log(`event append failed: ${String(error)}`))
+    }
   }
   const update = (patch: Partial<CodingSessionState>): void => {
     const before = state.status
@@ -155,6 +164,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     state.updatedAt = new Date().toISOString()
     // Every way a turn ends leaves `working`, so the end is recorded here rather than by each of them.
     if (before === 'working' && state.status !== 'working') state.lastTurnEndedAt = state.updatedAt
+    transcript?.transition(before)
     if (patch.status && patch.status !== before) {
       emit({ kind: 'system', subtype: 'status', status: patch.status, ...(state.reason ? { reason: state.reason } : {}) })
       // On disk at once, then the daemon is told: it reports the change within a quarter second.
@@ -257,6 +267,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (!terminal && state.baseCommit === undefined && state.worktreesAtStart === undefined) {
       update(await gitStartSnapshot(folder))
     }
+    transcript?.identify(folder, env)
     const driverContext = {
       requests: book, secretServer: sessionSecretServer(paths),
       roots: context.roots.roots.flatMap((root) => [root.declared, ...(root.canonical ? [root.canonical] : [])]),
@@ -270,7 +281,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     return driver
   }
 
-  const deliver = async (text: string, kind: 'start' | 'send', effect?: SessionEffectAuthority): Promise<void> => {
+  const deliver = async (request: CodingSessionRequest, effect?: SessionEffectAuthority): Promise<void> => {
+    const { inputId, kind, text = '' } = request
     if (!context.mayRunAgent) {
       emit({ kind: 'system', subtype: 'refused', reason: 'config_changed' })
       if (!state.agentSessionStarted) update({ status: 'failed', reason: 'config_changed' })
@@ -288,7 +300,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     // However many agents are lost before one confirms, the next gets all of it.
     if (unconfirmed && !effect) update({ firstPrompt: held === undefined ? text : `${held}\n\n${text}` })
     try {
-      await (await prepare()).send(message, randomUUID(), effect)
+      await (await prepare()).send(message, inputId ?? randomUUID(), effect)
     } catch (error) {
       if (error instanceof SessionEffectRefused) throw error
       const reason = error instanceof AgentStartError ? error.reason : 'agent_exited'
@@ -328,7 +340,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     } else if (request.kind === 'start' && state.turn > 0) {
       // A start this session already acted on (a replay the bridge let through); nothing to do.
     } else if (request.kind === 'start' || request.kind === 'send') {
-      await deliver(request.text ?? '', request.kind, effect)
+      await deliver(request, effect)
     }
     if (intent) await recordHostEffectAccepted(intent, request.id)
   }
@@ -424,7 +436,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     superseded = true
   } finally {
     clearInterval(heartbeat)
-    await events.close()
+    await Promise.all([events.close(), transcript?.close()])
     // Nothing is left to answer what is still pending once this host stops serving.
     try { if (!superseded) await book.withdrawAll('expired', 'provider_exited') }
     finally {

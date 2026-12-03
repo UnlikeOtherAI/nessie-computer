@@ -102,8 +102,10 @@ test('init keeps only model and permission mode; the initialize account only eve
       { type: 'tool_use', id: 't-1', name: 'Bash', input: { command: 'git config user.email "person@example.com"' } },
     ] },
   })).events, [
-    { kind: 'assistant', text: 'Committing as <account> for <account> on the max plan.' },
-    { kind: 'tool', name: 'Bash', summary: 'git config user.email "<account>"' },
+    { kind: 'assistant', text: 'Committing as <account> for <account> on the max plan.',
+      transcript: [{ kind: 'message', role: 'assistant', text: 'Committing as <account> for <account> on the max plan.' }] },
+    { kind: 'tool', name: 'Bash', summary: 'git config user.email "<account>"',
+      transcript: [{ kind: 'tool_call', name: 'Bash', text: JSON.stringify({ command: 'git config user.email "<account>"' }, null, 2) }] },
   ])
   const init = line({
     type: 'system', subtype: 'init', cwd: 'C:\\Users\\ondre\\Projects\\Nessie', session_id: 's-1', model: 'claude-opus',
@@ -145,7 +147,8 @@ test('a follow-up folded into the running turn ends with that one result', () =>
   state.accept(lifecycle('u-2', 'queued'))
   assert.equal(state.accept(lifecycle('u-2', 'started')).turnFinished, undefined)
   const replay = state.accept(line({ type: 'user', isReplay: true, uuid: 'u-2', message: { role: 'user', content: 'also this' } }))
-  assert.deepEqual(replay.events, [{ kind: 'user', text: 'also this' }])
+  assert.deepEqual(replay.events, [{ kind: 'user', text: 'also this',
+    transcript: [{ kind: 'message', role: 'user', text: 'also this' }] }])
   state.accept(lifecycle('u-2', 'completed'))
   assert.ok(state.accept(result()).turnFinished)
 })
@@ -218,11 +221,17 @@ test('tool calls, results, denials and test runs are projected; permission promp
     type: 'assistant',
     message: { content: [{ type: 'thinking', thinking: 'private' }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm test' } }] },
   }))
-  assert.deepEqual(call.events, [{ kind: 'tool', name: 'Bash', summary: 'pnpm test' }])
+  assert.deepEqual(call.events, [{ kind: 'transcript', transcript: [{ kind: 'thinking', text: 'private' }] },
+  { kind: 'tool', name: 'Bash', summary: 'pnpm test',
+    transcript: [{ kind: 'tool_call', name: 'Bash', text: JSON.stringify({ command: 'pnpm test' }, null, 2) }] }])
   const output = state.accept(line({
     type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Exit code 1\nC:\\Users\\ondre\\Projects\\Nessie\\a.test.ts failed', is_error: true }] },
   }))
-  assert.deepEqual(output.events, [{ kind: 'tool_result', name: 'Bash', summary: 'Exit code 1 <nessie>/a.test.ts failed', isError: true }])
+  assert.deepEqual(output.events, [{ kind: 'tool_result', name: 'Bash',
+    summary: 'Exit code 1 <nessie>/a.test.ts failed', isError: true, transcript: [
+      { kind: 'tool_result', name: 'Bash', text: 'Exit code 1\nC:\\Users\\ondre\\Projects\\Nessie\\a.test.ts failed',
+        isError: true },
+    ] }])
   assert.deepEqual(output.test, { command: 'pnpm test', exitCode: 1 })
   const prompt = state.accept(line({
     type: 'control_request', request_id: 'r-9', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'C:\\x' } },

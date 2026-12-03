@@ -61,6 +61,24 @@ const parseWorktrees = (text: string): Worktree[] => text.split(/\r?\n\r?\n/u).f
 
 const canonical = async (path: string): Promise<string> => realpath(path).catch(() => path)
 
+export const readTranscriptGit = async (
+  cwd: string, env: NodeJS.ProcessEnv,
+): Promise<{ branch: string | null; pullRequest: string | null }> => {
+  const deadline = Date.now() + 8_000
+  const git = gitRunner(runCommand, deadline, env)
+  // A sibling worktree may belong to a different session. Read the folder this host actually opened.
+  const branch = (await git(['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd))?.trim() || null
+  const remaining = deadline - Date.now()
+  if (!branch || remaining <= 0) return { branch, pullRequest: null }
+  const answer = await runCommand('gh', ['pr', 'view', '--json', 'url,headRefName'], {
+    cwd, timeoutMs: remaining, env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GIT_TERMINAL_PROMPT: '0' },
+  })
+  if (answer.code !== 0) return { branch, pullRequest: null }
+  let result: { url?: unknown; headRefName?: unknown }
+  try { result = JSON.parse(answer.stdout) } catch { return { branch, pullRequest: null } }
+  return { branch, pullRequest: result.headRefName === branch && typeof result.url === 'string' ? result.url : null }
+}
+
 /** Recorded by the host before the agent's first turn: where "since the session started" begins. */
 export const gitStartSnapshot = async (
   folder: string, run: CommandRunner = runCommand,

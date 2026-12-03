@@ -1,7 +1,10 @@
 import type { CodingAgentLaunch } from './config.js'
 import { CODING_EVENT_LIMITS, exitCodeFromToolResult, looksLikeTestCommand, type Projector } from './projection.js'
 import { claudePromptOf, type ClaudePrompt } from './claude-requests.js'
-import type { CodingEventBody, CodingSessionResult } from './types.js'
+import { AGENT_SESSION_ID_PATTERN, type CodingEventBody, type CodingSessionResult } from './types.js'
+import { createTranscriptStream } from './transcript-stream.js'
+import { claudeFileDiff } from './claude-requests.js'
+import type { TranscriptDraft } from './transcript-log.js'
 
 /**
  * Claude Code's `-p` stream-json protocol, as verified against 2.1.280
@@ -144,6 +147,9 @@ const stillQueued = (response: Record<string, unknown>): Set<string> => {
  * message the CLI dropped never keeps the session busy.
  */
 export const createClaudeStreamState = (projector: Projector): ClaudeStreamState => {
+  const stream = createTranscriptStream(projector)
+  const fileEdits = new Map<string, TranscriptDraft>()
+  let messageId: string | undefined
   const commands = new Map<string, 'sent' | 'queued' | 'started'>()
   const toolNames = new Map<string, string>()
   const testCommands = new Map<string, string>()
@@ -160,6 +166,8 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
     active = false
     toolNames.clear()
     testCommands.clear()
+    fileEdits.clear()
+    stream.clear()
   }
 
   const acceptSystem = (event: Record<string, unknown>, signals: ClaudeSignals): void => {
@@ -192,17 +200,32 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
   }
 
   const acceptAssistant = (event: Record<string, unknown>, signals: ClaudeSignals): void => {
-    const content = record(event.message) && Array.isArray(event.message.content) ? event.message.content : []
-    for (const block of content) {
+    const message = record(event.message) ? event.message : {}
+    const content = Array.isArray(message.content) ? message.content : []
+    for (const [index, block] of content.entries()) {
       if (!record(block)) continue
+      const key = `${String(message.id)}:${index}`
       if (block.type === 'text') {
         const text = projector.text(block.text, CODING_EVENT_LIMITS.assistant)
-        if (text) signals.events.push({ kind: 'assistant', text })
+        if (text) signals.events.push({ kind: 'assistant', text,
+          transcript: [stream.finish(key,
+            { kind: 'message', role: 'assistant', text: projector.transcript(block.text) })] })
+      } else if (block.type === 'thinking') {
+        signals.events.push({ kind: 'transcript', transcript: [stream.finish(key,
+          { kind: 'thinking', text: projector.transcript(block.thinking) })] })
       } else if (block.type === 'tool_use' && typeof block.name === 'string') {
         const name = projector.line(block.name, 80)
         if (typeof block.id === 'string') toolNames.set(block.id, name)
         const summary = projector.toolInput(block.name, block.input)
-        signals.events.push({ kind: 'tool', name, summary })
+        const input = record(block.input) ? block.input : undefined
+        const diff = input && ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(block.name)
+          ? claudeFileDiff(input, projector.transcript) : undefined
+        if (diff !== undefined && input && typeof block.id === 'string') {
+          fileEdits.set(block.id, { kind: 'file_change', text: projector.transcript(diff),
+            name: projector.transcript(input.file_path ?? input.notebook_path).slice(0, 160) })
+        }
+        signals.events.push({ kind: 'tool', name, summary, transcript: [{ kind: 'tool_call', name,
+          text: projector.transcript(block.input) }] })
         const command = record(block.input) ? block.input.command : undefined
         if (typeof block.id === 'string' && typeof command === 'string' && looksLikeTestCommand(command)) {
           testCommands.set(block.id, summary)
@@ -222,7 +245,10 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
       const text = typeof content === 'string' ? content : Array.isArray(content)
         ? content.map((block: unknown) => (record(block) && typeof block.text === 'string' ? block.text : '')).join('\n')
         : ''
-      signals.events.push({ kind: 'user', text: projector.text(text, CODING_EVENT_LIMITS.user) })
+      signals.events.push({ kind: 'user', text: projector.text(text, CODING_EVENT_LIMITS.user),
+        transcript: [{ kind: 'message', role: 'user', text: projector.transcript(text),
+          ...(typeof event.uuid === 'string' && AGENT_SESSION_ID_PATTERN.test(event.uuid) && commands.has(event.uuid)
+            ? { inputId: event.uuid } : {}) }] })
       return
     }
     if (!Array.isArray(message.content)) return
@@ -231,14 +257,34 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
       const id = typeof block.tool_use_id === 'string' ? block.tool_use_id : ''
       const isError = block.is_error === true
       const name = toolNames.get(id)
+      const edit = fileEdits.get(id)
+      fileEdits.delete(id)
       signals.events.push({
         kind: 'tool_result',
         ...(name ? { name } : {}),
         summary: projector.toolResult(block.content, isError),
+        transcript: [{ kind: 'tool_result', name, text: projector.transcript(block.content), isError },
+          ...(!isError && edit ? [edit] : [])],
         ...(isError ? { isError: true as const } : {}),
       })
       const command = testCommands.get(id)
       if (command !== undefined) signals.test = { command, exitCode: exitCodeFromToolResult(block.content, isError) }
+    }
+  }
+
+  const acceptDelta = (event: Record<string, unknown>, signals: ClaudeSignals): void => {
+    const inner = event.event
+    if (!record(inner)) return
+    if (inner.type === 'message_start' && record(inner.message) && typeof inner.message.id === 'string') {
+      messageId = inner.message.id
+    } else if (messageId && inner.type === 'content_block_delta'
+      && typeof inner.index === 'number' && record(inner.delta)) {
+      const key = `${messageId}:${inner.index}`
+      const thinking = inner.delta.type === 'thinking_delta'
+      const delta = thinking ? inner.delta.thinking : inner.delta.type === 'text_delta' ? inner.delta.text : undefined
+      if (typeof delta === 'string') signals.events.push({
+        kind: 'transcript', transcript: stream.delta(key, delta, thinking ? 'thinking' : 'message'),
+      })
     }
   }
 
@@ -340,6 +386,9 @@ export const createClaudeStreamState = (projector: Projector): ClaudeStreamState
         }
         case 'assistant':
           acceptAssistant(event, signals)
+          break
+        case 'stream_event':
+          acceptDelta(event, signals)
           break
         case 'user':
           acceptUser(event, signals)

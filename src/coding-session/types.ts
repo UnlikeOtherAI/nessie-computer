@@ -43,6 +43,7 @@ export const codingSessionIsLive = (status: CodingSessionStatus): boolean => (
 export type CodingSessionMeta = {
   /** Written only by the actual new managed start; absent legacy/native metadata stays unknown. */
   originalManagedStart?: import('./session-authority.js').ManagedStart
+  localTranscriptExecutorId?: string
   personalAuthority?: PersonalInferenceAuthority
   version: 1
   sessionId: string
@@ -108,6 +109,8 @@ export type CodingSessionState = {
   agentIdentity?: CodingProcessIdentity
   baseCommit?: string
   branch?: string
+  resolvedModel?: string
+  transcriptSummary?: import('@nessie/executor-protocol').ExecutorTranscriptSummary
   /** Canonical host paths of the worktrees that existed at start; never reported raw. */
   worktreesAtStart?: string[]
   turnStartedAt?: string
@@ -135,8 +138,8 @@ export type CodingSessionState = {
  * What a session reports, per kind, after projection. Nothing else reaches
  * `events.jsonl`: the raw agent stream is parsed in memory and dropped.
  */
-export type CodingEventBody =
-  | { kind: 'user'; text: string }
+export type LegacyCodingEventBody =
+  | { kind: 'user'; text: string; inputId?: string }
   | { kind: 'assistant'; text: string }
   | { kind: 'tool'; name: string; summary: string }
   | { kind: 'tool_result'; name?: string; summary: string; isError?: true; exitCode?: number }
@@ -152,7 +155,10 @@ export type CodingEventBody =
     tool?: string
   }
 
-export type CodingSessionEvent = CodingEventBody & { seq: number; at: string }
+export type CodingEventBody = (LegacyCodingEventBody | { kind: 'transcript' }) & {
+  transcript?: import('./transcript-log.js').TranscriptDraft[]
+}
+export type CodingSessionEvent = LegacyCodingEventBody & { seq: number; at: string }
 
 /** A request the bridge leaves for the host, named after the executor command that caused it. */
 export type CodingSessionRequest = {
@@ -160,6 +166,8 @@ export type CodingSessionRequest = {
   id: string
   kind: 'start' | 'send' | 'interrupt' | 'close' | 'retire' | 'answer'
   text?: string
+  /** Stable operation id carried into the provider's input confirmation when available. */
+  inputId?: string
   reason?: string
   /**
    * `answer`: the owner's answer, a secret's value replaced by the fact that

@@ -35,6 +35,8 @@ export const CODING_EVENT_LIMITS = {
 } as const
 
 export type Projector = {
+  /** Transcript content keeps whitespace and paths. Credentials are scrubbed before slicing. */
+  transcript: (value: unknown, partial?: boolean) => string
   /** Rewritten and capped, newlines kept (assistant prose, results). */
   text: (value: unknown, max: number) => string
   /** Rewritten, collapsed to one line and capped (summaries). */
@@ -142,11 +144,17 @@ export const createProjector = (rewriter: PathRewriter): Projector => {
   let secretValues: RegExp | undefined
   const secrets = new Set<string>()
   // Credentials first (known values, then known shapes), then the account, then paths, user and host.
-  const scrub = (value: string): string => {
+  const sensitive = (value: string): string => {
     let current = secretValues ? value.replace(secretValues, SECRET_PLACEHOLDER) : value
+    // JSON escapes must not let a known value evade literal redaction.
+    for (const secret of secrets) {
+      const escaped = JSON.stringify(secret).slice(1, -1)
+      if (escaped !== secret) current = current.replaceAll(escaped, SECRET_PLACEHOLDER)
+    }
     for (const { pattern, replace } of SECRET_PATTERNS) current = current.replace(pattern, replace)
-    return rewriter.rewrite(redactions ? current.replace(redactions, ACCOUNT_PLACEHOLDER) : current)
+    return redactions ? current.replace(redactions, ACCOUNT_PLACEHOLDER) : current
   }
+  const scrub = (value: string): string => rewriter.rewrite(sensitive(value))
   const text = (value: unknown, max: number): string => (
     typeof value === 'string' ? clip(scrub(value).trim(), max) : ''
   )
@@ -170,6 +178,26 @@ export const createProjector = (rewriter: PathRewriter): Projector => {
     },
     text,
     line,
+    transcript: (value, partial) => {
+      let raw = typeof value === 'string' ? value : (JSON.stringify(value, null, 2) ?? '')
+      if (partial) {
+        // Drop any suffix that could become a known value on the next delta,
+        // before publishing complete lines from the sanitized prefix.
+        const lower = raw.toLowerCase()
+        let end = raw.length
+        for (const value of [...secrets, ...redacted]) {
+          const secret = value.toLowerCase()
+          for (let length = Math.min(secret.length - 1, lower.length); length > 0; length -= 1) {
+            if (!lower.endsWith(secret.slice(0, length))) continue
+            end = Math.min(end, raw.length - length)
+            break
+          }
+        }
+        raw = raw.slice(0, end)
+      }
+      const result = sensitive(raw).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
+      return partial ? result.slice(0, result.lastIndexOf('\n') + 1) : result
+    },
     toolInput: (tool, input) => line(toolSubject(tool, input), CODING_EVENT_LIMITS.tool),
     toolResult: (content, isError) => line(
       resultText(content), isError ? CODING_EVENT_LIMITS.toolError : CODING_EVENT_LIMITS.toolResult,

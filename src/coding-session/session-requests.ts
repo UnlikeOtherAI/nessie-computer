@@ -11,7 +11,9 @@ import {
   readJson,
   type CodingSessionPaths,
 } from './session-files.js'
-import { CODING_SESSION_ID_PATTERN, type CodingSessionMeta, type CodingSessionRequest } from './types.js'
+import {
+  AGENT_SESSION_ID_PATTERN, CODING_SESSION_ID_PATTERN, type CodingSessionMeta, type CodingSessionRequest,
+} from './types.js'
 
 /**
  * Requests from the bridge to a host, and the record that makes every
@@ -67,7 +69,9 @@ export const writeRequest = async (
   const temporary = effect ? join(intents, `${request.id}.json`) : join(paths.dir, `.request-${randomUUID()}.tmp`)
   await effect?.consume()
   effect?.assertLive()
-  const retained = effect ? { ...request, sessionAuthority: effect.queuedCarrier } : request
+  const sendId = request.kind === 'send' && AGENT_SESSION_ID_PATTERN.test(request.id) ? request.id : undefined
+  const retained = { ...request, ...(sendId ? { inputId: sendId } : {}),
+    ...(effect ? { sessionAuthority: effect.queuedCarrier } : {}) }
   await writeFile(temporary, `${JSON.stringify(retained)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   try {
     await effect?.consume()
@@ -89,6 +93,8 @@ const validRequest = (value: unknown): value is CodingSessionRequest => {
     && ['start', 'send', 'interrupt', 'close', 'retire', 'answer'].includes(request.kind as string)
     && (request.kind !== 'answer' || (!!request.answer && typeof request.answer === 'object'))
     && (request.text === undefined || typeof request.text === 'string')
+    && (request.inputId === undefined || (request.kind === 'send' && typeof request.inputId === 'string'
+      && AGENT_SESSION_ID_PATTERN.test(request.inputId)))
     && (request.reason === undefined || typeof request.reason === 'string')
 }
 

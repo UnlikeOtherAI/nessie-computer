@@ -47,18 +47,21 @@ test('app-server notifications become the same events, and a turn ends with its 
   assert.equal(notify('turn/started', { turn: { id: 't-1', status: 'inProgress' } }).turnId, 't-1')
   assert.deepEqual(notify('item/started', { item: { type: 'commandExecution', id: 'e1',
     command: 'pnpm test in /home/ondre/work', status: 'inProgress' } }).events,
-  [{ kind: 'tool', name: 'shell', summary: 'pnpm test in <work>' }])
+  [{ kind: 'tool', name: 'shell', summary: 'pnpm test in <work>',
+    transcript: [{ kind: 'tool_call', name: 'shell', text: 'pnpm test in /home/ondre/work' }] }])
   const done = notify('item/completed', { item: { type: 'commandExecution', id: 'e1', command: 'pnpm test',
     aggregatedOutput: '1 failed', exitCode: 1, status: 'failed' } })
-  assert.deepEqual(done.events, [{ kind: 'tool_result', name: 'shell', summary: '1 failed', isError: true, exitCode: 1 }])
+  assert.deepEqual(done.events, [{ kind: 'tool_result', name: 'shell', summary: '1 failed', isError: true, exitCode: 1,
+    transcript: [{ kind: 'tool_result', name: 'shell', text: '1 failed', isError: true }] }])
   assert.deepEqual(done.test, { command: 'pnpm test', exitCode: 1 })
   assert.deepEqual(notify('item/completed', { item: { type: 'commandExecution', id: 'e2', command: 'git push --force',
     status: 'declined' } }).events, [{ kind: 'system', subtype: 'permission_denied', tool: 'shell' }])
   assert.deepEqual(notify('item/completed', { item: { type: 'fileChange', id: 'f1', status: 'completed',
     changes: [{ path: '/home/ondre/work/a.ts', kind: { type: 'update' }, diff: '' }] } }).events,
-  [{ kind: 'tool', name: 'edit', summary: 'update <work>/a.ts' }])
+  [{ kind: 'tool', name: 'edit', summary: 'update <work>/a.ts',
+    transcript: [{ kind: 'file_change', name: '/home/ondre/work/a.ts', text: '' }] }])
   assert.deepEqual(notify('item/completed', { item: { type: 'agentMessage', id: 'm1', text: 'All done.' } }).events,
-    [{ kind: 'assistant', text: 'All done.' }])
+    [{ kind: 'assistant', text: 'All done.', transcript: [{ kind: 'message', role: 'assistant', text: 'All done.' }] }])
   assert.equal(notify('serverRequest/resolved', { requestId: 7 }).resolvedRequest, 7)
   const ended = notify('turn/completed', { turn: { id: 't-1', status: 'completed' } }).turnEnded
   assert.deepEqual([ended?.status, ended?.isError, ended?.subtype, ended?.text], ['completed', false, 'success', 'All done.'])

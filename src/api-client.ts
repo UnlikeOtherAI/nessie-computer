@@ -61,7 +61,7 @@ export type ExecutorApiClient = {
     options?: ExecutorSyncRequestOptions) => Promise<T3EffectAuthorityChecked>
   exchangeT3SessionOperations: (baseUrl: string, input: T3LaneExchange) => Promise<T3LaneExchangeResult>
   retainedImport: (baseUrl: string, input: unknown) => Promise<unknown>
-  exchangeSessionViews: (baseUrl: string, input: ExecutorSessionViewExchange) =>
+  exchangeSessionViews: (baseUrl: string, input: ExecutorSessionViewExchange, negotiateTranscript?: boolean) =>
     Promise<{ requests: ExecutorSessionViewRequest[] }>
   pairing: (
     baseUrl: string, action: 'start' | 'poll' | 'confirm' | 'cancel' | 'connection' | 'sign-off' | 'reuse', input: unknown,
@@ -287,7 +287,8 @@ export const createExecutorApi = (options: {
       post(baseUrl, '/api/executor-daemon/t3/effect-authority', input, options?.timeoutMs, options?.signal),
     exchangeT3SessionOperations: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/t3/operations', input),
     retainedImport: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/retained-import', input),
-    exchangeSessionViews: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/session-views', input),
+    exchangeSessionViews: (baseUrl, input, negotiateTranscript) => post(baseUrl,
+      `/api/executor-daemon/session-views${negotiateTranscript ? '?transcript=2' : ''}`, input),
     pairing: (baseUrl, action, input) => post(baseUrl, `/api/executor-pairing/${action}`, input),
     personalChatgpt: (baseUrl, action, input) => post(baseUrl,
       action === 'challenge' ? '/api/local-inference/daemon/personal-challenge'
