@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
   canonicalExecutorJson, CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE,
-  ExecutorManagedSessionEvidenceSchema,
+  ExecutorManagedSessionEvidenceSchema, ticketQuestionFailure,
   executorCodingSessionResultScope, executorManagedSessionEvidenceInput, type ExecutorCodingSessionAuthority,
 } from '@nessie/executor-protocol'
 
@@ -25,8 +25,9 @@ export const validateScopedCodingResult = (
   if (raw.isError === true) {
     const modelRejected = authority.operation === 'session_start' && body.code === CODING_MODEL_UNAVAILABLE
     return { isError: true, content: [{ type: 'text', text: JSON.stringify({
-      code: modelRejected ? CODING_MODEL_UNAVAILABLE : 'coding_session_call_refused',
-      message: modelRejected ? CODING_MODEL_UNAVAILABLE_MESSAGE : 'The session operation was refused.',
+      ...(ticketQuestionFailure(authority.operation, body.code) ?? (modelRejected
+        ? { code: CODING_MODEL_UNAVAILABLE, message: CODING_MODEL_UNAVAILABLE_MESSAGE }
+        : { code: 'coding_session_call_refused', message: 'The session operation was refused.' })),
       resultScope: body.resultScope,
     }) }] }
   }

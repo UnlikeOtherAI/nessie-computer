@@ -167,7 +167,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
         }
       }
       if (body.kind === 'result') {
-        const result = { text: body.text.slice(0, 300), isError: body.isError }
+        const result = { text: context.projector.text(body.text, 300), isError: body.isError }
         // A provider can finish while the original write is still draining its pipe.
         if (answering?.turn === state.turn) answering.result = result
         if (state.inputReceipts?.length) update({ inputReceipts: state.inputReceipts.map(r => confirmed.has(r.inputId) && r.turn === state.turn

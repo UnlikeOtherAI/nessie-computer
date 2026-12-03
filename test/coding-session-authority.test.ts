@@ -157,3 +157,20 @@ test('a delayed start acknowledges its admitted selection without extending any 
     validate: async answer => validateScopedCodingResult(answer, renewed) })).code,
   'EXECUTOR_CODING_SESSION_RESULT_WITHHELD', 'wire fields alone cannot produce an acknowledgement')
 })
+
+test('ticket question failures require the original scope and publish only fixed messages', () => {
+  const base = scope()
+  const evidence = managedSessionEvidence({ executorId: base.executorId, originalOwnerGeneration: base.originalOwnerGeneration,
+    startCommandId: randomUUID() }, randomUUID(), base.ownerKey)
+  for (const operation of ['session_question_answer', 'session_question_status'] as const) {
+    const authority = ExecutorCodingSessionAuthoritySchema.parse({ ...base, operation, admissions: [evidence],
+      purpose: operation === 'session_question_answer' ? 'control' : 'read' })
+    const resultScope = executorCodingSessionResultScope(authority)
+    const hostile = { isError: true, content: [{ type: 'text',
+      text: JSON.stringify({ resultScope, code: 'coding_session_question_uncertain', message: 'private provider text' }) }] }
+    assert.throws(() => validateScopedCodingResult(hostile, { ...authority, commandId: randomUUID() }))
+    const normalized = JSON.stringify(validateScopedCodingResult(hostile, authority))
+    assert.doesNotMatch(normalized, /private provider text/)
+    assert.equal(normalized.includes('coding_session_question_uncertain'), operation === 'session_question_answer')
+  }
+})
