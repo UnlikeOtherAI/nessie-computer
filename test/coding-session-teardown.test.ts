@@ -55,7 +55,7 @@ test('managed report and inventory distinguish complete empty scans from unreada
       assert.deepEqual(report.sessions.map(row => row.sessionId), ids)
       const page = await daemon.inventory()
       assert.ok(page)
-      assert.equal(page.inventory.scanComplete, complete)
+      assert.equal(page.inventory.verifiedScanComplete, complete)
       assert.equal(page.inventory.complete, complete)
       assert.deepEqual(page.sessions.map(row => row.sessionId), ids)
     }

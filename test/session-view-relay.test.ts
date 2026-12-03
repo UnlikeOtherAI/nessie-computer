@@ -148,7 +148,8 @@ test('a watched session keeps the relay hot, and a session change forces a fresh
     const relay = createSessionViewRelay({
       inventory: async (cursor) => {
         cursors.push(cursor)
-        const inventory = { id: randomUUID(), observedAt: new Date().toISOString(), complete: true }
+        const inventory = { id: randomUUID(), observedAt: new Date().toISOString(), complete: true,
+          verifiedScanComplete: true }
         return { inventory, nextCursor: null,
           sessions: [{ ...request, title: 'Waiting', agent: 'claude', root: 'work', status: 'working',
             updatedAt: new Date().toISOString(), localStartCommandId,
@@ -169,6 +170,7 @@ test('a watched session keeps the relay hot, and a session change forces a fresh
     assert.equal(relay.hot(), true, 'a view request keeps the one-second pace')
     assert.equal(bodies[0]?.sessions?.[0]?.pending?.kind, 'approval', 'the list row says what the session waits on')
     assert.equal(bodies[0]?.sessions?.[0]?.localStartCommandId, undefined)
+    assert.equal(bodies[0]?.inventory?.verifiedScanComplete, undefined)
     readsScanProof = true
     offers = { requests: [] }
     await relay(state)
@@ -177,6 +179,7 @@ test('a watched session keeps the relay hot, and a session change forces a fresh
     relay.forceInventory()
     await relay(state)
     assert.equal(bodies.at(-1)?.sessions?.[0]?.localStartCommandId, localStartCommandId)
+    assert.equal(bodies.at(-1)?.inventory?.verifiedScanComplete, true)
     assert.equal(bodies[2]?.sessions?.length, 1, 'a change reports at once')
     assert.deepEqual(cursors, [undefined, undefined], 'from its first page')
   } finally {

@@ -73,7 +73,8 @@ export const ExecutorSessionViewFrameSchema = ExecutorSessionViewRequestSchema.e
 
 export const ExecutorSessionInventorySchema = z.object({
   id: z.string().uuid(), observedAt: z.string().datetime(), complete: z.boolean(),
-  scanComplete: z.boolean().optional(),
+  scanComplete: z.boolean().optional(), // Older scanners did not verify managed closure.
+  verifiedScanComplete: z.boolean().optional(),
 }).strict()
 
 export const ExecutorSessionInventoryPageSchema = z.object({

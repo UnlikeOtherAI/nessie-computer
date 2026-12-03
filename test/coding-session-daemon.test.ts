@@ -321,7 +321,7 @@ test('the local-MCP report lists the bridge\'s open sessions, and drops anything
   }
   // What a session has cost travels to the server unchanged, and a figure the schema refuses drops the entry.
   const costed = { ...good, sessionId: '00000000-0000-4000-8000-000000000808', turn: 3, totalCostUsd: 0.37 }
-  const { calls, sessions } = recording(() => ({ complete: true, sessions: [
+  const { calls, sessions } = recording(() => ({ verifiedScanComplete: true, sessions: [
     good, costed, { ...good, transcript: 'I edited…' }, { ...good, ownerKey: 'owner-a' },
     { ...costed, totalCostUsd: -1 },
   ] }))
@@ -332,16 +332,22 @@ test('the local-MCP report lists the bridge\'s open sessions, and drops anything
   try {
     const report = await reporter.refresh()
     assert.deepEqual(report.find((status) => status.server === 'coding-sessions')?.codingSessions, [good, costed])
-    assert.equal(report.find((status) => status.server === 'coding-sessions')?.codingSessionsComplete, false)
+    assert.equal(report.find((status) => status.server === 'coding-sessions')?.codingSessionsVerifiedComplete, false)
     const legacy = reportForServer(report, true, false)?.find(status => status.server === 'coding-sessions')
     assert.equal(legacy?.codingSessions, undefined, 'an older server cannot mistake the two valid rows for every session')
-    assert.equal(legacy?.codingSessionsComplete, undefined)
+    assert.equal(legacy?.codingSessionsVerifiedComplete, undefined)
     assert.deepEqual(reportForServer(report, true, true), report, 'the signed heartbeat can carry the partial positives')
     assert.equal(report.find((status) => status.server === 'kelpie')?.codingSessions, undefined)
     assert.deepEqual(calls.map((call) => [call.tool, call.meta?.['nessie/daemon-control']]), [['session_list_all', true]])
   } finally {
     reporter.stop()
   }
+})
+
+test('an older bridge cannot prove absence from an empty session list', async () => {
+  const { sessions } = recording(() => ({ complete: true, sessions: [] }))
+  const daemon = createCodingSessionsDaemon({ executorId, commandRules, facts, servers: [bridgeSpec()], sessions })
+  assert.deepEqual(await daemon.report(), { sessions: [], complete: false })
 })
 
 test('a failed poll or heartbeat closes no coding session unless the failure is definitive or lasts', async () => {

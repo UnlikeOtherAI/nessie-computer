@@ -81,7 +81,7 @@ export const createSessionViewRelay = (
     const inventory = pendingInventory?.inventory
     const scanProof = readsScanProof()
     const wireInventory = inventory && (scanProof ? inventory : { id: inventory.id,
-      observedAt: inventory.observedAt, complete: inventory.complete && inventory.scanComplete === true })
+      observedAt: inventory.observedAt, complete: inventory.complete && inventory.verifiedScanComplete === true })
     const payload = {
       executorId: state.executorId, connectionEpoch: state.connectionEpoch,
       observedAt: new Date().toISOString(), frames, conversationVersion: 1 as const,

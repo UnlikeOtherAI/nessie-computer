@@ -65,7 +65,7 @@ const statusForServer = async (
       codingSessions().catch(() => undefined), codingModelCatalog?.().catch(() => undefined),
     ])
     return { ...base,
-      ...(open === undefined ? {} : { codingSessions: open.sessions, codingSessionsComplete: open.complete }),
+      ...(open === undefined ? {} : { codingSessions: open.sessions, codingSessionsVerifiedComplete: open.complete }),
       ...(models === undefined ? {} : { codingModelCatalog: models }) }
   }
   if (spec.name !== EXECUTOR_KELPIE_MCP_SERVER_NAME) return base

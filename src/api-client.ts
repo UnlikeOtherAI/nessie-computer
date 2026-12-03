@@ -302,7 +302,7 @@ export const createExecutorApi = (options: {
     checkSessionAuthority: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/session-authority', input),
     heartbeat: (baseUrl, input) => request(normalizeUrl(baseUrl, '/api/executor-daemon/heartbeat'), {
       method: 'POST', body: JSON.stringify(input),
-      headers: { 'content-type': 'application/json', 'x-nessie-coding-scan': '2' },
+      headers: { 'content-type': 'application/json', 'x-nessie-coding-scan': '3' },
     }, requestTimeoutMs, readData<Awaited<ReturnType<ExecutorApiClient['heartbeat']>>>),
     pollCommand: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/commands/poll', input),
     recordCommandReceipt: (baseUrl, input) =>

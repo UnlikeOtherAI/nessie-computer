@@ -74,11 +74,11 @@ export const summaryForServer = (
 export const reportForServer = (
   report: ExecutorLocalMcpReport | undefined, understood: boolean, readsScanProof = false,
 ): ExecutorLocalMcpReport | undefined => report?.map(status => {
-  const { codingSessionsComplete, codingSessions, ...rest } = status
+  const { codingSessionsComplete: _legacy, codingSessionsVerifiedComplete, codingSessions, ...rest } = status
   // A strict older server infers absence from a short list. Withhold partial samples there.
-  if (!codingSessions || !readsScanProof && codingSessionsComplete === false) return rest
+  if (!codingSessions || !readsScanProof && codingSessionsVerifiedComplete === false) return rest
   return { ...rest, codingSessions: codingSessions.map(row => summaryForServer(row, understood, readsScanProof)),
-    ...(readsScanProof && codingSessionsComplete !== undefined ? { codingSessionsComplete } : {}) }
+    ...(readsScanProof && codingSessionsVerifiedComplete !== undefined ? { codingSessionsVerifiedComplete } : {}) }
 })
 
 /** A conversation as the session exchange may carry it. */

@@ -63,7 +63,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       const end = offset + sessions.length >= inventory.sessions.length
       const complete = end && inventory.complete
       return { sessions, inventory: { id: inventory.id, observedAt: inventory.observedAt, complete,
-        scanComplete: inventory.complete },
+        verifiedScanComplete: inventory.complete },
         nextCursor: end ? null : `${inventory.id}:${offset + sessions.length}` }
     }
     if (tool === 'session_list_all') {
@@ -72,7 +72,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       if (args.managedOnly === true) return result
       const native = project(await existing.inventory())
       const rows = [...(result.sessions as Record<string, unknown>[]), ...native]
-      return { sessions: openFirst(rows), complete: result.complete === true
+      return { sessions: openFirst(rows), verifiedScanComplete: result.complete === true
         && existing.inventoryIsComplete() && rows.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM }
     }
     if (tool === 'session_conversation' && meta.daemonControl) {

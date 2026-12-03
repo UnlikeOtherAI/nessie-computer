@@ -70,7 +70,7 @@ test('a heartbeat sends a ticket start claim only after the server accepts that 
   const row = { sessionId: randomUUID(), ownerKey: 'sha256:' + 'a'.repeat(64), localStartCommandId,
     title: 'Ticket', status: 'working' as const, agent: 'codex' as const, root: 'work', updatedAt: now }
   const withClaim = [{ server: 'coding-sessions', available: true, observedAt: now,
-    codingSessions: [row], codingSessionsComplete: true }]
+    codingSessions: [row], codingSessionsVerifiedComplete: true }]
   const legacyRow = reportForServer(withClaim, true, false)?.[0]?.codingSessions?.[0]
   assert.ok(legacyRow)
   assert.equal(legacyRow.sessionId, row.sessionId)
