@@ -111,10 +111,15 @@ test('the daemon retires late heartbeats and withdraws both replaced bridge leas
     assert.equal(await existingAuthorityIsLive(original), false)
     assert.equal(await owners(moved), true)
     const stop = Promise.withResolvers<void>()
-    const stopped = assert.rejects(idlePoll(async () => { throw revoked }, () => stop.promise), revoked)
+    let cleanupStarted = false
+    const stopped = assert.rejects(idlePoll(async () => { throw revoked }, () => {
+      cleanupStarted = true
+      return stop.promise
+    }), revoked)
     try {
       await waitUntil(async () => (await readOwnerRequestsLease(join(moved, 'coding-sessions')))?.revoked,
         5_000, 'a current command poll withdraws its lease during blocked cleanup')
+      assert.equal(cleanupStarted, true, 'the idle session cleanup is running while its lease is withdrawn')
     } finally {
       stop.resolve()
       await stopped
