@@ -74,7 +74,8 @@ for (const agent of ['claude', 'codex'] as const) {
       reviewedDigest: true, ownerRequests: true, codingSessions: { ticketQuestions: true },
     })
     try {
-      const sessionId = await startSession(harness, agent, '#permit #question design')
+      const prompt = agent === 'claude' ? '#permit #question #concurrent-permit' : '#permit #question'
+      const sessionId = await startSession(harness, agent, prompt)
       const target = { sessionId, role: 'implementer' }
       const status = async () => (await harness.call('session_question_status', target, { owner: OWNER })).body
       const permission = await pendingOf(harness, sessionId, 'command')
@@ -89,7 +90,15 @@ for (const agent of ['claude', 'codex'] as const) {
       assert.equal(question.questions[0]?.question, 'Which database?')
       assert.deepEqual(question.questions[0]?.options.map(o => o.label), ['Postgres', 'SQLite'])
       const lease = ownerRequestsLeaseWriter(harness.stateDir)
-      await lease(false)
+      if (agent === 'claude') {
+        const sibling = await pendingOf(harness, sessionId, 'command')
+        await lease(false)
+        await reply(harness, sessionId, { requestId: sibling.id, decision: 'decline' })
+        const received = await recorded(harness, agent, 'concurrent-permit')
+        assert.equal((received.response as { behavior: string }).behavior, 'deny')
+      } else {
+        await lease(false)
+      }
       await harness.restartBridge()
       assert.deepEqual((await status()).providerQuestion, question)
       await lease(true)

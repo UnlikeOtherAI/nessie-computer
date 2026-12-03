@@ -346,6 +346,13 @@ const runTurn = async (first) => {
   }
   let database
   if (text().includes('#question')) {
+    if (text().includes('#concurrent-permit')) {
+      // The test can observe the host handling an inbox answer while this same turn still waits on its question.
+      void askHost({ subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'toolu_concurrent',
+        input: { command: 'git status' } }).then(response => {
+        record({ agent: 'claude', event: 'concurrent-permit', response })
+      })
+    }
     const response = await askHost({ subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_question',
       input: { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false,
         options: [{ label: 'Postgres', description: 'Relational' }, { label: 'SQLite', description: 'One file' }] }] },

@@ -234,14 +234,17 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (waiting) update({})
   }, await readSessionRequests(paths, true), reachable)
   const refreshOwnerLease = async (): Promise<boolean> => {
-    ownerLease = await readOwnerRequestsLease(loaded.stateDir).catch(() => undefined)
+    const next = await readOwnerRequestsLease(loaded.stateDir).catch(() => undefined)
     reachableReadAt = Date.now()
-    if (!ownerLease) return false
-    const changed = withdrawal !== ownerLease.withdrawal
-    withdrawal = ownerLease.withdrawal
-    if (changed || ownerLease.revoked || (ownerLease.digest !== undefined && ownerLease.digest !== loaded.digest)) {
+    ownerLease = undefined
+    if (!next) return false
+    const changedReview = next.digest !== undefined && next.digest !== loaded.digest
+    if (withdrawal !== next.withdrawal || next.revoked || changedReview) {
+      // Intermediate snapshots can still contain another old waiter. Keep their old withdrawal ID.
       await book.withdrawAll('expired', 'owner_access_revoked')
     }
+    withdrawal = next.withdrawal
+    ownerLease = next
     return true
   }
   // Values the owner supplied earlier stay `<secret>` in whatever this host's agent says.
@@ -396,7 +399,6 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (request.kind === 'retire') {
       retiring = true
     } else if (request.kind === 'answer') {
-      if (!await refreshOwnerLease()) return
       const answer = request.answer && unsealHostAnswer(request.answer, answerKey, context.projector)
       // Sealed for a key this host does not hold: nothing can deliver it, so the request ends rather than waits.
       if (request.answer && !answer) await book.withdraw(request.answer.requestId, 'expired', 'answer_unreadable')
@@ -413,7 +415,10 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
         turn: ticket.turn, kind: 'question_reply_written' as const }
       const problem = await questionWrite.deliver(acknowledgement,
         () => answer ? book.answer(answer, effect) : 'answer_shape_mismatch')
-      if (problem) log('an answer was not delivered: ' + problem)
+      if (problem) {
+        log('an answer was not delivered: ' + problem)
+        return
+      }
     } else if (request.kind === 'close') {
       await book.withdrawAll('cancelled', 'session_closed')
       // The daemon's close carries its categorical reason; an owner's carries none.
@@ -501,6 +506,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       const requests = await listRequests(paths)
       // Everything after a close is still consumed: a send there is reported ignored, not left waiting.
       for (const request of requests) {
+        if (request.kind === 'answer' && book.hasPending() && !await refreshOwnerLease()) continue
         await handle(request)
         // What the request changed — a new turn, a queued message — is on disk
         // before it leaves the inbox, so a read that finds the inbox empty

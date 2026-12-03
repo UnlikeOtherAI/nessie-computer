@@ -26,11 +26,27 @@ export const createCodingSessionConnection = (input: {
   let failedEpoch: string | undefined
   let revoked = false
   let revocations = 0
+  const withdrawals = new Map<string, Target>()
   let writes = Promise.resolve()
   const now = input.now ?? Date.now
   const queue = (write: () => Promise<void>): Promise<void> => {
     writes = writes.then(write).catch(() => { input.log('could not update the coding-session connection lease') })
     return writes
+  }
+  // Keep failed withdrawals across replacement and regrant. A later write to the same folder must follow them.
+  const withdraw = async (target: Target): Promise<void> => {
+    if (!target.directory) return
+    withdrawals.set(target.directory, target)
+    await target.owners?.('revoked', target.digest)
+    withdrawals.delete(target.directory)
+  }
+  const retryWithdrawals = async (directory?: string): Promise<void> => {
+    for (const pending of withdrawals.values()) {
+      try { await withdraw(pending) } catch (error) {
+        if (pending.directory === directory) throw error
+        input.log('could not withdraw the retired coding-session lease')
+      }
+    }
   }
   const publish = (target: Target): Promise<void> => {
     const live = !revoked && input.readsRequests?.() === true
@@ -39,7 +55,9 @@ export const createCodingSessionConnection = (input: {
     const observedAt = Date.now()
     return queue(async () => {
       if (status === true && target !== current) return
-      await target.owners?.(status, target.digest, observedAt)
+      await retryWithdrawals(target.directory)
+      if (status === 'revoked') await withdraw(target)
+      else await target.owners?.(status, target.digest, observedAt)
     })
   }
   const stop = (): Promise<void> => {
@@ -47,6 +65,7 @@ export const createCodingSessionConnection = (input: {
     const target = current
     current = undefined
     return queue(async () => {
+      await retryWithdrawals(target?.directory)
       await target?.owners?.(false, target.digest)
       await target?.existing?.(false)
     })
@@ -64,7 +83,7 @@ export const createCodingSessionConnection = (input: {
         current = target
         // Anything queued by the retired bridge runs before withdrawal. Later callbacks see the new target.
         if (previous?.directory && previous.directory !== directory) {
-          void queue(async () => { await previous.owners?.('revoked', previous.digest) })
+          void queue(() => withdraw(previous))
         }
         if (previous?.existing && (!target.existing || previous.directory !== directory
           || previous.digest !== target.digest)) {

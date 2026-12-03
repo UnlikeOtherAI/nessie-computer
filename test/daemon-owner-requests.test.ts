@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { createCodingSessionConnection } from '../src/coding-session-connection.js'
 import { ownerRequestsLeaseIsLive, readOwnerRequestsLease } from '../src/coding-session/owner-requests-lease.js'
 import { codingSessionsServer } from '../src/coding-sessions-policy.js'
 import { newLocalCommandPolicy } from '../src/command-policy.js'
@@ -104,5 +105,33 @@ test('the daemon retires late heartbeats and withdraws both replaced bridge leas
     tools.current.localMcp.stop()
     await tools.current.mcpSessions.stopAll()
     await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test('a failed permanent withdrawal is committed before the same directory can be granted again', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nessie-lease-retry-'))
+  const stateDir = join(directory, 'coding-sessions')
+  const file = join(stateDir, 'owner-requests.json')
+  const errors: string[] = []
+  const connection = createCodingSessionConnection({ readsRequests: () => true, log: message => errors.push(message) })
+  const bind = (ownerAnswers: boolean) => connection.bind({
+    directory, digest: 'review', ownerAnswers, existingSessions: false,
+  }, async () => undefined)
+  try {
+    await bind(true).connectionHealthy()
+    assert.equal((await readOwnerRequestsLease(stateDir))?.withdrawal, undefined)
+    await rename(file, file + '.saved')
+    await mkdir(file)
+    bind(false)
+    await connection.settled()
+    assert.ok(errors.length > 0, 'the withdrawal could not be committed')
+    await rmdir(file)
+    await rename(file + '.saved', file)
+    await bind(true).connectionHealthy()
+    assert.ok((await readOwnerRequestsLease(stateDir))?.withdrawal, 'the earlier waiters remain revoked')
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), true)
+  } finally {
+    await connection.stop()
+    await rm(directory, { recursive: true, force: true })
   }
 })
