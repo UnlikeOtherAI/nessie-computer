@@ -115,7 +115,6 @@ export type CodingSessionState = {
   agentIdentity?: CodingProcessIdentity
   baseCommit?: string
   branch?: string
-  resolvedModel?: string
   transcriptSummary?: import('@nessie/executor-protocol').ExecutorTranscriptSummary
   /** Canonical host paths of the worktrees that existed at start; never reported raw. */
   worktreesAtStart?: string[]

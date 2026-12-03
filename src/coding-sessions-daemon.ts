@@ -5,6 +5,7 @@ import { existingAuthorityWriter } from './existing-session/authority.js'
 import {
   EXISTING_CODING_SESSION_OWNER_KEY,
   EXECUTOR_CODING_SESSION_REPORT_MAXIMUM,
+  ExecutorCodingModelCatalogSchema,
   ExecutorCodingSessionCloseListSchema,
   executorCodingSessionOwnerKeyInput,
   ExecutorCodingSessionSummarySchema,
