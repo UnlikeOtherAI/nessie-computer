@@ -20,9 +20,10 @@ export const withLostTicketStartReply = async (command: string, owner: string, l
       const list = await harness.call('session_list_all', {}, { daemon: true })
       if (!list.ok) return undefined
       const sessions = ExecutorCodingSessionSummarySchema.array().parse(list.body.sessions)
+      if (sessions.length === 0) return undefined
       assert.equal(sessions.length, 1)
       return sessions[0]?.status === 'waiting_for_input' ? sessions[0] : undefined
-    })
+    }, 30_000, 'the original ticket session to report its first completed turn')
     assert.equal(session.localStartCommandId, command)
     assert.equal(session.ownerKey, owner)
     await check(lost.body, session)
