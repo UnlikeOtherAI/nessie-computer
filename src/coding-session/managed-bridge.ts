@@ -133,7 +133,7 @@ const exitOf = (state: CodingSessionState | undefined): { exitCode?: number } =>
 /** Where a new session runs, what it is first given, and the model and effort it chose. */
 type StartTarget = {
   rootName: string; path: string; title: string; prompt: string; command?: string[]; cwd?: string
-  selectionReason?: string; profilePin?: CodingProfilePin
+  selectionReason?: string; profilePin?: CodingProfilePin; connectionSelection?: CodingProfilePin['selection']
 } & CodingSessionChoice
 
 export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Promise<CodingBridge> => {
@@ -227,10 +227,18 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const selectionReason = args.selectionReason === undefined ? undefined
       : rootSet.rewriter.rewrite(requiredText(args.selectionReason, 'selectionReason', 500))
     const configured = loaded.config.agents[agent]!
-    const choice = configured.accountProfiles
-      ? await startProfileChoice(agent, loaded, configured, args)
-      : await startDiscoveredChoice(agent, configured, args, modelCatalog)
-    return { rootName: root.name, path, title, prompt, ...choice, ...(selectionReason ? { selectionReason } : {}) }
+    const target = { rootName: root.name, path, title, prompt, ...(selectionReason ? { selectionReason } : {}) }
+    if (configured.accountProfiles) {
+      const choice = await startProfileChoice(agent, loaded, configured, args)
+      return { ...target, ...choice, connectionSelection: choice.profilePin.selection }
+    }
+    let listed = false
+    const choice = await startDiscoveredChoice(agent, configured, args, async refresh => {
+      const catalog = await modelCatalog(refresh)
+      listed = catalog.providers[agent]?.status === 'listed'
+      return catalog
+    })
+    return { ...target, ...choice, connectionSelection: listed ? 'only_eligible' : 'unknown' }
   }
 
   /** A terminal: the program the agent names, when this computer's command rules permit it, in any folder. */
@@ -312,7 +320,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
       ...(target.selectionReason ? { selectionReason: target.selectionReason } : {}),
-      ...(agent === 'terminal' ? {} : { connectionSelection: target.profilePin?.selection ?? 'only_eligible' }),
+      ...(target.connectionSelection ? { connectionSelection: target.connectionSelection } : {}),
       ...(authority ? { startPhase: 'request_and_host_created' } : {}),
       ...(meta.originalManagedStart
         ? { startEvidence: managedSessionEvidence(meta.originalManagedStart, sessionId, ownerKey) } : {}) }

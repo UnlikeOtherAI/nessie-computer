@@ -54,6 +54,9 @@ test('a managed start ranks eligible profiles on the computer and keeps its conn
       NESSIE_SCRIPTED_PROFILES: '1', OPENAI_API_KEY: '', CODEX_API_KEY: '',
     } } })
   try {
+    const supplied = await harness.call('session_start', { agent: 'codex', root: 'work', model: 'role-model',
+      accountProfile: 'ungranted', prompt: 'Trying to name a connection' })
+    assert.equal(supplied.ok, false)
     const listed = await harness.call('session_list', {})
     assert.match(JSON.stringify(listed.body), /role-model/u)
     assert.match(JSON.stringify(listed.body), /different-model/u)

@@ -8,7 +8,7 @@ import { highestComparableAllowance } from './connection-allowance.js'
 import type { CodingAgentConfig, LoadedCodingSessionsConfig } from './config.js'
 import { readProviderCatalog } from './model-catalog.js'
 import { codingProfiles } from './profile-environment.js'
-import { startDiscoveredChoice } from './session-choice.js'
+import { offeredCodingModel, requestedCodingChoice } from './session-choice.js'
 import type { StructuredCodingAgentName } from './types.js'
 
 /** Owner-only session metadata. The bridge exposes only the selection reason. */
@@ -18,7 +18,7 @@ export type CodingProfilePin = {
   selection: 'only_eligible' | 'highest_comparable' | 'unknown'
 }
 
-const identityKey = (reading: ExecutorSubscription | undefined) => reading?.accountKey
+const identityKey = (reading: ExecutorSubscription | undefined) => reading?.accountKey && reading.workspaceKey
   ? createHash('sha256').update(JSON.stringify([reading.provider, reading.accountKey, reading.workspaceKey]))
     .digest('hex')
   : undefined
@@ -27,6 +27,7 @@ export const startProfileChoice = async (
   agent: StructuredCodingAgentName, loaded: LoadedCodingSessionsConfig, configured: CodingAgentConfig,
   args: Record<string, unknown>,
 ) => {
+  const choice = requestedCodingChoice(agent, configured, args)
   const env = await buildAgentEnvironment({ config: loaded.config.agentEnv })
   const profiles = await codingProfiles(agent, configured.accountProfiles!, env)
   let incomplete = profiles.length !== configured.accountProfiles!.length
@@ -37,16 +38,9 @@ export const startProfileChoice = async (
     if (catalog.status === 'unavailable') return
     const identity = identityKey(reading)
     if (catalog.status !== 'listed' || !identity) { incomplete = true; return }
-    const choice = await startDiscoveredChoice(agent, configured, args, async () => ({
-      checkedAt: new Date().toISOString(), configDigest: loaded.digest, providers: { [agent]: catalog },
-    })).catch((error: unknown) => {
-      if (error instanceof CodingBridgeError && error.code === CODING_MODEL_UNAVAILABLE) return undefined
-      throw error
-    })
-    if (!choice) return
-    const model = catalog.models.find(row => choice.model ? row.id === choice.model : row.isDefault)
+    const model = offeredCodingModel(catalog.models, choice)
     if (!model) return
-    return { choice, key: profile.key, identity, reading, model: model.resolvedModel ?? model.id }
+    return { key: profile.key, identity, reading, model: model.resolvedModel ?? model.id }
   }))
   const eligible = choices.filter(candidate => candidate !== undefined)
   if (!eligible.length) throw new CodingBridgeError(CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE)
@@ -61,7 +55,7 @@ export const startProfileChoice = async (
   const selection = !incomplete && eligible.length === 1 ? 'only_eligible'
     : index === undefined ? 'unknown' : 'highest_comparable'
   const profilePin: CodingProfilePin = { key: selected.key, identity: selected.identity, selection }
-  return { ...selected.choice, profilePin }
+  return { ...choice, profilePin }
 }
 
 /** Each prompt stays on the selected login, including after idle teardown and host recovery. */

@@ -144,7 +144,9 @@ export const readProviderCatalog = async (
       const reading = claudeSubscription(initialization, usage, checkedAt,
         typeof account.orgId === 'string' ? account.orgId : undefined)
       // A subscription name alone can cover several allowance tiers.
-      observe({ ...reading, plan: reading.plan && typeof account.planTier === 'string' && account.planTier
+      observe({ ...reading,
+        status: record(usage) && usage.rate_limits_available === false ? 'unavailable' : reading.status,
+        plan: reading.plan && typeof account.planTier === 'string' && account.planTier
         ? JSON.stringify([reading.plan, account.planTier]) : null })
     }
     return projectCodingModels(agent, record(initialization) ? initialization.models : undefined, configured)
