@@ -118,6 +118,8 @@ for (const agent of ['claude', 'codex'] as const) {
       const unconfirmed = randomUUID()
       await writeFile(claimPath, JSON.stringify({ ...stopped, commandId: unconfirmed }))
       assert.equal((await answer(args, unconfirmed)).code, 'coding_session_question_uncertain')
+      await writeFile(claimPath, JSON.stringify({ ...stopped, commandId: unconfirmed, pid: process.pid, at: new Date().toISOString() }))
+      assert.equal((await answer(args, unconfirmed)).code, 'coding_session_question_in_progress')
       assert.equal((await answer(args, inputId)).ok, false)
       await writeFile(claimPath, JSON.stringify(claim))
       assert.equal((await answer(args)).ok, false)

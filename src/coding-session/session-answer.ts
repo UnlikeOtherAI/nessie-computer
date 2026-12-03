@@ -129,9 +129,11 @@ export const answerSessionRequest = async (input: {
 
   const found = await readJson<Claim>(claimPath)
   if (found) {
-    if (input.providerRequestId && found.stage === 'delivering') {
+    if (found.ticketAnswerDigest || input.providerRequestId) {
       if (found.commandId !== commandId || found.ticketAnswerDigest !== ticketAnswerDigest) return NOT_PENDING
       await input.effect?.consume()
+    }
+    if (input.providerRequestId && found.stage === 'delivering') {
       const state = await readJson<CodingSessionState>(paths.state)
       const confirmed = state?.inputReceipts?.some(row => row.kind === 'question_reply_written'
         && row.inputId === commandId && row.requestId === answer.requestId)
@@ -164,7 +166,7 @@ export const answerSessionRequest = async (input: {
   await ensurePrivateDir(paths.answers)
   if (!await createJsonExclusive(claimPath, intent, input.effect)) {
     const racing = await readJson<Claim>(claimPath)
-    return racing?.commandId === commandId ? IN_PROGRESS : NOT_PENDING
+    return racing?.commandId === commandId && racing.ticketAnswerDigest === ticketAnswerDigest ? IN_PROGRESS : NOT_PENDING
   }
   // Until the inbox holds it, nothing reached the host: on any failure the claim goes, so the owner can answer again.
   const release = (): Promise<void> => input.effect ? Promise.resolve() : unlink(claimPath).catch(() => undefined)

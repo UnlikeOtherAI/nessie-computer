@@ -40,6 +40,7 @@ import {
 import { acquireHostLock, HOST_HEARTBEAT_MS, type HeldHostLock } from './session-lock.js'
 import { inboxHasRequests, listRequests, readSessionMeta, removeRequest } from './session-requests.js'
 import { markCodingSessionChanged } from './session-change-marker.js'
+import { TicketQuestionWrite } from './ticket-questions.js'
 import { ownerRequestsLeaseIsLive } from './owner-requests-lease.js'
 import { createAnswerKey } from './answer-seal.js'
 import { restoreSecretRedactions, unsealHostAnswer } from './secret-redactions.js'
@@ -152,12 +153,12 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   const confirmed = new Set<string>()
   const awaitingTicketInput = new Set<string>()
   type InputReceipt = NonNullable<CodingSessionState['inputReceipts']>[number]
-  let answering: InputReceipt | undefined
   const receipt = (row: InputReceipt): void => {
     if (!row.result) confirmed.add(row.inputId)
     const rows = state.inputReceipts ?? []
     update({ inputReceipts: [...rows.filter(r => r.inputId !== row.inputId), row].slice(-16) })
   }
+  const questionWrite = new TicketQuestionWrite(context.projector, receipt)
   const emit = ({ transcript: content, ...body }: CodingEventBody): void => {
     if (loaded.config.ticketQuestions) {
       for (const message of content ?? []) {
@@ -167,9 +168,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
         }
       }
       if (body.kind === 'result') {
-        const result = { text: body.text.slice(0, 300), isError: body.isError }
-        // A provider can finish while the original write is still draining its pipe.
-        if (answering?.turn === state.turn) answering.result = result
+        const result = questionWrite.finish(state.turn, body.text, body.isError)
         if (state.inputReceipts?.length) {
           const inputReceipts = state.inputReceipts.map(receipt =>
             confirmed.has(receipt.inputId) && receipt.turn === state.turn ? { ...receipt, result } : receipt)
@@ -379,15 +378,11 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
           || pending.status !== 'pending' || pending.questions?.some(q => q.secret)
           || !answer?.answers || answer.decision || answer.sealed || answer.secretSaved) return
       }
-      answering = ticket && { inputId: request.id.slice('answer-'.length),
-        requestId: ticket.requestId, turn: ticket.turn, kind: 'question_reply_written' }
-      try {
-        const problem = answer ? await book.answer(answer, effect) : 'answer_shape_mismatch'
-        if (!problem && answering) receipt(answering)
-        if (problem) log(`an answer was not delivered: ${problem}`)
-      } finally {
-        answering = undefined
-      }
+      const acknowledgement = ticket && { inputId: request.id.slice('answer-'.length), requestId: ticket.requestId,
+        turn: ticket.turn, kind: 'question_reply_written' as const }
+      const problem = await questionWrite.deliver(acknowledgement,
+        () => answer ? book.answer(answer, effect) : 'answer_shape_mismatch')
+      if (problem) log('an answer was not delivered: ' + problem)
     } else if (request.kind === 'close') {
       await book.withdrawAll('cancelled', 'session_closed')
       // The daemon's close carries its categorical reason; an owner's carries none.

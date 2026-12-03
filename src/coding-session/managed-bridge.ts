@@ -543,6 +543,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
               authority: authority ? executorCodingSessionResultScope(authority) : null }),
             answer: { requestId: row.requestId, answers: fields.answers },
             folder: async () => invalidArguments('Ticket questions have no file destination.'), ensureHost: async () => {} })
+          if (outcome.code === 'answer_in_progress') throw new CodingBridgeError('coding_session_question_in_progress',
+            'The original answer is still being delivered. Read this session for its receipt.')
           if (outcome.code === 'answer_delivery_uncertain') throw new CodingBridgeError('coding_session_question_uncertain',
             'The original answer delivery is uncertain. Check its receipt in this session.')
           if (outcome.state !== 'accepted') throw new CodingBridgeError('coding_session_question_refused',
