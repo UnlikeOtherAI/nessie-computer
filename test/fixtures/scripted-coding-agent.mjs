@@ -232,7 +232,8 @@ if (argv.includes('app-server')) {
       threadId = method === 'thread/resume' ? params.threadId : randomUUID()
       config = params.config ?? {}
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
-        approvalPolicy: params.approvalPolicy, configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
+        approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
+        configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
       reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' },
         ...(params.model ? { model: `${params.model}-resolved` } : {}) })
     } else if (method === 'turn/start') {

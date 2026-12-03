@@ -66,6 +66,9 @@ export type CodingAgentLaunch = CodingAgentConfig & { effort?: CodingEffort }
  */
 export const DEFAULT_CODING_EFFORTS: readonly CodingEffort[] = ['low', 'medium', 'high']
 
+// These are the limits older builds signed when the file omitted them.
+export const LEGACY_CODING_SESSION_LIMITS = { maxLiveSessionsPerOwner: 3, maxTurnMinutes: 45 } as const
+
 export type CodingSessionsConfig = {
   ticketQuestions?: true
   existingSessions?: true
@@ -78,9 +81,9 @@ export type CodingSessionsConfig = {
    */
   agents: Partial<Record<CodingAgentName, CodingAgentConfig>>
   agentEnv: { inheritUserSession: boolean; pass: string[]; set: Record<string, string> }
-  maxLiveSessionsPerOwner: number
+  maxLiveSessionsPerOwner: number | null
   idleMinutes: number
-  maxTurnMinutes: number
+  maxTurnMinutes: number | null
   maxBudgetUsd?: number
   /**
    * Whether the daemon closes every session when it shuts down. Off by
@@ -323,12 +326,12 @@ export const offeredCodingAgents = (config: CodingSessionsConfig): CodingAgentNa
 
 /**
  * Validates the file's shape and fills every default, so the digest covers
- * what actually runs. `legacyTerminal` reads a file an older build wrote with
- * a configured terminal program, keeping its digest; a new configuration may
- * not name one, because a terminal starts the program the agent names.
+ * what actually runs. Stored files from older builds can contain a terminal
+ * program and omit limits that were included numerically in the signed digest.
+ * New reviews persist both limits, with null meaning the owner set no limit.
  */
 export const normalizeCodingSessionsConfig = (
-  input: unknown, options: { legacyTerminal?: boolean } = {},
+  input: unknown, options: { storedFile?: boolean } = {},
 ): CodingSessionsConfig => {
   if (!record(input)) return refuse('The coding-sessions configuration must be a JSON object.')
   onlyKeys(input, ['codingSessions'], 'The configuration')
@@ -344,11 +347,11 @@ export const normalizeCodingSessionsConfig = (
     refuse('codingSessions.closeOnDaemonShutdown must be true or false.')
   }
   if (!record(value.agents)) return refuse('codingSessions.agents must be an object; {} offers only terminal sessions.')
-  if (value.agents.terminal !== undefined && !options.legacyTerminal) {
+  if (value.agents.terminal !== undefined && !options.storedFile) {
     refuse('codingSessions.agents.terminal is built in: a terminal session starts the program the agent names, '
       + 'when this computer\'s command rules permit it. Remove it.')
   }
-  const names: readonly CodingAgentName[] = options.legacyTerminal
+  const names: readonly CodingAgentName[] = options.storedFile
     ? [...STRUCTURED_CODING_AGENT_NAMES, 'terminal'] : STRUCTURED_CODING_AGENT_NAMES
   onlyKeys(value.agents, names, 'codingSessions.agents')
   const agents: CodingSessionsConfig['agents'] = {}
@@ -364,11 +367,16 @@ export const normalizeCodingSessionsConfig = (
     ...(value.existingSessions === true ? { existingSessions: true as const } : {}),
     agents,
     agentEnv: agentEnvironment(value.agentEnv),
-    maxLiveSessionsPerOwner: boundedNumber(value.maxLiveSessionsPerOwner, 'codingSessions.maxLiveSessionsPerOwner', 3, {
-      min: 0, max: 20, integer: true,
-    })!,
+    maxLiveSessionsPerOwner: value.maxLiveSessionsPerOwner === null ? null : boundedNumber(
+      value.maxLiveSessionsPerOwner, 'codingSessions.maxLiveSessionsPerOwner',
+      options.storedFile ? LEGACY_CODING_SESSION_LIMITS.maxLiveSessionsPerOwner : undefined,
+      { min: 0, max: 20, integer: true },
+    ) ?? null,
     idleMinutes: boundedNumber(value.idleMinutes, 'codingSessions.idleMinutes', 30, { min: 0, max: 1_440 })!,
-    maxTurnMinutes: boundedNumber(value.maxTurnMinutes, 'codingSessions.maxTurnMinutes', 45, { min: 0, max: 1_440 })!,
+    maxTurnMinutes: value.maxTurnMinutes === null ? null : boundedNumber(
+      value.maxTurnMinutes, 'codingSessions.maxTurnMinutes',
+      options.storedFile ? LEGACY_CODING_SESSION_LIMITS.maxTurnMinutes : undefined, { min: 0, max: 1_440 },
+    ) ?? null,
     ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }),
     closeOnDaemonShutdown: value.closeOnDaemonShutdown === true,
   }
@@ -426,7 +434,7 @@ export const loadCodingSessionsConfig = async (configPath: string): Promise<Load
   } catch {
     return refuse('The coding-sessions configuration is not valid JSON.')
   }
-  const config = normalizeCodingSessionsConfig(parsed, { legacyTerminal: true })
+  const config = normalizeCodingSessionsConfig(parsed, { storedFile: true })
   return {
     config,
     configPath,

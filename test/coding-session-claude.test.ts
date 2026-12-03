@@ -58,6 +58,8 @@ test('the argv is the verified stream-json invocation, with the reviewed power p
       args: ['serve-session-secrets'] } } }),
     '--append-system-prompt', CLAUDE_APPENDED_SYSTEM_PROMPT,
   ])
+  assert.deepEqual(claudeArguments(agent, { sessionId: 'uuid-1', resume: true, maxBudgetUsd: 20, mcpServer }),
+    argv.map(value => value === '--session-id' ? '--resume' : value))
   const resumed = claudeArguments({ command: ['node', 'cli.js'], args: [], allowedTools: [], disallowedTools: [] }, {
     sessionId: 'uuid-1', resume: true,
   })

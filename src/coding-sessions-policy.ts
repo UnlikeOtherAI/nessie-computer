@@ -13,6 +13,7 @@ import {
   codingAgentChoices,
   CodingSessionConfigError,
   codingSessionsConfigDigest,
+  codingSessionsConfigInput,
   loadCodingSessionsConfig,
   normalizeCodingSessionsConfig,
   offeredCodingAgents,
@@ -270,10 +271,8 @@ const chosenPolicy = async (
     }
     return { policy: previous, write: nothingToWrite }
   }
-  // The file holds what the owner wrote; the digest is over its normalised
-  // form, which is exactly what the bridge computes when it loads the file.
-  const file = JSON.parse(JSON.stringify({ codingSessions: input.requested })) as unknown
-  const config = normalizeCodingSessionsConfig(file)
+  // Only reviewed writes materialize the new limits. Untouched files keep their signed defaults.
+  const config = normalizeCodingSessionsConfig({ codingSessions: input.requested })
   await assertCodingRootsClear({ config, configPath, stateDir, workspaceFolders })
   const digest = codingSessionsConfigDigest(config)
   return {
@@ -281,7 +280,9 @@ const chosenPolicy = async (
       facts: codingSessionsFacts(config, digest, input.upgrade ? previous?.facts.ownerAnswers === true : true),
       server: codingSessionsServer(configPath, digest, input.runtime),
     },
-    write: () => (input.writeConfig ?? replaceOwnerOnlyJson)(configPath, file),
+    write: () => (input.writeConfig ?? replaceOwnerOnlyJson)(configPath, {
+      codingSessions: codingSessionsConfigInput(config),
+    }),
   }
 }
 

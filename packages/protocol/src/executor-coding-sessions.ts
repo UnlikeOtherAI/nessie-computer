@@ -142,9 +142,9 @@ export const ExecutorCodingSessionsFactsSchema = z
     /**
      * How many live sessions one owner may hold on the machine at once; an
      * owner is an agent and a person, and one ticket's work is an owner of its
-     * own (`executorCodingSessionOwnerKeyInput`).
+     * own (`executorCodingSessionOwnerKeyInput`). Null means the owner set no limit.
      */
-    maxLiveSessionsPerOwner: z.number().int().min(1).max(20).optional(),
+    maxLiveSessionsPerOwner: z.number().int().min(1).max(20).nullable().optional(),
     /**
      * Which of `EXECUTOR_CODING_MERGE_COMMANDS` Claude Code may run without
      * being asked: all of them under `bypassPermissions`, otherwise those an
