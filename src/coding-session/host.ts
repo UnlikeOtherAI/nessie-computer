@@ -18,8 +18,7 @@ import {
   type LoadedCodingSessionsConfig,
 } from './config.js'
 import { launchChoice } from './session-choice.js'
-import { codingProfiles } from './profile-environment.js'
-import { verifyPinnedProfile } from './profile-choice.js'
+import { hostCodingProfile } from './host-profile.js'
 import { ensureCodingSessionHost, executorRuntimeDigest, resolveExecutorEntry } from './host-spawn.js'
 import { stopOwnUserUnit } from './host-unit.js'
 import type { CodingProcessControl } from './process-control.js'
@@ -224,7 +223,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   if (state.agentSessionId !== undefined && state.agentSessionStarted !== true) update({ agentSessionId: undefined })
 
   let driver: AgentDriver | undefined
-  let verifyConnection: (() => Promise<boolean>) | undefined
+  let verifyOrganization: (() => Promise<void>) | undefined
   let retiring = false
   let superseded = false
   /** An interrupt still waiting for its turn to end, and which turn that is. */
@@ -245,16 +244,13 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
           throw error
         })
     let env = await buildAgentEnvironment({ config: loaded.config.agentEnv })
-    if (meta.agent !== 'terminal' && (meta.profilePin || configured.accountProfiles)) {
-      const pin = meta.profilePin
-      const agent = meta.agent
-      const profiles = await codingProfiles(agent, configured.accountProfiles ?? [], env)
-      const profile = profiles.find(candidate => candidate.key === pin?.key)
-      if (!profile || !pin) throw new AgentStartError('agent_connection_changed')
-      env = profile.env
-      context.projector.redactSecrets([profile.directory])
-      verifyConnection = () => verifyPinnedProfile(agent, configured, env, pin)
-    }
+    const command = await resolveProgramLaunch(configured.command, env)
+    if (command === undefined) throw new AgentStartError('agent_missing')
+    const route = meta.agent === 'terminal' ? undefined : await hostCodingProfile(meta.agent, configured, command,
+      env, folder, meta.profilePin, state.originalProfile, originalProfile => update({ originalProfile }))
+    if (route) env = route.env
+    if (route?.directory) context.projector.redactSecrets([route.directory])
+    verifyOrganization = route?.verifyOrganization
     // What the host hands the agent as a credential never comes back out in its events.
     context.projector.redactSecrets([
       ...Object.values(loaded.config.agentEnv.set),
@@ -262,8 +258,6 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     ])
     // Once, from the absolute PATH entries only: every probe, the help cache and every agent start run this
     // path, never a program of the same name in the session's folder (`program-path.ts`).
-    const command = await resolveProgramLaunch(configured.command, env)
-    if (command === undefined) throw new AgentStartError('agent_missing')
     // The model and effort the start chose, while the reviewed configuration still allows them.
     const choice = terminal ? {} : launchChoice(configured, meta)
     if (choice === undefined) throw new AgentStartError('agent_choice_withdrawn')
@@ -285,6 +279,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     }
     transcript?.identify(folder, env)
     const driverContext = {
+      get profileIdentity() { return route?.currentPrincipal },
+      observeProfileIdentity: route?.observe,
       requests: book, secretServer: sessionSecretServer(paths),
       roots: context.roots.roots.flatMap((root) => [root.declared, ...(root.canonical ? [root.canonical] : [])]),
       personalAuthority: meta.personalAuthority,
@@ -318,7 +314,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (unconfirmed && !effect && !inputId) update({ firstPrompt: held === undefined ? text : `${held}\n\n${text}` })
     try {
       const currentDriver = await prepare()
-      if (verifyConnection && !await verifyConnection()) throw new AgentStartError('agent_connection_changed')
+      await verifyOrganization?.()
       await currentDriver.send(message, inputId ?? randomUUID(), effect)
     } catch (error) {
       if (error instanceof SessionEffectRefused) throw error

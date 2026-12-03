@@ -17,6 +17,7 @@ import { CODING_EVENT_LIMITS } from './projection.js'
 import type { FileChange } from './request-drafts.js'
 import { AGENT_SESSION_ID_PATTERN } from './types.js'
 import { runCommand } from './agent-env.js'
+import { codexCodingPrincipal } from './profile-identity.js'
 
 /** Told to Codex beside its own instructions: who drives, and how to ask for a secret. */
 export const CODEX_DEVELOPER_INSTRUCTIONS = [
@@ -70,6 +71,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   let turnBeginning = false
   let turnId: string | undefined
   let threadModel: string | undefined
+  let threadProvider: unknown
   let interrupt: { reason?: string; sent: boolean; effect?: SessionEffectAuthority } | undefined
   let closing = false
   let ending = false
@@ -82,6 +84,22 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   const fileChanges = new Map<string, FileChange[]>()
   /** Codex's request id → the owner's request id, while it waits. */
   const asked = new Map<string | number, string>()
+
+  const checkPrincipal = (identity: unknown): string | undefined => {
+    const principal = codexCodingPrincipal(identity)
+    if (context.profileIdentity) {
+      if (!principal) throw new AgentStartError('agent_connection_unverified')
+      if (principal !== context.profileIdentity) throw new AgentStartError('agent_connection_changed')
+    }
+    return principal
+  }
+
+  const readIdentity = (connection: CodexAppConnection, effect?: SessionEffectAuthority) =>
+    connection.request('account/read', { refreshToken: false }, effect, context.profileIdentity ? 3_000 : 1_000)
+      .catch((error: unknown) => {
+        if (error instanceof CodexRequestFailed) return undefined
+        throw error
+      })
 
   const sendInterrupt = async (): Promise<void> => {
     if (!interrupt || interrupt.sent || !rpc || !threadId || !turnId) return
@@ -257,11 +275,8 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       await effect?.consume()
       effect?.assertLive()
       await connection.notify('initialized', undefined, effect)
-      const identity = await connection.request('account/read', { refreshToken: false }, effect,
-        1_000).catch((error: unknown) => {
-        if (error instanceof CodexRequestFailed) return undefined
-        throw error
-      })
+      const identity = await readIdentity(connection, effect)
+      const principal = checkPrincipal(identity)
       // Account metadata can be absent for a working login. Only a provider
       // refusal during a real operation establishes a sign-in failure.
       if (record(identity) && record(identity.account) && identity.account.type === 'chatgpt') {
@@ -289,6 +304,11 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
         ...(resume ? { threadId: resume } : {}), ...params,
       }, effect)
       const thread = record(answer) && record(answer.thread) ? answer.thread : {}
+      threadProvider = record(answer) ? answer.modelProvider ?? thread.modelProvider : undefined
+      if (context.profileIdentity && threadProvider !== 'openai') {
+        throw new AgentStartError(threadProvider ? 'agent_connection_changed' : 'agent_connection_unverified')
+      }
+      if (principal && threadProvider === 'openai') context.observeProfileIdentity?.(principal)
       // It is resumed by id in every later process, so only an id of the documented shape is kept.
       if (typeof thread.id !== 'string' || !AGENT_SESSION_ID_PATTERN.test(thread.id)) {
         throw new AgentStartError('agent_session_id_invalid')
@@ -331,6 +351,13 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       await effect?.consume()
       effect?.assertLive()
       if (closing || !rpc || !threadId) return
+      // Re-read the account on this thread's actual app-server, including when a queued turn drains.
+      // Account identity never depends on quota availability.
+      if (context.profileIdentity) {
+        checkPrincipal(await readIdentity(rpc, effect))
+        if (threadProvider !== 'openai') throw new AgentStartError('agent_connection_unverified')
+        effect?.assertLive()
+      }
       const state = context.state()
       context.emit({ kind: 'user', text: context.projector.text(text, CODING_EVENT_LIMITS.user),
         transcript: [] })

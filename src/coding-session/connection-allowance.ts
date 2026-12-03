@@ -5,7 +5,7 @@ const MAX_READING_AGE_MS = 60_000
 
 const comparableWindows = (reading: ExecutorSubscription, now: number) => {
   const age = now - Date.parse(reading.checkedAt)
-  if (reading.status !== 'ready' || !reading.plan || !Number.isFinite(age)
+  if (reading.status !== 'ready' || !reading.plan || reading.plan === 'unknown' || !Number.isFinite(age)
     || age < 0 || age >= MAX_READING_AGE_MS || !reading.windows.length) return undefined
   const windows = new Map<string, number>()
   for (const window of reading.windows) {

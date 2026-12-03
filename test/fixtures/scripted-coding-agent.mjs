@@ -133,8 +133,12 @@ if (argv[0] === 'login' && argv[1] === 'status') {
 
 if (argv.includes('app-server')) {
   // ---- Codex: one app-server per session, JSON-RPC over stdio. ----
-  const profile = process.env.NESSIE_SCRIPTED_PROFILES === '1'
-    ? JSON.parse(readFileSync(join(process.env.CODEX_HOME, 'fixture.json'), 'utf8')) : undefined
+  const fixtureProfile = () => {
+    if (process.env.NESSIE_SCRIPTED_PROFILES !== '1') return undefined
+    const selected = JSON.parse(readFileSync(join(process.env.CODEX_HOME, 'fixture.json'), 'utf8'))
+    const override = join(process.cwd(), 'fixture-routing.json')
+    return existsSync(override) ? { ...selected, ...JSON.parse(readFileSync(override, 'utf8')) } : selected
+  }
   record({ agent: 'codex', event: 'start', cwd: process.cwd() })
   process.on('exit', () => record({ agent: 'codex', event: 'exit' }))
   let threadId
@@ -219,17 +223,21 @@ if (argv.includes('app-server')) {
       return
     }
     const { id, method, params = {} } = message
+    const profile = fixtureProfile()
     if (method === 'initialize') reply(id, { userAgent: 'scripted' })
     else if (profile && method === 'model/list') reply(id, { nextCursor: null,
       data: [{ model: profile.model, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] })
-    else if (profile && method === 'account/rateLimits/read') reply(id, { accountId: profile.name,
-      rateLimits: { planType: 'pro', primary: { usedPercent: profile.used, windowDurationMins: 300,
+    else if (profile && method === 'account/rateLimits/read' && profile.quotaError) {
+      send({ id, error: { code: -1, message: 'Quota unavailable' } })
+    } else if (profile && method === 'account/rateLimits/read') reply(id, {
+      ...(profile.missingQuotaId ? {} : { accountId: profile.name }), ordinaryUsageAllowed: !profile.blocked,
+      rateLimits: { planType: 'pro', rateLimitReachedType: profile.reached, primary: { usedPercent: profile.used, windowDurationMins: 300,
         resetsAt: Math.floor(Date.now() / 1000) + 3_600 } } })
     else if (method === 'account/read') {
       const account = process.env.NESSIE_SCRIPTED_CODEX_ACCOUNT_EMPTY === '1' ? null
         : { type: 'chatgpt', email: 'person@example.com', workspaceName: 'My Personal Workspace', planType: 'pro' }
       reply(id, { account: profile ? { type: 'chatgpt', email: `${profile.name}@example.test`, planType: 'pro' } : account,
-        requiresOpenaiAuth: true })
+        ...(profile ? { workspaceRouting: { chatgptAccountId: profile.name } } : {}), requiresOpenaiAuth: true })
     }
     else if (method === 'thread/start' || method === 'thread/resume') {
       if (process.env.NESSIE_SCRIPTED_CODEX_SIGNED_OUT === '1') {
@@ -240,7 +248,8 @@ if (argv.includes('app-server')) {
       config = params.config ?? {}
       record({ agent: 'codex', event: 'thread', threadId, resume: method === 'thread/resume', sandbox: params.sandbox,
         approvalPolicy: params.approvalPolicy, configKeys: Object.keys(config), ...(params.model ? { model: params.model } : {}) })
-      reply(id, { thread: { id: threadId }, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' },
+      reply(id, { thread: { id: threadId }, modelProvider: profile?.provider ?? 'openai',
+        approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' },
         ...(params.model ? { model: `${params.model}-resolved` } : {}) })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''

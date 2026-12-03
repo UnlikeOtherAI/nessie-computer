@@ -105,6 +105,8 @@ export type CodingSessionState = {
   providerFailure?: string
   /** True once the agent has written a transcript, so a new process resumes it. */
   agentSessionStarted?: boolean
+  /** Last confirmed original native route for a session created before a profile pool was enabled. */
+  originalProfile?: { key: string; identity: string }
   /**
    * Every message sent since the start, joined by blank lines, until the agent
    * confirms its session or answers a turn: an agent lost before then (its

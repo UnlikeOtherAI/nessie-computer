@@ -28,6 +28,9 @@ import { agentSpawnFailure } from './folder-access.js'
 
 export type AgentDriverContext = {
   agent: CodingAgentLaunch
+  /** An expected login reported by the provider in this process. Owner-local only. */
+  profileIdentity?: string
+  observeProfileIdentity?: (principal: string) => void
   control: CodingProcessControl
   env: NodeJS.ProcessEnv
   folder: string

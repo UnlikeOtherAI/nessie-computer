@@ -2,8 +2,8 @@ import { homedir } from 'node:os'
 import {
   CodingModelIdSchema, ExecutorCodingModelSchema, ExecutorCodingEffortSchema,
   type ExecutorCodingModel, type ExecutorCodingModelCatalog, type ExecutorCodingProviderCatalog,
-  type ExecutorSubscription,
 } from '@nessie/executor-protocol'
+import { claudeCodingPrincipal, claudeStatusPrincipal, codexProfileObservation, type ProfileObservation } from './profile-identity.js'
 import { probeClaudeAccount } from '../provider-process/claude-account.js'
 import { CodexRpc } from '../provider-process/codex-rpc.js'
 import { claudeSubscription, codexSubscription } from '../provider-process/cli-quota-projection.js'
@@ -107,7 +107,7 @@ export const readCodexModelPages = async (
   } while (true)
 }
 
-const providerCommand = (agent: Agent, command: readonly string[]): boolean => {
+export const providerCommand = (agent: Agent, command: readonly string[]): boolean => {
   const name = command[0]?.split(/[\\/]/u).at(-1) ?? ''
   if (command.length === 1) {
     return agent === 'claude' ? /^claude(?:\.exe)?$/iu.test(name) : /^codex(?:-[a-z0-9_]+)*?(?:\.exe)?$/iu.test(name)
@@ -119,7 +119,7 @@ const providerCommand = (agent: Agent, command: readonly string[]): boolean => {
 
 export const readProviderCatalog = async (
   agent: Agent, configured: CodingAgentConfig, env: NodeJS.ProcessEnv,
-  observe?: (reading: ExecutorSubscription) => void,
+  observe?: (observation: ProfileObservation) => void,
 ): Promise<ExecutorCodingProviderCatalog> => {
   const checkedAt = new Date().toISOString()
   const command = await resolveProgramLaunch(configured.command, env)
@@ -144,10 +144,12 @@ export const readProviderCatalog = async (
       const reading = claudeSubscription(initialization, usage, checkedAt,
         typeof account.orgId === 'string' ? account.orgId : undefined)
       // A subscription name alone can cover several allowance tiers.
-      observe({ ...reading,
+      const evidence = claudeStatusPrincipal(account)
+      const principal = claudeCodingPrincipal(initialization)
+      observe({ ...(principal && principal === evidence.principal ? evidence : {}), reading: { ...reading,
         status: record(usage) && usage.rate_limits_available === false ? 'unavailable' : reading.status,
         plan: reading.plan && typeof account.planTier === 'string' && account.planTier
-        ? JSON.stringify([reading.plan, account.planTier]) : null })
+        ? JSON.stringify([reading.plan, account.planTier]) : null } })
     }
     return projectCodingModels(agent, record(initialization) ? initialization.models : undefined, configured)
   }
@@ -162,7 +164,8 @@ export const readProviderCatalog = async (
       if (!record(account) || !record(account.account) || account.account.type !== 'chatgpt') return UNKNOWN
       if (observe) {
         const limits = await rpc.call('account/rateLimits/read', null).catch(() => null)
-        observe(codexSubscription(account, limits, checkedAt, { signedIn: true }))
+        const reading = codexSubscription(account, limits, checkedAt, { signedIn: true })
+        observe(codexProfileObservation(account, limits, reading))
       }
     }
     const entries = await readCodexModelPages((method, params) => rpc.call(method, params))
