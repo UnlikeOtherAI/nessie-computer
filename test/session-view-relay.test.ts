@@ -131,7 +131,9 @@ test('a watched session keeps the relay hot, and a session change forces a fresh
   const request = { sessionId: randomUUID(), ownerKey: 'sha256:' + 'a'.repeat(64) }
   let offers: unknown = { requests: [request] }
   const bodies: Array<ReturnType<typeof ExecutorSessionViewExchangeSchema.parse>> = []
+  const scanOffers: Array<string | string[] | undefined> = []
   const server = createServer(async (incoming, response) => {
+    scanOffers.push(incoming.headers['x-nessie-inventory-scan-start'])
     const chunks = []
     for await (const chunk of incoming) chunks.push(Buffer.from(chunk))
     bodies.push(ExecutorSessionViewExchangeSchema.parse(JSON.parse(Buffer.concat(chunks).toString())))
@@ -144,11 +146,12 @@ test('a watched session keeps the relay hot, and a session change forces a fresh
     assert(address && typeof address === 'object')
     const cursors: (string | undefined)[] = []
     const localStartCommandId = randomUUID()
+    const scanStartedAt = new Date().toISOString()
     let readsScanProof = false
     const relay = createSessionViewRelay({
       inventory: async (cursor) => {
         cursors.push(cursor)
-        const inventory = { id: randomUUID(), observedAt: new Date().toISOString(), complete: true,
+        const inventory = { id: randomUUID(), observedAt: new Date().toISOString(), scanStartedAt, complete: true,
           verifiedScanComplete: true }
         return { inventory, nextCursor: null,
           sessions: [{ ...request, title: 'Waiting', agent: 'claude', root: 'work', status: 'working',
@@ -171,6 +174,7 @@ test('a watched session keeps the relay hot, and a session change forces a fresh
     assert.equal(bodies[0]?.sessions?.[0]?.pending?.kind, 'approval', 'the list row says what the session waits on')
     assert.equal(bodies[0]?.sessions?.[0]?.localStartCommandId, undefined)
     assert.equal(bodies[0]?.inventory?.verifiedScanComplete, undefined)
+    assert.equal(bodies[0]?.inventory?.scanStartedAt, undefined)
     readsScanProof = true
     offers = { requests: [] }
     await relay(state)
@@ -180,8 +184,17 @@ test('a watched session keeps the relay hot, and a session change forces a fresh
     await relay(state)
     assert.equal(bodies.at(-1)?.sessions?.[0]?.localStartCommandId, localStartCommandId)
     assert.equal(bodies.at(-1)?.inventory?.verifiedScanComplete, true)
+    assert.equal(bodies.at(-1)?.inventory?.scanStartedAt, undefined, 'the v3 responder only reads completeness')
     assert.equal(bodies[2]?.sessions?.length, 1, 'a change reports at once')
     assert.deepEqual(cursors, [undefined, undefined], 'from its first page')
+    offers = { requests: [], inventoryScanStart: true }
+    await relay(state)
+    relay.forceInventory()
+    await relay(state)
+    assert.equal(bodies.at(-1)?.inventory?.scanStartedAt, scanStartedAt)
+    await relay({ ...state, connectionEpoch: '2' })
+    assert.equal(bodies.at(-1)?.inventory?.scanStartedAt, undefined, 'a new epoch renegotiates the field')
+    assert.ok(scanOffers.every(value => value === '1'))
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await new Promise<void>((resolve) => setImmediate(resolve))

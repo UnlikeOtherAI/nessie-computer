@@ -73,6 +73,7 @@ export const ExecutorSessionViewFrameSchema = ExecutorSessionViewRequestSchema.e
 
 export const ExecutorSessionInventorySchema = z.object({
   id: z.string().uuid(), observedAt: z.string().datetime(), complete: z.boolean(),
+  scanStartedAt: z.string().datetime().optional(), // Lower bound for the managed rows, kept across pages and retries.
   scanComplete: z.boolean().optional(), // Older scanners did not verify managed closure.
   verifiedScanComplete: z.boolean().optional(),
 }).strict()
@@ -138,6 +139,7 @@ export type ExecutorSessionViewExchange = z.infer<typeof ExecutorSessionViewExch
 
 export const ExecutorSessionViewOffersSchema = z.object({
   requests: z.array(ExecutorSessionViewRequestSchema).max(8),
+  inventoryScanStart: z.literal(true).optional(),
   actions: z.array(ExecutorSessionActionSchema).max(8).optional(),
   transcriptVersion: z.literal(EXECUTOR_TRANSCRIPT_VERSION).optional(),
   transcriptAcks: z.array(ExecutorTranscriptAckSchema).max(EXECUTOR_TRANSCRIPT_BATCH_SIZE).optional(),

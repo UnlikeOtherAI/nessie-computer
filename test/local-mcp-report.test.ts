@@ -83,6 +83,20 @@ test('an available non-Kelpie server is never enumerated for instances', async (
   }
 })
 
+test('the coding heartbeat report uses the managed enumeration start', async () => {
+  const scanStartedAt = '2026-12-03T12:00:00.000Z'
+  const reporter = createLocalMcpReporter([{ command: ['coding-sessions'], name: 'coding-sessions' }],
+    sessionsAnswering({ 'coding-sessions': { available: true, toolCount: 4, catalogDigest: `sha256:${'a'.repeat(64)}` } }),
+    { codingSessions: async () => ({ sessions: [], complete: true, scanStartedAt }) })
+  try {
+    const [report] = await reporter.refresh()
+    assert.equal(report?.observedAt, scanStartedAt)
+    assert.deepEqual(report?.codingSessions, [])
+  } finally {
+    reporter.stop()
+  }
+})
+
 test('every named server is probed, and one slow server does not hide another', async () => {
   const probed: string[] = []
   const reporter = createLocalMcpReporter(

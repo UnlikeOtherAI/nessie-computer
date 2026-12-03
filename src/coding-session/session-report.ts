@@ -59,6 +59,7 @@ export const managedSessionsIdle = async (stateDir: string): Promise<boolean> =>
 export const reportCodingSessions = async (
   stateDir: string, rewriter: PathRewriter, includeClosed: boolean,
 ) => {
+  const scanStartedAt = new Date().toISOString()
   const scan = await scanSessionMetas(stateDir)
   let complete = scan.complete
   const sessions = []
@@ -97,5 +98,5 @@ export const reportCodingSessions = async (
   }
   sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
   const maximum = includeClosed ? 5000 : EXECUTOR_CODING_SESSION_REPORT_MAXIMUM
-  return { sessions: openFirst(sessions, maximum), complete: complete && sessions.length < maximum }
+  return { sessions: openFirst(sessions, maximum), complete: complete && sessions.length < maximum, scanStartedAt }
 }

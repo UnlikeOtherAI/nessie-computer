@@ -54,6 +54,12 @@ both fields out of the heartbeat's local-MCP report and the session exchange,
 and sends everything else as before. A new epoch — a reconnect, which may meet
 a different Nessie — waits for its own `ready`.
 
+Managed enumeration records its start before reading session metadata. The
+heartbeat uses that time for the coding bridge report. Inventory keeps it
+across pages and retries and sends it as `scanStartedAt` after a session-view
+response advertises `inventoryScanStart`. Inventory also keeps its existing
+completion timestamp, which can include time spent discovering native sessions.
+
 Session hosts learn the same through a lease the daemon writes into the
 bridge's state directory, `coding-sessions/owner-requests.json`
 (`src/coding-session/owner-requests-lease.ts`): granted for a minute when the

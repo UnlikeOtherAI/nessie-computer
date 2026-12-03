@@ -288,8 +288,11 @@ export const createExecutorApi = (options: {
       post(baseUrl, '/api/executor-daemon/t3/effect-authority', input, options?.timeoutMs, options?.signal),
     exchangeT3SessionOperations: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/t3/operations', input),
     retainedImport: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/retained-import', input),
-    exchangeSessionViews: (baseUrl, input, negotiateTranscript) => post(baseUrl,
-      `/api/executor-daemon/session-views${negotiateTranscript ? '?transcript=2' : ''}`, input),
+    exchangeSessionViews: (baseUrl, input, negotiateTranscript) => request(normalizeUrl(baseUrl,
+      `/api/executor-daemon/session-views${negotiateTranscript ? '?transcript=2' : ''}`), {
+      method: 'POST', body: JSON.stringify(input),
+      headers: { 'content-type': 'application/json', 'x-nessie-inventory-scan-start': '1' },
+    }, requestTimeoutMs, readData<Awaited<ReturnType<ExecutorApiClient['exchangeSessionViews']>>>),
     pairing: (baseUrl, action, input) => post(baseUrl, `/api/executor-pairing/${action}`, input),
     personalChatgpt: (baseUrl, action, input) => post(baseUrl,
       action === 'challenge' ? '/api/local-inference/daemon/personal-challenge'

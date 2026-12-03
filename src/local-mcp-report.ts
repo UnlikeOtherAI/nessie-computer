@@ -64,7 +64,7 @@ const statusForServer = async (
     const [open, models] = await Promise.all([
       codingSessions().catch(() => undefined), codingModelCatalog?.().catch(() => undefined),
     ])
-    return { ...base,
+    return { ...base, observedAt: open?.scanStartedAt ?? observedAt,
       ...(open === undefined ? {} : { codingSessions: open.sessions, codingSessionsVerifiedComplete: open.complete }),
       ...(models === undefined ? {} : { codingModelCatalog: models }) }
   }

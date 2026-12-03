@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { EXISTING_CODING_SESSION_OWNER_KEY, ExecutorCodingSessionSummarySchema } from '@nessie/executor-protocol'
+import { EXISTING_CODING_SESSION_OWNER_KEY, ExecutorCodingSessionSummarySchema,
+  ExecutorSessionInventoryPageSchema } from '@nessie/executor-protocol'
 
 import {
   CODING_SESSIONS_CONFIG_DIGEST_ENV,
@@ -95,6 +96,55 @@ test('managed report and inventory distinguish complete empty scans from unreada
   } finally {
     await harness.cleanup()
   }
+})
+
+test('a retired bridge keeps its managed scan start while native discovery and later pages finish', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nessie-inventory-order-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const config = join(directory, 'coding-sessions.json')
+  await writeJsonAtomic(config, { codingSessions: { agents: {}, roots: [] } })
+  const loaded = await loadCodingSessionsConfig(config)
+  const entry = process.argv[1]!
+  process.argv[1] = fileURLToPath(new URL('../src/index.ts', import.meta.url))
+  const [retired, current] = await Promise.all([createCodingBridge(loaded), createCodingBridge(loaded)])
+    .finally(() => { process.argv[1] = entry })
+  const now = Date.now()
+  const at = (offset: number) => new Date(now + offset).toISOString()
+  const native = Array.from({ length: 33 }, () => ({ origin: 'external', ownerKey: EXISTING_CODING_SESSION_OWNER_KEY,
+    sessionId: randomUUID(), agent: 'codex', status: 'working', title: 'Native', root: 'existing', updatedAt: at(0) }))
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  let calls = 0
+  t.mock.method(ExistingSessions.prototype, 'inventory', async () => {
+    if (++calls === 1) {
+      entered.resolve()
+      await resume.promise
+    }
+    return native
+  })
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const control = { daemonControl: true }
+  const oldPage = retired.call('session_inventory', {}, control)
+  await entered.promise
+  t.mock.timers.setTime(now + 1000)
+  try {
+    const report = await current.call('session_list_all', {}, control)
+    assert.equal(report.scanStartedAt, at(1000))
+    t.mock.timers.setTime(now + 2000)
+  } finally {
+    resume.resolve()
+  }
+  const first = ExecutorSessionInventoryPageSchema.parse(await oldPage)
+  assert.equal(first.inventory.scanStartedAt, at(0))
+  assert.equal(first.inventory.observedAt, at(2000))
+  assert.ok(first.nextCursor)
+  t.mock.timers.setTime(now + 3000)
+  const rest = ExecutorSessionInventoryPageSchema.parse(await retired.call('session_inventory',
+    { cursor: first.nextCursor }, control))
+  assert.equal(rest.inventory.id, first.inventory.id)
+  assert.equal(rest.inventory.observedAt, first.inventory.observedAt)
+  assert.equal(rest.inventory.scanStartedAt, first.inventory.scanStartedAt)
+  assert.equal(calls, 2)
 })
 
 test('update drain checks the entire managed registry independently of a saturated display page', async () => {

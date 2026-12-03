@@ -49,6 +49,7 @@ export const createSessionViewRelay = (
   let receipts: ExecutorSessionActionReceipt[] = []
   const transcript = createSessionTranscriptRelay(bridge.transcript)
   let serverReadsTranscript = false
+  let serverReadsScanStart = false
   const exchange = async (state: RelayState): Promise<void> => {
     if (!state.connectionEpoch || !state.descriptor.codingSessions) return
     if (epoch !== state.connectionEpoch) {
@@ -58,6 +59,7 @@ export const createSessionViewRelay = (
       requests = []
       lastReport = 0
       serverReadsTranscript = false
+      serverReadsScanStart = false
       transcript.reset()
     }
     const understood = serverReadsRequests()
@@ -80,8 +82,13 @@ export const createSessionViewRelay = (
     const upload = serverReadsTranscript ? await transcript.prepare() : undefined
     const inventory = pendingInventory?.inventory
     const scanProof = readsScanProof()
-    const wireInventory = inventory && (scanProof ? inventory : { id: inventory.id,
-      observedAt: inventory.observedAt, complete: inventory.complete && inventory.verifiedScanComplete === true })
+    let wireInventory: typeof inventory
+    if (inventory) {
+      const { scanStartedAt, ...scan } = inventory
+      wireInventory = scanProof
+        ? { ...scan, ...(serverReadsScanStart && scanStartedAt ? { scanStartedAt } : {}) }
+        : { id: scan.id, observedAt: scan.observedAt, complete: scan.complete && scan.verifiedScanComplete === true }
+    }
     const payload = {
       executorId: state.executorId, connectionEpoch: state.connectionEpoch,
       observedAt: new Date().toISOString(), frames, conversationVersion: 1 as const,
@@ -102,11 +109,13 @@ export const createSessionViewRelay = (
         // A rollback can happen without a daemon epoch change. Probe again using
         // the compatibility request and retain the unacknowledged pages.
         serverReadsTranscript = false
+        serverReadsScanStart = false
         throw error
       })
     const offers = ExecutorSessionViewOffersSchema.parse(response)
     const learned = offers.transcriptVersion === EXECUTOR_TRANSCRIPT_VERSION && !serverReadsTranscript
     serverReadsTranscript = offers.transcriptVersion === EXECUTOR_TRANSCRIPT_VERSION
+    serverReadsScanStart = offers.inventoryScanStart === true
     if (serverReadsTranscript) upload?.accept(offers.transcriptAcks ?? [])
     requests = offers.requests
     hot = learned || transcript.hot() || offers.requests.length > 0 || (offers.actions?.length ?? 0) > 0

@@ -23,7 +23,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   const managed = await createManagedBridge(loaded)
   const project = createExistingProjection(managed.rewriter)
   const existing = new ExistingSessions(dirname(loaded.configPath))
-  let inventory: { id: string; observedAt: string; complete: boolean; sessions: Record<string, unknown>[] } | undefined
+  let inventory: { id: string; observedAt: string; scanStartedAt?: string; complete: boolean;
+    sessions: Record<string, unknown>[] } | undefined
   process.stdin.once('end', () => { void existing.close() })
   return { rewriter: managed.rewriter, call: async (tool, value, meta) => {
     // Inventory/withdrawal are system operations. They never establish content or input authority.
@@ -55,6 +56,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         const native = project(await existing.inventory())
         const rows = [...(result.sessions as Record<string, unknown>[]), ...native]
         inventory = { id: randomUUID(), observedAt: new Date().toISOString(),
+          ...(typeof result.scanStartedAt === 'string' ? { scanStartedAt: result.scanStartedAt } : {}),
           complete: result.complete === true && existing.inventoryIsComplete() && rows.length < 5000,
           sessions: openFirst(rows, 5000) }
       }
@@ -63,6 +65,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       const end = offset + sessions.length >= inventory.sessions.length
       const complete = end && inventory.complete
       return { sessions, inventory: { id: inventory.id, observedAt: inventory.observedAt, complete,
+        ...(inventory.scanStartedAt ? { scanStartedAt: inventory.scanStartedAt } : {}),
         verifiedScanComplete: inventory.complete },
         nextCursor: end ? null : `${inventory.id}:${offset + sessions.length}` }
     }
@@ -72,7 +75,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       const result = await managed.call(tool, {}, meta)
       const native = project(await existing.inventory())
       const rows = [...(result.sessions as Record<string, unknown>[]), ...native]
-      return { sessions: openFirst(rows), verifiedScanComplete: result.complete === true
+      return { sessions: openFirst(rows), scanStartedAt: result.scanStartedAt, verifiedScanComplete: result.complete === true
         && existing.inventoryIsComplete() && rows.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM }
     }
     if (tool === 'session_conversation' && meta.daemonControl) {
