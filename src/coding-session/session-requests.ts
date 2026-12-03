@@ -148,14 +148,20 @@ export const readSessionMeta = async (paths: CodingSessionPaths): Promise<Coding
   return validMeta(value) ? value : undefined
 }
 
-/** Every session directory's meta, for listing and quota; unreadable ones are skipped. */
-export const listSessionMetas = async (stateDir: string): Promise<CodingSessionMeta[]> => {
-  const names = await readdir(codingSessionsDir(stateDir)).catch(() => [] as string[])
+/** Only a successful directory read and matching metadata for every session can prove absence. */
+export const scanSessionMetas = async (stateDir: string) => {
+  const directory = codingSessionsDir(stateDir)
+  const names = await readdir(directory).catch(() => undefined)
+  let complete = names !== undefined
   const metas: CodingSessionMeta[] = []
-  for (const name of names) {
+  for (const name of names ?? []) {
     if (!CODING_SESSION_ID_PATTERN.test(name)) continue
-    const meta = await readJson<unknown>(join(codingSessionsDir(stateDir), name, 'meta.json'))
+    const meta = await readJson<unknown>(join(directory, name, 'meta.json'))
     if (validMeta(meta) && meta.sessionId === name) metas.push(meta)
+    else complete = false
   }
-  return metas
+  return { metas, complete }
 }
+
+export const listSessionMetas = async (stateDir: string): Promise<CodingSessionMeta[]> =>
+  (await scanSessionMetas(stateDir)).metas

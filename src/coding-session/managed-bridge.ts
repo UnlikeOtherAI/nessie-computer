@@ -477,7 +477,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   ): Promise<Record<string, unknown>> => {
     daemonOnly(meta)
     argumentsFor(value, [])
-    return { sessions: await reportCodingSessions(stateDir, rootSet.rewriter, includeClosed) }
+    return reportCodingSessions(stateDir, rootSet.rewriter, includeClosed)
   }
 
   return {

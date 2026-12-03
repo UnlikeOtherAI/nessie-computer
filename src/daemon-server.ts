@@ -116,7 +116,10 @@ export const serveExecutor = async (
     const ownerRequestsGate = createOwnerRequestsGate(() => live.current.connectionEpoch)
     // Coding sessions outlive runs and daemon restarts, so the daemon ends
     // them itself wherever it ends its other sessions.
+    let scanProofEpoch: string | undefined
+    const readsScanProof = () => scanProofEpoch !== undefined && scanProofEpoch === live.current.connectionEpoch
     const toolbox = createDaemonToolbox({
+      readsScanProof,
       live, commandRules: () => live.commandRules, ownerRequestsGate, runtime: options.runtime, stateDir,
       quiesce: async () => { await screenPoll.current()?.catch(() => undefined) },
     })
@@ -194,9 +197,10 @@ export const serveExecutor = async (
         // and every heartbeat retries whatever an earlier one could not carry out.
         attempt = beginCodingSessionExchange(toolbox, live)
         const report = attempt.current()
-          ? reportForServer(tools().localMcp.current(), ownerRequestsGate.understood()) : undefined
+          ? reportForServer(tools().localMcp.current(), ownerRequestsGate.understood(), readsScanProof()) : undefined
         const close = await heartbeatExecutor(
-          attempt.state, report, async (allowed) => {
+          attempt.state, report, async (allowed, scanProof) => {
+            if (attempt.current()) scanProofEpoch = scanProof ? attempt.state.connectionEpoch : undefined
             await attempt.accepted(allowed)
             if (attempt.current()) monitor.connected(true)
           }, folderSync.summary(), executorApi, { status: software, onRequest: async request => {
@@ -211,6 +215,7 @@ export const serveExecutor = async (
         void attempt.close(close).catch(() => undefined)
         await liveApply.retry().catch(() => undefined)
       } catch (error) {
+        if (attempt.current()) scanProofEpoch = undefined
         if (!await attempt.failed('heartbeat_failed', error, async () => {
           monitor.connected(false)
           await reportConnecting(true)

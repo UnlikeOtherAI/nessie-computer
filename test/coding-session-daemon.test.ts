@@ -321,7 +321,7 @@ test('the local-MCP report lists the bridge\'s open sessions, and drops anything
   }
   // What a session has cost travels to the server unchanged, and a figure the schema refuses drops the entry.
   const costed = { ...good, sessionId: '00000000-0000-4000-8000-000000000808', turn: 3, totalCostUsd: 0.37 }
-  const { calls, sessions } = recording(() => ({ sessions: [
+  const { calls, sessions } = recording(() => ({ complete: true, sessions: [
     good, costed, { ...good, transcript: 'I edited…' }, { ...good, ownerKey: 'owner-a' },
     { ...costed, totalCostUsd: -1 },
   ] }))
@@ -332,6 +332,7 @@ test('the local-MCP report lists the bridge\'s open sessions, and drops anything
   try {
     const report = await reporter.refresh()
     assert.deepEqual(report.find((status) => status.server === 'coding-sessions')?.codingSessions, [good, costed])
+    assert.equal(report.find((status) => status.server === 'coding-sessions')?.codingSessionsComplete, false)
     assert.equal(report.find((status) => status.server === 'kelpie')?.codingSessions, undefined)
     assert.deepEqual(calls.map((call) => [call.tool, call.meta?.['nessie/daemon-control']]), [['session_list_all', true]])
   } finally {

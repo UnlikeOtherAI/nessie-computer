@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 
-import { EXISTING_CODING_SESSION_OWNER_KEY } from '@nessie/executor-protocol'
+import { EXISTING_CODING_SESSION_OWNER_KEY, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM } from '@nessie/executor-protocol'
 
 import { ExistingSessions } from '../existing-session/manager.js'
 import { existingSessionOverview } from '../existing-session/overview.js'
@@ -53,20 +53,23 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       if (!cursor || !inventory || cursor[1] !== inventory.id) {
         const result = await managed.call(tool, {}, meta)
         const native = project(await existing.inventory())
-        inventory = { id: randomUUID(), observedAt: new Date().toISOString(), complete: existing.inventoryIsComplete(),
-          sessions: openFirst([...(result.sessions as Record<string, unknown>[]), ...native], 5000) }
+        const rows = [...(result.sessions as Record<string, unknown>[]), ...native]
+        inventory = { id: randomUUID(), observedAt: new Date().toISOString(), complete: result.complete === true && existing.inventoryIsComplete() && rows.length < 5000,
+          sessions: openFirst(rows, 5000) }
       }
       const offset = cursor?.[1] === inventory.id ? Math.min(5000, Number(cursor[2])) : 0
       const sessions = inventory.sessions.slice(offset, offset + 32)
       const end = offset + sessions.length >= inventory.sessions.length
       const complete = end && inventory.complete
-      return { sessions, inventory: { id: inventory.id, observedAt: inventory.observedAt, complete },
+      return { sessions, inventory: { id: inventory.id, observedAt: inventory.observedAt, complete, scanComplete: inventory.complete },
         nextCursor: end ? null : `${inventory.id}:${offset + sessions.length}` }
     }
     if (tool === 'session_list_all') {
       const result = await managed.call(tool, value, meta)
       const native = project(await existing.inventory())
-      return { ...result, sessions: openFirst([...(result.sessions as Record<string, unknown>[]), ...native]) }
+      const rows = [...(result.sessions as Record<string, unknown>[]), ...native]
+      return { sessions: openFirst(rows), complete: result.complete === true
+        && existing.inventoryIsComplete() && rows.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM }
     }
     if (tool === 'session_conversation' && meta.daemonControl) {
       const args = argumentsFor(value, ['sessionId', 'ownerKey'])

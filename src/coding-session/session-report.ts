@@ -4,16 +4,11 @@ import { ticketQuestionRows } from './ticket-questions.js'
 import type { PathRewriter } from './path-rewrite.js'
 import { codingSessionPaths, readJsonPatiently } from './session-files.js'
 import { pendingOf, readSessionRequests } from './session-request-file.js'
-import { listSessionMetas } from './session-requests.js'
+import { scanSessionMetas } from './session-requests.js'
 import { deriveCodingStatus } from './status.js'
 import type { CodingSessionState } from './types.js'
 
-/**
- * A session report as the API reads it: open sessions before any other, then
- * cut to the cap. The cap then only ever drops ended or saved sessions, so the
- * API may read an open session missing from the report as ended. Order is
- * otherwise kept, newest first as each list already is.
- */
+/** Keep open sessions first, preserving recency within each group. A capped list cannot prove absence. */
 export const openFirst = <T extends { status?: unknown }>(
   sessions: readonly T[], maximum = EXECUTOR_CODING_SESSION_REPORT_MAXIMUM,
 ): T[] => {
@@ -43,9 +38,10 @@ export const costOf = (state: CodingSessionState | undefined): { totalCostUsd?: 
  */
 export const reportCodingSessions = async (
   stateDir: string, rewriter: PathRewriter, includeClosed: boolean,
-): Promise<Record<string, unknown>[]> => {
+) => {
+  const scan = await scanSessionMetas(stateDir)
   const sessions = []
-  for (const session of await listSessionMetas(stateDir)) {
+  for (const session of scan.metas) {
     const paths = codingSessionPaths(stateDir, session.sessionId)
     const state = await readJsonPatiently<CodingSessionState>(paths.state)
     const derived = await deriveCodingStatus(paths, state)
@@ -63,5 +59,6 @@ export const reportCodingSessions = async (
     })
   }
   sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-  return openFirst(sessions, includeClosed ? 5000 : undefined)
+  const maximum = includeClosed ? 5000 : EXECUTOR_CODING_SESSION_REPORT_MAXIMUM
+  return { sessions: openFirst(sessions, maximum), complete: scan.complete && sessions.length < maximum }
 }

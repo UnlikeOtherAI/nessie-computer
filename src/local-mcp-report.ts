@@ -4,7 +4,6 @@ import {
   ExecutorLocalMcpReportSchema,
   LOCAL_MCP_REFRESH_INTERVAL_MS,
   type ExecutorCodingModelCatalog,
-  type ExecutorCodingSessionSummary,
   type ExecutorLocalMcpReport,
   type ExecutorLocalMcpStatus,
 } from '@nessie/executor-protocol'
@@ -34,7 +33,7 @@ export type LocalMcpReporter = {
 }
 
 /** The built-in coding-sessions bridge's open sessions; see `CodingSessionsDaemon.report`. */
-export type CodingSessionsReport = () => Promise<ExecutorCodingSessionSummary[] | undefined>
+export type CodingSessionsReport = import('./coding-sessions-daemon.js').CodingSessionsDaemon['report']
 
 type DescribeKelpie = typeof describeKelpie
 type CodingModelReport = () => Promise<ExecutorCodingModelCatalog | undefined>
@@ -65,7 +64,7 @@ const statusForServer = async (
     const [open, models] = await Promise.all([
       codingSessions().catch(() => undefined), codingModelCatalog?.().catch(() => undefined),
     ])
-    return { ...base, ...(open === undefined ? {} : { codingSessions: open }),
+    return { ...base, ...(open === undefined ? {} : { codingSessions: open.sessions, codingSessionsComplete: open.complete }),
       ...(models === undefined ? {} : { codingModelCatalog: models }) }
   }
   if (spec.name !== EXECUTOR_KELPIE_MCP_SERVER_NAME) return base

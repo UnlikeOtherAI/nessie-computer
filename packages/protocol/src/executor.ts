@@ -819,6 +819,7 @@ export type ExecutorDaemonConnectionResponse = z.infer<typeof ExecutorDaemonConn
  */
 export const ExecutorDaemonHeartbeatResponseSchema = ExecutorDaemonConnectionResponseSchema.extend({
   monitorRequest: ExecutorMonitorRequestSchema.nullable().optional(),
+  codingScanProof: z.literal(true).optional(),
   codingSessionClose: ExecutorCodingSessionCloseListSchema.optional(),
   existingSessionsAllowed: z.boolean().optional(),
   softwareUpdateRequest: ExecutorSoftwareUpdateRequestSchema.optional(),

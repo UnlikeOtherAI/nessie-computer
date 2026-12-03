@@ -146,7 +146,7 @@ export type CodingSessionsDaemon = {
   /** At shutdown, when the reviewed configuration opts in. */
   shutdown: () => Promise<void>
   /** The open sessions for the local-MCP report, or undefined when the bridge could not say. */
-  report: () => Promise<ExecutorCodingSessionSummary[] | undefined>
+  report: () => Promise<{ sessions: ExecutorCodingSessionSummary[]; complete: boolean } | undefined>
   modelCatalog: () => Promise<import('@nessie/executor-protocol').ExecutorCodingModelCatalog | undefined>
   /** The file every session host replaces when a session changes, or undefined without a bridge. */
   changeMarker: () => string | undefined
@@ -244,13 +244,15 @@ export const createCodingSessionsDaemon = (input: {
     existingSessions: !!bridge && input.facts?.existingSessions === true,
   }, closeAll)
 
-  const sessionReport = async (tool: 'session_inventory' | 'session_list_all') => {
-    const answer = await serially(() => daemonCall(tool, {}))
+  const sessionReport = async () => {
+    const answer = await serially(() => daemonCall('session_list_all', {}))
     if (!answer || !Array.isArray(answer.sessions)) return undefined
-    return answer.sessions.flatMap((entry) => {
+    const sessions = answer.sessions.flatMap((entry) => {
       const parsed = ExecutorCodingSessionSummarySchema.safeParse(entry)
       return parsed.success ? [parsed.data] : []
-    }).slice(0, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM)
+    })
+    return { sessions: sessions.slice(0, EXECUTOR_CODING_SESSION_REPORT_MAXIMUM), complete: answer.complete === true
+      && sessions.length === answer.sessions.length && sessions.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM }
   }
 
   const viewerScope = async (request: ExecutorSessionViewRequest, phase: 'execute' | 'publish') => {
@@ -266,8 +268,12 @@ export const createCodingSessionsDaemon = (input: {
   return {
     // Only work this daemon started can be cut short by a restart; a Codex or
     // Claude conversation found already open belongs to its own client.
-    isIdle: async () => !bridge || (await sessionReport('session_list_all'))?.every((session) =>
-      session.origin === 'external' || ['closed', 'failed', 'interrupted'].includes(session.status)) === true,
+    isIdle: async () => {
+      if (!bridge) return true
+      const report = await sessionReport()
+      return report?.complete === true && report.sessions.every(session =>
+        session.origin === 'external' || ['closed', 'failed', 'interrupted'].includes(session.status))
+    },
     action: async (action) => {
       if (!bridge) return { id: action.id, state: 'outcome_unknown', code: 'delivery_unknown' }
       const { codingSessionAuthority, ...args } = action
@@ -386,7 +392,7 @@ export const createCodingSessionsDaemon = (input: {
       const optedIn = loaded?.digest !== input.facts?.configDigest || loaded?.config.closeOnDaemonShutdown === true
       if (optedIn) await serially(async () => { await daemonCall('session_close_all', { reason: 'daemon_shutdown' }) })
     },
-    report: () => sessionReport('session_list_all'),
+    report: sessionReport,
     modelCatalog: async () => {
       const result = await daemonCall('session_model_catalog', {})
       return ExecutorCodingModelCatalogSchema.safeParse(result?.modelCatalog).data

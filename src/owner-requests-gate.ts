@@ -72,12 +72,14 @@ export const summaryForServer = (
 
 /** The local-MCP report as the heartbeat may carry it. */
 export const reportForServer = (
-  report: ExecutorLocalMcpReport | undefined, understood: boolean,
-): ExecutorLocalMcpReport | undefined => (understood || !report ? report : report.map((status) => (
-  status.codingSessions
-    ? { ...status, codingSessions: status.codingSessions.map((summary) => summaryForServer(summary, false)) }
-    : status
-)))
+  report: ExecutorLocalMcpReport | undefined, understood: boolean, readsScanProof = false,
+): ExecutorLocalMcpReport | undefined => report?.map(status => {
+  const { codingSessionsComplete, codingSessions, ...rest } = status
+  // A strict older server infers absence from a short list. Withhold partial samples there.
+  if (!codingSessions || !readsScanProof && codingSessionsComplete === false) return rest
+  return { ...rest, codingSessions: codingSessions.map(row => summaryForServer(row, understood)),
+    ...(readsScanProof && codingSessionsComplete !== undefined ? { codingSessionsComplete } : {}) }
+})
 
 /** A conversation as the session exchange may carry it. */
 export const conversationForServer = <T extends ExecutorSessionConversation | null | undefined>(

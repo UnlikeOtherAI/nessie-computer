@@ -47,6 +47,7 @@ const buildDaemonTools = (
   state: ExecutorLocalState,
   commandRules: () => LocalCommandPolicy,
   ownerRequestsGate: OwnerRequestsGate,
+  readsScanProof: () => boolean,
   connection: CodingSessionConnection,
   runtime: ExecutorRuntime | undefined,
   onStartFailures: ((apps: LocalAppStartFailure[]) => void) | undefined,
@@ -69,7 +70,7 @@ const buildDaemonTools = (
   const localMcp = createLocalMcpReporter(servers, mcpSessions, {
     codingSessions: codingBridge.report, codingModelCatalog: codingBridge.modelCatalog,
   })
-  const relayScreens = createSessionViewRelay(codingBridge, ownerRequestsGate.understood, ownerRequestsGate.holdReports)
+  const relayScreens = createSessionViewRelay(codingBridge, ownerRequestsGate.understood, ownerRequestsGate.holdReports, readsScanProof)
   void localMcp.refresh().catch(() => undefined)
   return { servers, mcpSessions, codingBridge, localMcp, relayScreens }
 }
@@ -93,6 +94,7 @@ export const createDaemonToolbox = (input: {
   /** The saved command rules, read as each call is stamped, so a saved rule needs no rebuild. */
   commandRules: () => LocalCommandPolicy
   ownerRequestsGate: OwnerRequestsGate
+  readsScanProof?: () => boolean
   runtime?: ExecutorRuntime
   /** Settles once nothing outside the commands uses the current set (the session view relay). */
   quiesce: () => Promise<void>
@@ -109,7 +111,7 @@ export const createDaemonToolbox = (input: {
   const build = (): DaemonTools => {
     const built = ++generation
     void saveStatus?.([])
-    return buildDaemonTools(input.live.view, input.commandRules, input.ownerRequestsGate, connection, input.runtime,
+    return buildDaemonTools(input.live.view, input.commandRules, input.ownerRequestsGate, input.readsScanProof ?? (() => false), connection, input.runtime,
       saveStatus && ((apps) => { if (built === generation) void saveStatus(apps) }))
   }
   let key = daemonToolsKey(input.live.current)

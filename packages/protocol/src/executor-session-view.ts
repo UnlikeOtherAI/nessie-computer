@@ -72,7 +72,7 @@ export const ExecutorSessionViewFrameSchema = ExecutorSessionViewRequestSchema.e
 }).strict()
 
 export const ExecutorSessionInventorySchema = z.object({
-  id: z.string().uuid(), observedAt: z.string().datetime(), complete: z.boolean(),
+  id: z.string().uuid(), observedAt: z.string().datetime(), complete: z.boolean(), scanComplete: z.boolean().optional(),
 }).strict()
 
 export const ExecutorSessionInventoryPageSchema = z.object({

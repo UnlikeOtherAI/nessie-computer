@@ -37,6 +37,7 @@ export const createSessionViewRelay = (
   serverReadsRequests: () => boolean,
   /** Hold rows back briefly while a known request-reading Nessie confirms a new epoch (`holdReports`). */
   holdReports: () => boolean = () => false,
+  readsScanProof: () => boolean = () => false,
 ): SessionViewRelay => {
   let requests: ExecutorSessionViewRequest[] = []
   let hot = false
@@ -77,14 +78,17 @@ export const createSessionViewRelay = (
     }
     transcript.observe(pendingInventory)
     const upload = serverReadsTranscript ? await transcript.prepare() : undefined
+    const inventory = pendingInventory?.inventory
+    const wireInventory = inventory && (readsScanProof() ? inventory : { id: inventory.id,
+      observedAt: inventory.observedAt, complete: inventory.complete && inventory.scanComplete === true })
     const payload = {
       executorId: state.executorId, connectionEpoch: state.connectionEpoch,
       observedAt: new Date().toISOString(), frames, conversationVersion: 1 as const,
       ...(receipts.length ? { receipts } : {}),
       ...(upload?.uploads.length ? { transcripts: upload.uploads } : {}),
-      ...(pendingInventory ? {
+      ...(pendingInventory && wireInventory ? {
         sessions: pendingInventory.sessions.map((summary) => summaryForServer(summary, understood)),
-        inventory: pendingInventory.inventory,
+        inventory: wireInventory,
       } : {}),
     }
     // Clear demand on failure; a reconnected daemon obtains fresh offers before uploading.

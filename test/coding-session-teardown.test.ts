@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { ExecutorCodingSessionSummarySchema } from '@nessie/executor-protocol'
@@ -42,6 +43,48 @@ const daemonFor = async (harness: CodingHarness) => {
   })
 }
 
+test('managed report and inventory distinguish complete empty scans from unreadable metadata and directory failures', async () => {
+  const harness = await createCodingHarness({ reviewedDigest: true })
+  try {
+    const daemon = await daemonFor(harness)
+    const check = async (complete: boolean, ids: string[]) => {
+      const report = await daemon.report()
+      assert.ok(report)
+      assert.equal(report.complete, complete)
+      assert.deepEqual(report.sessions.map(row => row.sessionId), ids)
+      const page = await daemon.inventory()
+      assert.ok(page)
+      assert.equal(page.inventory.scanComplete, complete)
+      assert.equal(page.inventory.complete, complete)
+      assert.deepEqual(page.sessions.map(row => row.sessionId), ids)
+    }
+    await check(true, [])
+    const directory = join(harness.stateDir, 'sessions')
+    const good = randomUUID(), bad = randomUUID()
+    await mkdir(join(directory, good))
+    await writeFile(join(directory, good, 'meta.json'), JSON.stringify({
+      version: 1, sessionId: good, ownerKey: OWNER_A, agent: 'claude', rootName: 'work',
+      path: '.', title: 'Retained', createdAt: new Date().toISOString(),
+    }))
+    await mkdir(join(directory, bad))
+    await check(false, [good])
+    await writeFile(join(directory, bad, 'meta.json'), '{')
+    await check(false, [good])
+    await rename(directory, directory + '-saved')
+    try {
+      await writeFile(directory, 'not a directory')
+      await check(false, [])
+    } finally {
+      await rm(directory, { force: true })
+      await rename(directory + '-saved', directory)
+    }
+    await rm(join(directory, bad), { recursive: true })
+    await check(true, [good])
+  } finally {
+    await harness.cleanup()
+  }
+})
+
 test('a heartbeat close ends one owner\'s sessions, or one session, and the report says what is open', {
   timeout: 180_000,
 }, async () => {
@@ -59,8 +102,8 @@ test('a heartbeat close ends one owner\'s sessions, or one session, and the repo
     const b1 = await start(OWNER_B, 'Owner B work')
 
     const report = await daemon.report()
-    assert.deepEqual(new Set(report?.map((session) => session.sessionId)), new Set([a1, a2, b1]))
-    for (const session of report ?? []) {
+    assert.deepEqual(new Set(report?.sessions.map((session) => session.sessionId)), new Set([a1, a2, b1]))
+    for (const session of report?.sessions ?? []) {
       assert.equal(ExecutorCodingSessionSummarySchema.safeParse(session).success, true)
     }
     assert.deepEqual(report?.find((session) => session.sessionId === a1), {
@@ -79,7 +122,7 @@ test('a heartbeat close ends one owner\'s sessions, or one session, and the repo
     const other = await harness.call('session_status', { sessionId: b1 }, { owner: OWNER_B })
     assert.equal(other.body.status, 'waiting_for_input', 'another owner\'s session keeps running')
     const after = await daemon.report()
-    assert.deepEqual(after?.map((session) => session.sessionId), [b1], 'closed sessions leave the report')
+    assert.deepEqual(after?.sessions.map((session) => session.sessionId), [b1], 'closed sessions leave the report')
 
     // A title the path rewrite lengthens past the report's limit is clipped, not dropped from the report.
     const titled = await harness.call('session_start', {
@@ -87,7 +130,7 @@ test('a heartbeat close ends one owner\'s sessions, or one session, and the repo
     }, { owner: OWNER_B })
     const titledId = titled.body.sessionId as string
     await harness.waitForStatus(titledId, (body) => body.status === 'waiting_for_input', OWNER_B)
-    const entry = (await daemon.report())?.find((session) => session.sessionId === titledId)
+    const entry = (await daemon.report())?.sessions.find((session) => session.sessionId === titledId)
     assert.ok(entry, 'still reported, so a person can still close it')
     assert.equal(entry.title.length, 120)
     assert.ok(entry.title.endsWith('…'))
@@ -103,7 +146,7 @@ test('the report states each session\'s turn, when its last turn ended and what 
   try {
     const daemon = await daemonFor(harness)
     const reported = async (sessionId: string) => {
-      const entry = (await daemon.report())?.find((session) => session.sessionId === sessionId)
+      const entry = (await daemon.report())?.sessions.find((session) => session.sessionId === sessionId)
       assert.ok(entry, 'the daemon kept the entry, so its schema accepts both fields')
       return entry
     }

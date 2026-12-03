@@ -80,7 +80,7 @@ export type ExecutorApiClient = {
     input: { connectionEpoch: string; executorId: string; observedAt: string; signature: string;
       software?: ExecutorSoftwareStatus; monitorVersion?: 1 },
   ) => Promise<{
-    connectionEpoch: string; status: string; codingSessionClose?: unknown; existingSessionsAllowed?: boolean;
+    connectionEpoch: string; status: string; codingScanProof?: true; codingSessionClose?: unknown; existingSessionsAllowed?: boolean;
     softwareUpdateRequest?: ExecutorSoftwareUpdateRequest; monitorRequest?: unknown; imessage?: unknown
     imessageOutbox?: unknown
   }>
@@ -299,7 +299,10 @@ export const createExecutorApi = (options: {
     },
     claim: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/claim', input),
     checkSessionAuthority: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/session-authority', input),
-    heartbeat: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/heartbeat', input),
+    heartbeat: (baseUrl, input) => request(normalizeUrl(baseUrl, '/api/executor-daemon/heartbeat'), {
+      method: 'POST', body: JSON.stringify(input),
+      headers: { 'content-type': 'application/json', 'x-nessie-coding-scan': '1' },
+    }, requestTimeoutMs, readData<Awaited<ReturnType<ExecutorApiClient['heartbeat']>>>),
     pollCommand: (baseUrl, input) => post(baseUrl, '/api/executor-daemon/commands/poll', input),
     recordCommandReceipt: (baseUrl, input) =>
       post(baseUrl, '/api/executor-daemon/commands/receipt', input),

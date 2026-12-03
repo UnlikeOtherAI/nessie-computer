@@ -268,6 +268,7 @@ export const ExecutorLocalMcpStatusSchema = z
       .array(ExecutorCodingSessionSummarySchema)
       .max(EXECUTOR_CODING_SESSION_REPORT_MAXIMUM)
       .optional(),
+    codingSessionsComplete: z.boolean().optional(),
     codingModelCatalog: ExecutorCodingModelCatalogSchema.optional(),
     observedAt: TimestampSchema,
   })
@@ -277,7 +278,14 @@ export const ExecutorLocalMcpStatusSchema = z
       || status.server === EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
     'Only the coding-sessions bridge reports coding sessions.',
   )
+  .refine(status => status.codingSessionsComplete === undefined || status.codingSessions !== undefined,
+    'Session scan completeness requires the reported rows.')
 export type ExecutorLocalMcpStatus = z.infer<typeof ExecutorLocalMcpStatusSchema>
+
+/** Missing proof on an older daemon, or any bounded sample at its cap, cannot settle an omitted session. */
+export const codingSessionReportIsComplete = (bridge: ExecutorLocalMcpStatus | undefined): boolean =>
+  bridge?.available === true && bridge.codingSessionsComplete === true && bridge.codingSessions !== undefined
+    && bridge.codingSessions.length < EXECUTOR_CODING_SESSION_REPORT_MAXIMUM
 
 /**
  * The whole local-MCP picture as of one heartbeat. An empty array is
