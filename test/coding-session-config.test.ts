@@ -187,7 +187,8 @@ test('roots are refused when they overlap the state or the config file, or each 
     const set = await resolveCodingRoots(loaded)
     assert.deepEqual(set.roots.map((root) => [root.name, root.canonical]), [['work', work], ['other', other]])
     assert.equal(await resolveCodingFolder(set.roots[0]!, normalizeCodingPath('src')), join(work, 'src'))
-    await assert.rejects(resolveCodingFolder(set.roots[0]!, normalizeCodingPath('missing')), /existing folder/u)
+    const missingFolder = { name: 'CodingRootError', code: 'folder_unreachable', detail: 'ENOENT' }
+    await assert.rejects(resolveCodingFolder(set.roots[0]!, normalizeCodingPath('missing')), missingFolder)
     assert.throws(() => normalizeCodingPath('../other'), /relative folder/u)
     assert.throws(() => normalizeCodingPath(work), /relative folder/u)
     await assert.rejects(resolveCodingRoots(await write([{ name: 'all', path: dir }])), /overlaps the coding-sessions state/u)
@@ -203,7 +204,7 @@ test('roots are refused when they overlap the state or the config file, or each 
     }
     const missing = await resolveCodingRoots(await write([{ name: 'gone', path: join(dir, 'unplugged') }]))
     assert.equal(missing.roots[0]!.canonical, undefined)
-    await assert.rejects(resolveCodingFolder(missing.roots[0]!, '.'), /not available/u)
+    await assert.rejects(resolveCodingFolder(missing.roots[0]!, '.'), missingFolder)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
