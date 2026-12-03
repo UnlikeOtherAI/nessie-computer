@@ -8,7 +8,7 @@ import {
 import {
   agentFailureReason, AgentStartError, startAgentProcess, type AgentDriverContext, type AgentProcess,
 } from './agent-process.js'
-import { CLAUDE_APPENDED_SYSTEM_PROMPT } from './claude-adapter.js'
+import { CLAUDE_APPENDED_SYSTEM_PROMPT, claudeInitializationFailure } from './claude-adapter.js'
 import type { CodingAgentLaunch } from './config.js'
 import { SessionEffectRefused, type SessionEffectAuthority } from './session-effect-authority.js'
 
@@ -81,7 +81,9 @@ export const startMacClaudeSdk = (
     }
     const prompt = frame.type === 'user' && frame.uuid ? pending.get(frame.uuid) : undefined
     const content = frame.message?.content
-    if (!prompt || frame.message?.role !== 'user' || content !== prompt.text) throw new SessionEffectRefused()
+    if (!initialized || !prompt || frame.message?.role !== 'user' || content !== prompt.text) {
+      throw new SessionEffectRefused()
+    }
     pending.delete(frame.uuid!)
     try {
       await running.write(line, prompt.effect)
@@ -175,9 +177,12 @@ export const startMacClaudeSdk = (
     }
     abortPrompts(startupFailure ?? error)
   })
-  const initialize = sdk.initializationResult().then(({ account }) => {
+  const initialize = sdk.initializationResult().then((initialization) => {
     if (startupFailure) throw startupFailure
-    context.projector.redact([account?.email, account?.organization])
+    const failure = claudeInitializationFailure(
+      initialization, context.projector, context.profileIdentity, context.observeProfileIdentity,
+    )
+    if (failure) throw new AgentStartError(failure)
     initialized = true
   }, async (error: unknown) => {
     // An exit can reject initialization before the iterator has drained its last result.
@@ -191,7 +196,7 @@ export const startMacClaudeSdk = (
     process: processStarted.promise,
     send: (text: string, uuid: string, effect?: SessionEffectAuthority): Promise<void> =>
       new Promise((resolve, reject) => {
-        if (closed || exited || pending.has(uuid)) { reject(new SessionEffectRefused()); return }
+        if (!initialized || closed || exited || pending.has(uuid)) { reject(new SessionEffectRefused()); return }
         pending.set(uuid, { text, effect, resolve, reject })
         const message: SDKUserMessage = {
           type: 'user', uuid: uuid as NonNullable<SDKUserMessage['uuid']>, session_id: '',
