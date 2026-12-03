@@ -61,13 +61,13 @@ export const createOwnerRequestsGate = (
   }
 }
 
-/** A list row as a Nessie that has not shown it reads `pending` may receive it. */
+/** Send each optional session field only after Nessie confirms it understands that field. */
 export const summaryForServer = (
-  summary: ExecutorCodingSessionSummary, understood: boolean,
+  summary: ExecutorCodingSessionSummary, understood: boolean, readsStartClaims: boolean,
 ): ExecutorCodingSessionSummary => {
-  if (understood || summary.pending === undefined) return summary
-  const { pending: _pending, ...rest } = summary
-  return rest
+  const { pending, localStartCommandId, ...row } = summary
+  return { ...row, ...(understood && pending ? { pending } : {}),
+    ...(readsStartClaims && localStartCommandId ? { localStartCommandId } : {}) }
 }
 
 /** The local-MCP report as the heartbeat may carry it. */
@@ -77,7 +77,7 @@ export const reportForServer = (
   const { codingSessionsComplete, codingSessions, ...rest } = status
   // A strict older server infers absence from a short list. Withhold partial samples there.
   if (!codingSessions || !readsScanProof && codingSessionsComplete === false) return rest
-  return { ...rest, codingSessions: codingSessions.map(row => summaryForServer(row, understood)),
+  return { ...rest, codingSessions: codingSessions.map(row => summaryForServer(row, understood, readsScanProof)),
     ...(readsScanProof && codingSessionsComplete !== undefined ? { codingSessionsComplete } : {}) }
 })
 

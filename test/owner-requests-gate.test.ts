@@ -65,6 +65,19 @@ test('the heartbeat report leaves pending out until Nessie has shown it reads it
   assert.equal(reportForServer(undefined, false), undefined)
 })
 
+test('a heartbeat sends a ticket start claim only after the server accepts that report version', () => {
+  const localStartCommandId = randomUUID()
+  const row = { sessionId: randomUUID(), ownerKey: 'sha256:' + 'a'.repeat(64), localStartCommandId,
+    title: 'Ticket', status: 'working' as const, agent: 'codex' as const, root: 'work', updatedAt: now }
+  const withClaim = [{ server: 'coding-sessions', available: true, observedAt: now,
+    codingSessions: [row], codingSessionsComplete: true }]
+  const legacyRow = reportForServer(withClaim, true, false)?.[0]?.codingSessions?.[0]
+  assert.ok(legacyRow)
+  assert.equal(legacyRow.sessionId, row.sessionId)
+  assert.equal(Object.hasOwn(legacyRow, 'localStartCommandId'), false)
+  assert.deepEqual(reportForServer(withClaim, false, true), withClaim)
+})
+
 test('the owner-requests lease lives a minute and ends at once', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nessie-owner-requests-'))
   try {

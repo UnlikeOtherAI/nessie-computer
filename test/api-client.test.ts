@@ -56,6 +56,18 @@ test('client-recovery: executor API errors retain their stable server code', asy
   )
 })
 
+test('the heartbeat negotiates support for both scan completeness and original start claims', async () => {
+  const client = createExecutorApi({ fetchImpl: async (_url, init) => {
+    assert.equal(new Headers(init?.headers).get('x-nessie-coding-scan'), '2')
+    return new Response(JSON.stringify({ data: { connectionEpoch: '1', status: 'online' } }))
+  } })
+  const result = await client.heartbeat('https://api.example.test', {
+    executorId: '00000000-0000-4000-8000-000000000501', connectionEpoch: '1',
+    observedAt: new Date().toISOString(), signature: 'fixture',
+  })
+  assert.equal(result.codingScanProof, undefined)
+})
+
 test('an attachment upload is posted to its route under its own, size-scaled deadline', async () => {
   const posted: Array<{ body: unknown; url: string }> = []
   const recording = createExecutorApi({

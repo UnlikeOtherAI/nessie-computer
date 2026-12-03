@@ -79,7 +79,8 @@ export const createSessionViewRelay = (
     transcript.observe(pendingInventory)
     const upload = serverReadsTranscript ? await transcript.prepare() : undefined
     const inventory = pendingInventory?.inventory
-    const wireInventory = inventory && (readsScanProof() ? inventory : { id: inventory.id,
+    const scanProof = readsScanProof()
+    const wireInventory = inventory && (scanProof ? inventory : { id: inventory.id,
       observedAt: inventory.observedAt, complete: inventory.complete && inventory.scanComplete === true })
     const payload = {
       executorId: state.executorId, connectionEpoch: state.connectionEpoch,
@@ -87,7 +88,7 @@ export const createSessionViewRelay = (
       ...(receipts.length ? { receipts } : {}),
       ...(upload?.uploads.length ? { transcripts: upload.uploads } : {}),
       ...(pendingInventory && wireInventory ? {
-        sessions: pendingInventory.sessions.map((summary) => summaryForServer(summary, understood)),
+        sessions: pendingInventory.sessions.map((summary) => summaryForServer(summary, understood, scanProof)),
         inventory: wireInventory,
       } : {}),
     }
