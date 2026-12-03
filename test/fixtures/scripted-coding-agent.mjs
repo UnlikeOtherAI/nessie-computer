@@ -254,7 +254,8 @@ if (argv.includes('app-server')) {
         ...(params.model ? { model: `${params.model}-resolved` } : {}) })
     } else if (method === 'turn/start') {
       const prompt = params.input?.map((part) => part.text ?? '').join('') ?? ''
-      record({ agent: 'codex', event: 'message', text: prompt, ...(params.effort ? { effort: params.effort } : {}) })
+      record({ agent: 'codex', event: 'message', text: prompt, ...(profile ? { profile: profile.name } : {}),
+        ...(params.effort ? { effort: params.effort } : {}) })
       const current = { id: randomUUID(), interrupted: false, wake: undefined }
       reply(id, { turn: { id: current.id, status: 'inProgress', items: [] } })
       const startDelay = Number(process.env.NESSIE_SCRIPTED_TURN_START_DELAY_MS ?? 0)

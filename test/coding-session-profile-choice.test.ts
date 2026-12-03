@@ -156,11 +156,13 @@ test('a managed start ranks eligible profiles on the computer and keeps its conn
       effort: 'high', prompt: 'A comparison has incomplete readings' })
     assert.equal(uncertain.body.connectionSelection, 'unknown')
     await Promise.all([setUsage(0, 1, { blocked: true }), setUsage(1, 80)])
+    const limitedPrompt = 'Exclude the blocked account despite its higher percentage'
     const limited = await harness.call('session_start', { agent: 'codex', root: 'work', model: 'role-model',
-      effort: 'high', prompt: 'Exclude the blocked account despite its higher percentage' })
+      effort: 'high', prompt: limitedPrompt })
     assert.equal(limited.body.connectionSelection, 'only_eligible')
     await harness.waitForStatus(String(limited.body.sessionId), body => body.status === 'waiting_for_input')
-    assert.equal((await harness.agents()).filter(row => row.event === 'profile-thread').at(-1)?.name, 'fixture-second')
+    const delivery = (await harness.agents()).find(row => row.event === 'message' && row.text === limitedPrompt)
+    assert.equal(delivery?.profile, 'fixture-second')
     await setUsage(1, 10, { reached: 'workspace_member_credits_depleted' })
     const exhausted = await harness.call('session_start', { agent: 'codex', root: 'work', model: 'role-model',
       effort: 'high', prompt: 'Both accounts are explicitly blocked' })
