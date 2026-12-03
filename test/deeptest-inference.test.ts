@@ -18,7 +18,7 @@ import { inferenceModelId, parseDeepTestInferenceRequest, type DeepTestInference
 import { parseCommand } from '../src/cli-arguments.js'
 import { saveLocalOpenAiConfig } from '../src/openai-local-config.js'
 import { clearExecutorState, saveExecutorState } from '../src/state-store.js'
-import { normalizeCodingSessionsConfig } from '../src/coding-session/config.js'
+import { loadCodingSessionsConfig } from '../src/coding-session/config.js'
 import { ensureOwnerOnlyStateDirectory } from '../src/state-security.js'
 import { streamOllamaChat } from '../src/ollama-chat.js'
 import { createOllamaBackend } from '../src/local-inference-backend.js'
@@ -312,9 +312,11 @@ test('both coding engines use a disposable empty cwd and preserve structured too
     const configInput = { codingSessions: { roots: [{ name: 'target', path: directory }],
       agents: { codex: { command: [process.execPath], model: 'fixture' }, claude: { command: [process.execPath], model: 'fixture' } },
       agentEnv: { inheritUserSession: false } } }
-    await writeFile(join(directory, 'coding-sessions.json'), JSON.stringify(configInput), { mode: 0o600 })
+    const configPath = join(directory, 'coding-sessions.json')
+    await writeFile(configPath, JSON.stringify(configInput), { mode: 0o600 })
+    const { config } = await loadCodingSessionsConfig(configPath)
     const configuredGrant: DeepTestInferenceGrant = { ...grant, engines: ['codex', 'claude'],
-      codingConfigDigest: inferenceConfigDigest(normalizeCodingSessionsConfig(configInput)) }
+      codingConfigDigest: inferenceConfigDigest(config) }
     for (const engine of ['codex', 'claude'] as const) {
       let invoked: { folder: string; args: string[] } | undefined
       const output = JSON.stringify({ content: null, tool_calls: [{ toolName: 'read', arguments: { path: 'app.ts' } }] })
