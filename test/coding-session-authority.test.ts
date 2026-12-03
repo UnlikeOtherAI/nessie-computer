@@ -160,8 +160,11 @@ test('a delayed start acknowledges its admitted selection without extending any 
 
 test('ticket question failures require the original scope and publish only fixed messages', () => {
   const base = scope()
-  const evidence = managedSessionEvidence({ executorId: base.executorId, originalOwnerGeneration: base.originalOwnerGeneration,
-    startCommandId: randomUUID() }, randomUUID(), base.ownerKey)
+  const evidence = managedSessionEvidence({
+    executorId: base.executorId,
+    originalOwnerGeneration: base.originalOwnerGeneration,
+    startCommandId: randomUUID(),
+  }, randomUUID(), base.ownerKey)
   for (const operation of ['session_question_answer', 'session_question_status'] as const) {
     const authority = ExecutorCodingSessionAuthoritySchema.parse({ ...base, operation, admissions: [evidence],
       purpose: operation === 'session_question_answer' ? 'control' : 'read' })
@@ -187,7 +190,11 @@ test('ticket question result before write acknowledgement survives managed statu
   const directory = await mkdtemp(join(tmpdir(), 'nessie-question-ack-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const base = scope(), sessionId = randomUUID(), inputId = randomUUID(), requestId = 'req-' + randomUUID()
-  const original = { executorId: base.executorId, originalOwnerGeneration: base.originalOwnerGeneration, startCommandId: randomUUID() }
+  const original = {
+    executorId: base.executorId,
+    originalOwnerGeneration: base.originalOwnerGeneration,
+    startCommandId: randomUUID(),
+  }
   const authority = ExecutorCodingSessionAuthoritySchema.parse({ ...base, operation: 'session_question_status',
     admissions: [managedSessionEvidence(original, sessionId, base.ownerKey)] })
   const source = { kind: 'bound' as const, executorId: base.executorId, originalOwnerGeneration: base.originalOwnerGeneration,
@@ -227,7 +234,8 @@ test('ticket question result before write acknowledgement survives managed statu
         [keys.CODING_SESSION_CONNECTION_META]: grant.connectionEpoch } })
     return validateScopedCodingResult(raw, grant)
   }
-  assert.deepEqual(await read(authority), await read({ ...authority, expiresAt: new Date(Date.now() + 20_000).toISOString() }))
+  const renewed = { ...authority, expiresAt: new Date(Date.now() + 20_000).toISOString() }
+  assert.deepEqual(await read(authority), await read(renewed))
   assert.equal(JSON.stringify(await read(authority)).includes(canary), false)
   await assert.rejects(read({ ...authority, originalOwnerGeneration: randomUUID() }))
 })
