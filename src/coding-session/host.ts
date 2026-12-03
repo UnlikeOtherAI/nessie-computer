@@ -28,6 +28,7 @@ import { CodingRootError, findCodingRoot, resolveCodingFolder, resolveCodingRoot
 import { runCodingSelfCheck, runsUnderWindowsService } from './self-check.js'
 import { createTerminalDriver } from './terminal-driver.js'
 import { openEventLog } from './session-events.js'
+import { openHostTranscript } from './host-transcript.js'
 import {
   codingAgentHelpCache,
   codingSessionPaths,
@@ -142,8 +143,16 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (next.rotated) void writer.flush()
     else writer.schedule()
   })
-  const emit = (body: CodingEventBody): void => {
-    void events.append(body).catch((error: unknown) => log(`event append failed: ${String(error)}`))
+  const transcript = await openHostTranscript({ dir: paths.dir, stateDir: loaded.stateDir,
+    meta, projector: context.projector, state, log, save: writer.flush }).catch(() => {
+    log('transcript log unavailable')
+    return null
+  })
+  const emit = ({ transcript: content, ...body }: CodingEventBody): void => {
+    transcript?.emit({ ...body, transcript: content })
+    if (body.kind !== 'transcript') {
+      void events.append(body).catch((error: unknown) => log(`event append failed: ${String(error)}`))
+    }
   }
   const update = (patch: Partial<CodingSessionState>): void => {
     const before = state.status
@@ -156,6 +165,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     state.updatedAt = new Date().toISOString()
     // Every way a turn ends leaves `working`, so the end is recorded here rather than by each of them.
     if (before === 'working' && state.status !== 'working') state.lastTurnEndedAt = state.updatedAt
+    transcript?.transition(before)
     if (patch.status && patch.status !== before) {
       emit({ kind: 'system', subtype: 'status', status: patch.status, ...(state.reason ? { reason: state.reason } : {}) })
       // On disk at once, then the daemon is told: it reports the change within a quarter second.
@@ -260,6 +270,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (!terminal && state.baseCommit === undefined && state.worktreesAtStart === undefined) {
       update(await gitStartSnapshot(folder))
     }
+    transcript?.identify(folder, env)
     const driverContext = {
       requests: book, secretServer: sessionSecretServer(paths),
       roots: context.roots.roots.flatMap((root) => [root.declared, ...(root.canonical ? [root.canonical] : [])]),
@@ -432,7 +443,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     superseded = true
   } finally {
     clearInterval(heartbeat)
-    await events.close()
+    await Promise.all([events.close(), transcript?.close()])
     // Nothing is left to answer what is still pending once this host stops serving.
     try { if (!superseded) await book.withdrawAll('expired', 'provider_exited') }
     finally {

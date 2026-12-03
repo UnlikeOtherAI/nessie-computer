@@ -86,14 +86,16 @@ const deny = (requestId: string, message: string, interrupt = false): string => 
 const lines = (prefix: string, text: string): string => `${prefix}${text.split('\n').join(`\n${prefix}`)}`
 
 /** What a file tool writes, as the owner reads it: every edit's old and new text, or the whole new content. */
-const fileDiff = (input: Record<string, unknown>): string | undefined => {
+export const claudeFileDiff = (
+  input: Record<string, unknown>, scrub: (value: string) => string = value => value,
+): string | undefined => {
   const edits = Array.isArray(input.edits) ? input.edits.filter(record) : [input]
   if (edits.length && edits.every((edit) => typeof edit.old_string === 'string' && typeof edit.new_string === 'string')) {
-    return edits.map((edit) => `${lines('- ', edit.old_string as string)}\n${lines('+ ', edit.new_string as string)}`)
+    return edits.map((edit) => `${lines('- ', scrub(edit.old_string as string))}\n${lines('+ ', scrub(edit.new_string as string))}`)
       .join('\n')
   }
-  if (typeof input.content === 'string') return lines('+ ', input.content)
-  if (typeof input.new_source === 'string') return lines('+ ', input.new_source)
+  if (typeof input.content === 'string') return lines('+ ', scrub(input.content))
+  if (typeof input.new_source === 'string') return lines('+ ', scrub(input.new_source))
   return undefined
 }
 
@@ -147,7 +149,7 @@ export const planClaudeRequest = (
         projector, folder, justification, decisions,
         files: [{ path: input.file_path ?? input.notebook_path, change: toolName === 'Write' && !(
           typeof input.file_path === 'string' && isAbsolute(input.file_path) && existsSync(input.file_path)) ? 'add' : 'update' }],
-        diff: fileDiff(input),
+        diff: claudeFileDiff(input),
       })
       : permissionDraft({ projector, tool: toolName, input, justification, decisions })
   return {

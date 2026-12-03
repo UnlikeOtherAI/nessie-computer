@@ -78,7 +78,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     context.update({ status: 'interrupted', reason: 'provider_reply_unknown' })
     void stop().catch(() => context.log('Provider cleanup failed; retaining the process identity.'))
   }
-  const queue: { text: string; effect?: SessionEffectAuthority }[] = []
+  const queue: { text: string; uuid: string; effect?: SessionEffectAuthority }[] = []
   const fileChanges = new Map<string, FileChange[]>()
   /** Codex's request id → the owner's request id, while it waits. */
   const asked = new Map<string | number, string>()
@@ -122,7 +122,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     while (!closing && !turnActive && !turnBeginning && queue.length) {
       const next = queue.shift()!
       context.update({ queued: queue.length })
-      try { await runTurn(next.text, next.effect) }
+      try { await runTurn(next.text, next.uuid, next.effect) }
       catch (error) {
         const reason = error instanceof SessionEffectRefused ? 'session_authority_unavailable'
           : error instanceof AgentStartError ? error.reason : 'agent_exited'
@@ -323,7 +323,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     await starting
   }
 
-  const runTurn = async (text: string, effect?: SessionEffectAuthority): Promise<void> => {
+  const runTurn = async (text: string, uuid: string, effect?: SessionEffectAuthority): Promise<void> => {
     turnBeginning = true
     try {
       await effect?.consume()
@@ -332,7 +332,8 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       effect?.assertLive()
       if (closing || !rpc || !threadId) return
       const state = context.state()
-      context.emit({ kind: 'user', text: context.projector.text(text, CODING_EVENT_LIMITS.user) })
+      context.emit({ kind: 'user', text: context.projector.text(text, CODING_EVENT_LIMITS.user),
+        transcript: [] })
       context.update({ status: 'working', reason: undefined, turn: state.turn + 1, resolvedModel: threadModel,
         turnStartedAt: new Date().toISOString() })
       turn.begin()
@@ -356,6 +357,8 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
           permissionDenials: [], signInRequired: answer === TURN_SIGN_IN_REQUIRED })
         return
       }
+      context.emit({ kind: 'transcript', transcript: [{ kind: 'message', role: 'user', inputId: uuid,
+        text: context.projector.transcript(text) }] })
       // The start reply reserves an id before Codex has an active turn. Only
       // turn/started admits an interrupt; an earlier intent waits for that event.
     } catch (error) {
@@ -408,13 +411,13 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   }
 
   return {
-    send: async (text, _uuid, effect) => {
+    send: async (text, uuid, effect) => {
       if (turnActive || turnBeginning || starting) {
-        queue.push({ text, effect })
+        queue.push({ text, uuid, effect })
         context.update({ queued: queue.length })
         return
       }
-      await runTurn(text, effect)
+      await runTurn(text, uuid, effect)
     },
     interrupt: async (reason, effect) => {
       if (!turnActive && !turnBeginning) return

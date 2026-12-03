@@ -235,7 +235,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   const start = async (
     value: unknown, ownerKey: string, commandId: string, commandRules: LocalCommandPolicy | undefined,
     personalAuthority?: PersonalInferenceAuthority,
-    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority,
+    authority?: ExecutorCodingSessionAuthority, effect?: SessionEffectAuthority, localTranscriptExecutorId?: string,
   ): Promise<Record<string, unknown>> => {
     // A command already acted on answers with its first outcome, before anything is checked again: rules
     // tightened or a folder removed since then must not turn the retry of a start that happened into a refusal.
@@ -281,6 +281,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     const { rootName, path, title } = target
     const meta: CodingSessionMeta = {
       version: 1, sessionId, ownerKey, agent, rootName, path, title, createdAt: new Date().toISOString(),
+      localTranscriptExecutorId,
       ...(authority ? { originalManagedStart: { executorId: authority.executorId,
         originalOwnerGeneration: authority.originalOwnerGeneration, startCommandId: commandId } } : {}),
       ...(personalAuthority ? { personalAuthority } : {}),
@@ -491,7 +492,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
           return { ...listed, modelCatalog: await modelCatalog(true) }
         }
         if (tool === 'session_start') {
-          return await start(args, ownerKey, commandId, meta.commandRules, meta.personalAuthority, authority, effect)
+          return await start(args, ownerKey, commandId, meta.commandRules, meta.personalAuthority, authority, effect,
+            meta.sessionPairingSource?.kind === 'unbound_local' ? meta.sessionPairingSource.executorId : undefined)
         }
         if (tool === 'session_status') return await status(args, ownerKey, authority)
         if (tool === 'session_send') return await request('send', args, ownerKey, commandId, authority, effect)

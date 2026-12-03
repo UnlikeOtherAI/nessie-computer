@@ -47,6 +47,7 @@ import {
 import { SUPERVISOR_ENVIRONMENT_VARIABLE } from './host-platform.js'
 import type { ExecutorLocalMcpServer } from './mcp-servers.js'
 import type { ExecutorMcpSessionManager } from './mcp-session-manager.js'
+import { readTranscriptUpload } from './coding-session/transcript-upload.js'
 
 /**
  * The daemon's half of coding-sessions.md §3 and §5: who each bridge call is
@@ -124,6 +125,9 @@ export type CodingSessionsDaemon = {
   conversation?: (request: ExecutorSessionViewRequest) => Promise<ExecutorSessionConversation | null>
   inventory: (cursor?: string) => Promise<ExecutorSessionInventoryPage | undefined>
   screen: (request: ExecutorSessionViewRequest) => Promise<ExecutorSessionScreen | null>
+  transcript?: (
+    target: Parameters<typeof readTranscriptUpload>[2], position: Parameters<typeof readTranscriptUpload>[3],
+  ) => ReturnType<typeof readTranscriptUpload>
   /** The reserved `_meta` for one call, command rules included: defined only for the built-in bridge. */
   callMeta: (
     server: string, input: { commandId: string; owner?: ExecutorMcpCallOwner;
@@ -282,6 +286,13 @@ export const createCodingSessionsDaemon = (input: {
       const answer = await serially(() => daemonCall('session_inventory', cursor ? { cursor } : {}))
       const parsed = ExecutorSessionInventoryPageSchema.safeParse(answer)
       return parsed.success ? parsed.data : undefined
+    },
+    transcript: async (target, position) => {
+      const configPath = bridge ? codingSessionsServerConfigPath(bridge) : undefined
+      if (!configPath) return null
+      const loaded = await loadCodingSessionsConfig(configPath)
+      return loaded.digest === input.facts?.configDigest
+        ? readTranscriptUpload(loaded.stateDir, input.pairingSource?.(), target, position) : null
     },
     conversation: async (request) => {
       const scope = await viewerScope(request, 'execute')

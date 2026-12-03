@@ -68,6 +68,26 @@ its turn goes on; Codex is declined (no feedback, the turn goes on); a
 pending stay pending across a brief loss of the lease, so a network blip does
 not end them.
 
+### Sequenced transcripts
+
+A managed Claude Code or Codex host writes a private `transcript-v2.jsonl`
+alongside its legacy event log. The transcript keeps messages, tool input and
+output, file changes and turn boundaries. Known credentials are scrubbed
+before any content is written. Long text spans as many sequence numbers as it
+needs. The host coalesces partial provider text, and resumes after the last
+complete event if a write was interrupted.
+
+The daemon probes `session-views?transcript=2` using the legacy signed request.
+It sends transcript batches only after the current connection's server replies
+with version 2, and keeps unacknowledged events when that connection drops.
+The server checks the originating pairing and managed start. It acknowledges
+the greatest contiguous sequence committed to encrypted storage. Phase 2
+screens still support older computers, external native sessions and terminals.
+
+The managed send request records its existing command ID as the input ID. A
+provider-confirmed input event carries that ID so the viewer can tell when a
+queued message was delivered, even if the activity socket has since resumed.
+
 ## Owner answers are a reviewed fact
 
 `ownerAnswers: true` in the coding-sessions facts, inside the signed

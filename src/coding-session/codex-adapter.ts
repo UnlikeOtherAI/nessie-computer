@@ -2,6 +2,7 @@ import type { CodingAgentConfig } from './config.js'
 import { codexSignInRequired, type CodexNotification } from './codex-app-connection.js'
 import { CODING_EVENT_LIMITS, looksLikeTestCommand, type Projector } from './projection.js'
 import type { CodingEventBody, CodingPermissionDenial, CodingSessionResult } from './types.js'
+import { createTranscriptStream } from './transcript-stream.js'
 
 /**
  * Codex's `app-server` protocol, as verified against codex-cli 0.166.0: one
@@ -71,6 +72,7 @@ const changeKind = (value: unknown): string => (record(value) && typeof value.ty
 
 /** One turn's events, and its result when it ends. */
 export const createCodexTurnState = (projector: Projector) => {
+  const stream = createTranscriptStream(projector)
   let lastMessage = ''
   let denials: CodingPermissionDenial[] = []
   let started = Date.now()
@@ -78,14 +80,18 @@ export const createCodexTurnState = (projector: Projector) => {
 
   const item = (method: string, value: Record<string, unknown>, signals: CodexSignals): void => {
     const completed = method === 'item/completed'
+    const id = typeof value.id === 'string' ? value.id : ''
     if (value.type === 'agentMessage' && completed) {
       if (typeof value.text === 'string' && value.text.trim()) {
         lastMessage = projector.text(value.text, CODING_EVENT_LIMITS.result)
-        signals.events.push({ kind: 'assistant', text: projector.text(value.text, CODING_EVENT_LIMITS.assistant) })
+        signals.events.push({ kind: 'assistant', text: projector.text(value.text, CODING_EVENT_LIMITS.assistant),
+          transcript: [stream.finish(id,
+            { kind: 'message', role: 'assistant', text: projector.transcript(value.text) })] })
       }
     } else if (value.type === 'commandExecution') {
       const command = projector.line(value.command, CODING_EVENT_LIMITS.tool)
-      if (!completed) signals.events.push({ kind: 'tool', name: 'shell', summary: command })
+      if (!completed) signals.events.push({ kind: 'tool', name: 'shell', summary: command,
+        transcript: [{ kind: 'tool_call', name: 'shell', text: projector.transcript(value.command) }] })
       else if (value.status === 'declined') {
         if (denials.length < 20) denials.push({ tool: 'shell', summary: command })
         signals.events.push({ kind: 'system', subtype: 'permission_denied', tool: 'shell' })
@@ -94,6 +100,8 @@ export const createCodexTurnState = (projector: Projector) => {
         const isError = value.status === 'failed' || (exitCode !== undefined && exitCode !== 0)
         signals.events.push({
           kind: 'tool_result', name: 'shell', summary: projector.toolResult(value.aggregatedOutput ?? '', isError),
+          transcript: [{ kind: 'tool_result', name: 'shell',
+            text: projector.transcript(value.aggregatedOutput), isError }],
           ...(isError ? { isError: true as const } : {}), ...(exitCode === undefined ? {} : { exitCode }),
         })
         if (typeof value.command === 'string' && looksLikeTestCommand(value.command)) {
@@ -108,17 +116,35 @@ export const createCodexTurnState = (projector: Projector) => {
       if (value.status === 'declined') {
         if (denials.length < 20) denials.push({ tool: 'edit', summary })
         signals.events.push({ kind: 'system', subtype: 'permission_denied', tool: 'edit' })
-      } else signals.events.push({ kind: 'tool', name: 'edit', summary })
-    } else if (value.type === 'mcpToolCall' && !completed) {
-      signals.events.push({ kind: 'tool', name: `mcp:${projector.line(value.server, 40)}.${projector.line(value.tool, 40)}`, summary: '' })
+      } else signals.events.push({ kind: 'tool', name: 'edit', summary,
+        transcript: changes.filter(record).map(change => ({
+          kind: 'file_change', name: projector.transcript(change.path).slice(0, 160),
+          text: projector.transcript(change.diff ?? changeKind(change.kind)),
+        })) })
+    } else if (value.type === 'mcpToolCall' || value.type === 'dynamicToolCall') {
+      const name = value.type === 'mcpToolCall'
+        ? `mcp:${projector.line(value.server, 40)}.${projector.line(value.tool, 40)}`
+        : projector.line(value.tool, 80)
+      if (!completed) signals.events.push({ kind: 'tool', name, summary: '',
+        transcript: [{ kind: 'tool_call', name, text: projector.transcript(value.arguments) }] })
+      else signals.events.push({ kind: 'transcript', transcript: [{ kind: 'tool_result', name,
+        text: projector.transcript(value.result ?? value.contentItems ?? value.error),
+        isError: value.status === 'failed' }] })
     } else if (value.type === 'webSearch' && !completed) {
-      signals.events.push({ kind: 'tool', name: 'web_search', summary: projector.line(value.query, CODING_EVENT_LIMITS.tool) })
+      signals.events.push({ kind: 'tool', name: 'web_search',
+        summary: projector.line(value.query, CODING_EVENT_LIMITS.tool),
+        transcript: [{ kind: 'tool_call', name: 'web_search',
+          text: projector.transcript(value.action ?? value.query) }] })
+    } else if (value.type === 'reasoning' && completed && Array.isArray(value.summary)) {
+      signals.events.push({ kind: 'transcript', transcript: value.summary.flatMap((summary, index) =>
+        typeof summary === 'string' ? [stream.finish(`${id}:${index}`,
+          { kind: 'thinking', text: projector.transcript(summary) })] : []) })
     }
     // Reasoning, plans and user messages carry nothing the supervisor needs.
   }
 
   return {
-    begin: (): void => { lastMessage = ''; denials = []; started = Date.now(); signInRequired = false },
+    begin: (): void => { lastMessage = ''; denials = []; started = Date.now(); signInRequired = false; stream.clear() },
     accept: (notification: CodexNotification): CodexSignals => {
       const signals: CodexSignals = { events: [] }
       const { method, params } = notification
@@ -126,6 +152,12 @@ export const createCodexTurnState = (projector: Projector) => {
         signals.turnId = params.turn.id
       } else if ((method === 'item/started' || method === 'item/completed') && record(params.item)) {
         item(method, params.item, signals)
+      } else if ((method === 'item/agentMessage/delta' || method === 'item/reasoning/summaryTextDelta')
+        && typeof params.itemId === 'string' && typeof params.delta === 'string') {
+        const thinking = method === 'item/reasoning/summaryTextDelta'
+        const key = thinking ? `${params.itemId}:${String(params.summaryIndex)}` : params.itemId
+        const transcript = stream.delta(key, params.delta, thinking ? 'thinking' : 'message')
+        if (transcript.length) signals.events.push({ kind: 'transcript', transcript })
       } else if (method === 'error' && params.willRetry !== true) {
         const error = record(params.error) ? params.error.message : undefined
         signInRequired ||= codexSignInRequired(params.error)
