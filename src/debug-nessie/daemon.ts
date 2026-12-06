@@ -53,7 +53,7 @@ const BINDING_ID = '00000000-0000-4000-8000-00000000d0b1'
 const ok = (data: unknown): Reply => ({ status: 200, data })
 const refuse = (status: number, code: string, message: string): Reply => ({ status, error: { code, message } })
 
-const READ_OPERATIONS: readonly ExecutorCodingSessionOperation[] = ['session_list', 'session_status', 'terminal_read']
+const READ_OPERATIONS: readonly ExecutorCodingSessionOperation[] = ['session_list', 'session_status', 'session_question_status', 'terminal_read']
 
 /** The bridge tool a session call names, as the operation Nessie would authorise. */
 const operationOf = (tool: string): ExecutorCodingSessionOperation | undefined => (

@@ -23,7 +23,7 @@ const text = (value: unknown): string => {
   return value
 }
 const projector: Projector = { text, line: text, toolInput: () => '', toolResult: () => '', denials: () => [],
-  redact: () => undefined, redactSecrets: () => undefined }
+  transcript: () => '', redact: () => undefined, redactSecrets: () => undefined }
 
 /** Keep the native credential authority, while every assessment-bearing Claude sink is disposable. */
 export const cliEngineEnvironment = (

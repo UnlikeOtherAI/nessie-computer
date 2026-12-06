@@ -332,12 +332,17 @@ export const runCodingAgentGuard = async (
   const child = control.spawnAgent(request.command, request.args, { cwd: request.cwd, env: request.env })
   agent = child
   const ending = watchAgentEnding(child)
-  const spawned = await new Promise<boolean>((settle) => {
-    child.once('spawn', () => settle(true))
-    child.once('error', () => settle(false))
+  const spawnError = await new Promise<NodeJS.ErrnoException | undefined>((settle) => {
+    child.once('spawn', () => settle(undefined))
+    child.once('error', settle)
   })
   child.on('error', () => undefined)
-  if (!spawned || child.pid === undefined) {
+  if (spawnError || child.pid === undefined) {
+    if (child.pid === undefined) {
+      await new Promise<void>((resolve) => {
+        send({ kind: 'spawn_refused', code: spawnError?.code }, () => resolve())
+      })
+    }
     process.stderr.write(refusal('EXECUTOR_GUARD_SPAWN_FAILED'))
     await flushed()
     process.exit(REFUSED)

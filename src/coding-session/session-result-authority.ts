@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
-import { canonicalExecutorJson, ExecutorManagedSessionEvidenceSchema,
-  executorCodingSessionResultScope, executorManagedSessionEvidenceInput,
-  type ExecutorCodingSessionAuthority } from '@nessie/executor-protocol'
+import {
+  canonicalExecutorJson, CODING_MODEL_UNAVAILABLE, CODING_MODEL_UNAVAILABLE_MESSAGE,
+  ExecutorManagedSessionEvidenceSchema, ticketQuestionFailure,
+  executorCodingSessionResultScope, executorManagedSessionEvidenceInput, type ExecutorCodingSessionAuthority,
+} from '@nessie/executor-protocol'
 
 const record = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -19,10 +21,16 @@ export const validateScopedCodingResult = (
   try { body = JSON.parse(first.text) } catch { throw refused() }
   if (!record(body) || canonicalExecutorJson(body.resultScope)
     !== canonicalExecutorJson(executorCodingSessionResultScope(authority))) throw refused()
-  // Error details never cross this boundary, even when a server attached a structurally correct scope.
-  if (raw.isError === true) return { isError: true, content: [{ type: 'text', text: JSON.stringify({
-    code: 'coding_session_call_refused', message: 'The session operation was refused.', resultScope: body.resultScope,
-  }) }] }
+  // Only the fixed preflight refusal is useful for a scoped reselection. No provider detail crosses.
+  if (raw.isError === true) {
+    const modelRejected = authority.operation === 'session_start' && body.code === CODING_MODEL_UNAVAILABLE
+    return { isError: true, content: [{ type: 'text', text: JSON.stringify({
+      ...(ticketQuestionFailure(authority.operation, body.code) ?? (modelRejected
+        ? { code: CODING_MODEL_UNAVAILABLE, message: CODING_MODEL_UNAVAILABLE_MESSAGE }
+        : { code: 'coding_session_call_refused', message: 'The session operation was refused.' })),
+      resultScope: body.resultScope,
+    }) }] }
+  }
   const allowed = new Set(authority.admissions.map(row => row.sessionId))
   if (authority.operation === 'session_start') {
     const parsed = ExecutorManagedSessionEvidenceSchema.safeParse(body.startEvidence)

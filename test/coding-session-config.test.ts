@@ -26,9 +26,9 @@ const minimal = (overrides: Record<string, unknown> = {}) => ({
 
 test('defaults are filled in, so the digest covers what actually runs', () => {
   const config = normalizeCodingSessionsConfig(minimal())
-  assert.equal(config.maxLiveSessionsPerOwner, 3)
+  assert.equal(config.maxLiveSessionsPerOwner, null)
   assert.equal(config.idleMinutes, 30)
-  assert.equal(config.maxTurnMinutes, 45)
+  assert.equal(config.maxTurnMinutes, null)
   assert.equal(config.maxBudgetUsd, undefined)
   assert.deepEqual(config.agentEnv, { inheritUserSession: true, pass: [], set: {} })
   assert.deepEqual(config.agents.claude, { command: ['/usr/local/bin/claude'], args: [], allowedTools: [], disallowedTools: [] })
@@ -92,6 +92,8 @@ test('an older build\'s terminal program still loads with its reviewed digest, a
     const loaded = await loadCodingSessionsConfig(configPath)
     // What the build that wrote it computed, and what its descriptor was signed with.
     assert.equal(loaded.digest, LEGACY_TERMINAL_DIGEST)
+    assert.equal(loaded.config.maxLiveSessionsPerOwner, 3)
+    assert.equal(loaded.config.maxTurnMinutes, 45)
     assert.deepEqual(loaded.config.agents.terminal, {
       command: ['/usr/bin/claude'], args: ['--verbose'], allowedTools: [], disallowedTools: [],
     }, 'the older normalised form, so the digest a person reviewed is unchanged')
@@ -185,7 +187,8 @@ test('roots are refused when they overlap the state or the config file, or each 
     const set = await resolveCodingRoots(loaded)
     assert.deepEqual(set.roots.map((root) => [root.name, root.canonical]), [['work', work], ['other', other]])
     assert.equal(await resolveCodingFolder(set.roots[0]!, normalizeCodingPath('src')), join(work, 'src'))
-    await assert.rejects(resolveCodingFolder(set.roots[0]!, normalizeCodingPath('missing')), /existing folder/u)
+    const missingFolder = { name: 'CodingRootError', code: 'folder_unreachable', detail: 'ENOENT' }
+    await assert.rejects(resolveCodingFolder(set.roots[0]!, normalizeCodingPath('missing')), missingFolder)
     assert.throws(() => normalizeCodingPath('../other'), /relative folder/u)
     assert.throws(() => normalizeCodingPath(work), /relative folder/u)
     await assert.rejects(resolveCodingRoots(await write([{ name: 'all', path: dir }])), /overlaps the coding-sessions state/u)
@@ -201,7 +204,7 @@ test('roots are refused when they overlap the state or the config file, or each 
     }
     const missing = await resolveCodingRoots(await write([{ name: 'gone', path: join(dir, 'unplugged') }]))
     assert.equal(missing.roots[0]!.canonical, undefined)
-    await assert.rejects(resolveCodingFolder(missing.roots[0]!, '.'), /not available/u)
+    await assert.rejects(resolveCodingFolder(missing.roots[0]!, '.'), missingFolder)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

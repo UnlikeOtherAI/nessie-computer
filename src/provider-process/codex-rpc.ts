@@ -12,11 +12,15 @@ export class CodexRpc {
   private nextId = 0
   private pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
 
-  constructor(private readonly program: string, private readonly env: NodeJS.ProcessEnv) {}
+  constructor(
+    private readonly program: string, private readonly env: NodeJS.ProcessEnv,
+    private readonly options: { prefix?: readonly string[]; timeoutMs?: number } = {},
+  ) {}
 
   private start(): Promise<void> {
     this.ready ??= (async () => {
-      const child = spawn(this.program, ['app-server', '--stdio'], { env: this.env, cwd: homedir(), windowsHide: true, stdio: 'pipe' })
+      const child = spawn(this.program, [...(this.options.prefix ?? []), 'app-server', '--stdio'],
+        { env: this.env, cwd: homedir(), windowsHide: true, stdio: 'pipe' })
       this.child = child
       // Stderr can contain provider paths or diagnostic content; drain without forwarding it.
       child.stderr.resume()
@@ -66,7 +70,7 @@ export class CodexRpc {
         this.pending.delete(id)
         reject(new Error('Codex timed out; outcome unknown.'))
         this.close()
-      }, 15_000)
+      }, this.options.timeoutMs ?? 15_000)
       this.pending.set(id, {
         resolve: (value) => { clearTimeout(timer); resolve(value) },
         reject: (error) => { clearTimeout(timer); reject(error) },

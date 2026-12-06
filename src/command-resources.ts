@@ -41,7 +41,7 @@ const pathKey = (path: string, platform: NodeJS.Platform): string => {
 
 /** The bridge tools that act on one terminal or coding session the bridge already started. */
 const TERMINAL_TOOLS = new Set([
-  'session_send', 'session_interrupt', 'session_steer', 'session_queue', 'session_push',
+  'session_send', 'session_question_answer', 'session_interrupt', 'session_steer', 'session_queue', 'session_push',
   'session_answer', 'session_user_action', 'session_close',
 ])
 

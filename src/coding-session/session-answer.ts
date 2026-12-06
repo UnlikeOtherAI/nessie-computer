@@ -1,7 +1,8 @@
 import { SessionEffectRefused, type SessionEffectAuthority } from './session-effect-authority.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import {
   ExecutorSessionAnswerSchema, type ExecutorSessionActionReceipt, type ExecutorSessionAnswer,
@@ -12,6 +13,7 @@ import { sealAnswer, type SealedContent } from './answer-seal.js'
 import { SecretDestinationError, writeSecretToFolder } from './secret-destination.js'
 import { recordSecretDestination } from './secret-redactions.js'
 import { createJsonExclusive, ensurePrivateDir, readJson, writeJsonAtomic, type CodingSessionPaths } from './session-files.js'
+import type { CodingSessionState } from './types.js'
 import { answerProblem, type HostAnswer } from './session-request-book.js'
 import { readSessionAnswerKey, readSessionRequests } from './session-request-file.js'
 import { writeRequest } from './session-requests.js'
@@ -47,6 +49,7 @@ type Outcome = Pick<ExecutorSessionActionReceipt, 'state' | 'code'>
 /** A claim from an older bridge has no stage: it was written when delivery was all but done. */
 type Claim = {
   commandId: string; at: string; outcome: Outcome
+  ticketAnswerDigest?: string
   stage?: 'delivering' | 'delivered'
   /** Which bridge process is delivering it, so a later one can tell a crash from a delivery in flight. */
   life?: string; pid?: number
@@ -59,6 +62,26 @@ const IN_PROGRESS: Outcome = { state: 'outcome_unknown', code: 'answer_in_progre
 const BRIDGE_LIFE = randomUUID()
 /** Delivering takes moments; a claim this old was left by a bridge that stopped. */
 const DELIVERY_MS = 60_000
+
+/** Inbox delivery alone cannot acknowledge the account check or the provider write. */
+export const ticketQuestionWriteOutcome = async (
+  paths: CodingSessionPaths, inputId: string, requestId: string, turn: number,
+): Promise<'written' | 'stale' | 'uncertain' | 'in_progress'> => {
+  const deadline = Date.now() + 3_000
+  let answered = false
+  do {
+    const state = await readJson<CodingSessionState>(paths.state)
+    if (state?.inputReceipts?.some(row => row.kind === 'question_reply_written'
+      && row.inputId === inputId && row.requestId === requestId && row.turn === turn)) return 'written'
+    const request = (await readSessionRequests(paths, true)).find(row => row.id === requestId)
+    if (request?.reason === 'delivery_unknown') return 'uncertain'
+    if (request?.status === 'expired' || request?.status === 'cancelled') return 'stale'
+    if (request?.status === 'answered') answered = true
+    await delay(100)
+  } while (Date.now() < deadline)
+  // A settled request without this input's retained write receipt cannot advance on a retry.
+  return answered ? 'uncertain' : 'in_progress'
+}
 
 const writerGone = (claim: Claim, now = Date.now()): boolean => {
   // However it was written, a delivery this old did not finish: even this process's own failed one.
@@ -105,6 +128,8 @@ export const answerSessionRequest = async (input: {
   effect?: SessionEffectAuthority
   answer: unknown
   commandId: string
+  providerRequestId?: string
+  ticketSelection?: string
   hostLive: boolean
   /** The session's named folder, where a secret's destination is. */
   folder: () => Promise<string>
@@ -116,11 +141,28 @@ export const answerSessionRequest = async (input: {
   if (!REQUEST_ID.test(answer.requestId)) return NOT_PENDING
   const { paths, commandId } = input
   const claimPath = join(paths.answers, `${answer.requestId}.json`)
-  const reported = (claim: Claim): Outcome => (claim.commandId === commandId ? claim.outcome : NOT_PENDING)
+  const ticketAnswerDigest = input.providerRequestId && createHash('sha256')
+    .update(JSON.stringify([input.ticketSelection, input.providerRequestId, answer])).digest('hex')
+  const reported = (claim: Claim): Outcome => (claim.commandId === commandId
+    && claim.ticketAnswerDigest === ticketAnswerDigest
+    ? claim.outcome : NOT_PENDING)
   const requests = (): Promise<ExecutorSessionRequest[]> => readSessionRequests(paths, input.hostLive)
 
   const found = await readJson<Claim>(claimPath)
   if (found) {
+    if (found.ticketAnswerDigest || input.providerRequestId) {
+      if (found.commandId !== commandId || found.ticketAnswerDigest !== ticketAnswerDigest) return NOT_PENDING
+      await input.effect?.consume()
+    }
+    if (input.providerRequestId && found.stage === 'delivering') {
+      const state = await readJson<CodingSessionState>(paths.state)
+      const confirmed = state?.inputReceipts?.some(row => row.kind === 'question_reply_written'
+        && row.inputId === commandId && row.requestId === answer.requestId)
+      if (confirmed || await inboxHolds(paths, commandId)) return found.outcome
+      // The host might have taken the file just before either process died. Keep the
+      // original claim: absence of an acknowledgement never licenses a second write.
+      return writerGone(found) ? { state: 'outcome_unknown', code: 'answer_delivery_uncertain' } : IN_PROGRESS
+    }
     if (input.effect && found.stage === 'delivering') return IN_PROGRESS
     if (found.stage === undefined || found.stage === 'delivered') return reported(found)
     if (!writerGone(found)) return found.commandId === commandId ? IN_PROGRESS : NOT_PENDING
@@ -140,12 +182,13 @@ export const answerSessionRequest = async (input: {
   if (delivered === 'unsealable') return { state: 'failed', code: 'request_not_answerable' }
   const outcome: Outcome = { state: 'accepted', code: answer.secret === undefined ? 'answer_delivered' : 'secret_saved' }
   const intent: Claim = {
-    commandId, at: new Date().toISOString(), outcome, stage: 'delivering', life: BRIDGE_LIFE, pid: process.pid,
+    commandId, at: new Date().toISOString(), outcome, ...(ticketAnswerDigest ? { ticketAnswerDigest } : {}), stage: 'delivering', life: BRIDGE_LIFE, pid: process.pid,
   }
   await ensurePrivateDir(paths.answers)
   if (!await createJsonExclusive(claimPath, intent, input.effect)) {
     const racing = await readJson<Claim>(claimPath)
-    return racing?.commandId === commandId ? IN_PROGRESS : NOT_PENDING
+    const sameAnswer = racing?.commandId === commandId && racing.ticketAnswerDigest === ticketAnswerDigest
+    return sameAnswer ? IN_PROGRESS : NOT_PENDING
   }
   // Until the inbox holds it, nothing reached the host: on any failure the claim goes, so the owner can answer again.
   const release = (): Promise<void> => input.effect ? Promise.resolve() : unlink(claimPath).catch(() => undefined)
@@ -166,7 +209,9 @@ export const answerSessionRequest = async (input: {
     }
   }
   try {
-    await writeRequest(paths, { id: `answer-${commandId}`, kind: 'answer', answer: delivered, at: new Date().toISOString() }, input.effect)
+    await writeRequest(paths, { id: `answer-${commandId}`, kind: 'answer', answer: delivered,
+      ...(input.providerRequestId ? { providerRequestId: input.providerRequestId } : {}), at: new Date().toISOString(),
+    }, input.effect)
   } catch (error) {
     await release()
     throw error

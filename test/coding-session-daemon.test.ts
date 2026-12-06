@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,18 +13,20 @@ import {
 } from '@nessie/executor-protocol'
 
 import { ExecutorApiError, executorApi } from '../src/api-client.js'
-import { CODING_SESSIONS_CONFIG_DIGEST_ENV, codingSessionsConfigDigest, normalizeCodingSessionsConfig } from '../src/coding-session/config.js'
+import { CODING_SESSIONS_CONFIG_DIGEST_ENV, loadCodingSessionsConfig } from '../src/coding-session/config.js'
 import {
   codingSessionOwnerKey,
   createCodingSessionsDaemon,
   DISCONNECT_CLOSE_MS,
   withDaemonSupervisor,
 } from '../src/coding-sessions-daemon.js'
+import { createCodingSessionConnection } from '../src/coding-session-connection.js'
 import { ownerRequestsLeaseIsLive } from '../src/coding-session/owner-requests-lease.js'
 import { executeExecutorCommand, heartbeatExecutor } from '../src/daemon.js'
 import { createLocalMcpReporter } from '../src/local-mcp-report.js'
 import type { ExecutorLocalMcpServer } from '../src/mcp-servers.js'
 import { createExecutorMcpSessionManager, type ExecutorMcpSessionManager } from '../src/mcp-session-manager.js'
+import { createOwnerRequestsGate } from '../src/owner-requests-gate.js'
 import type { ExecutorLocalState } from '../src/state-store.js'
 
 /**
@@ -288,7 +290,10 @@ test('shutdown closes sessions only when the reviewed configuration opts in', as
         roots: [{ name: 'nessie', path: dir }], agents: { claude: { command: ['claude'] } }, closeOnDaemonShutdown,
       } }
       await writeFile(configPath, JSON.stringify(file))
-      return codingSessionsConfigDigest(normalizeCodingSessionsConfig(file))
+      const { config, digest } = await loadCodingSessionsConfig(configPath)
+      assert.equal(config.maxLiveSessionsPerOwner, 3)
+      assert.equal(config.maxTurnMinutes, 45)
+      return digest
     }
     const shutdownCalls = async (reviewed: string) => {
       const { calls, sessions } = recording()
@@ -408,31 +413,79 @@ test('hosts may ask the owner only while the reviewed facts say so and this conn
   try {
     const configPath = join(dir, 'coding-sessions.json')
     const stateDir = join(dir, 'coding-sessions')
-    await mkdir(stateDir)
-    let reads = true
-    type Daemon = ReturnType<typeof createCodingSessionsDaemon>
-    const lease = async (ownerAnswers: boolean, act: (daemon: Daemon) => void) => {
-      const daemon = createCodingSessionsDaemon({
-        executorId, commandRules, servers: [bridgeSpec(configPath)], sessions: recording().sessions,
-        log: () => undefined,
-        facts: ownerAnswers ? { ...facts, ownerAnswers: true } : facts, serverReadsRequests: () => reads,
-      })
-      act(daemon)
-      await new Promise((settle) => { setTimeout(settle, 100) })
-      return ownerRequestsLeaseIsLive(stateDir)
-    }
-    assert.equal(await lease(false, (daemon) => daemon.connectionHealthy()), false,
-      'facts reviewed before owners could answer keep prompts turned down')
-    assert.equal(await lease(true, (daemon) => daemon.connectionHealthy()), true)
-    reads = false
-    assert.equal(await lease(true, (daemon) => daemon.connectionHealthy()), false, 'an older Nessie, as far as anyone knows')
-    reads = true
-    assert.equal(await lease(true, (daemon) => daemon.ownerRequestsChanged()), true, 'a ready tells the hosts at once')
-    assert.equal(await lease(true, (daemon) => {
-      daemon.connectionHealthy()
-      void daemon.connectionFailed('heartbeat_failed', new Error('offline'))
-    }), false, 'a failed heartbeat ends it: the reconnect may meet a different Nessie')
+    let epoch = '4'
+    const gate = createOwnerRequestsGate(() => epoch)
+    const servers = [bridgeSpec(configPath)]
+    const start = (review: ExecutorCodingSessionsFacts) => createCodingSessionsDaemon({
+      executorId, commandRules, servers, sessions: recording().sessions, facts: review,
+      connectionEpoch: () => epoch, serverReadsRequests: gate.understood,
+    })
+    const daemon = start({ ...facts, ownerAnswers: true })
+    await daemon.connectionHealthy()
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), false, 'a heartbeat alone proves no reader')
+
+    gate.ready(epoch)
+    const key = generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
+    const state = { ...stateWith(servers), connectionEpoch: epoch, machinePrivateKey: key }
+    let publication: Promise<void> | undefined
+    await heartbeatExecutor(state, undefined, (allowed) => { publication = daemon.connectionHealthy(allowed) },
+      undefined, { heartbeat: async () => ({ connectionEpoch: epoch, status: 'online' }) })
+    assert.ok(publication, 'the accepted heartbeat was delivered to the daemon')
+    await publication
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), true, 'a host may read the lease before the first bridge starts')
+
+    epoch = '5'
+    await daemon.connectionHealthy()
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), false, 'the previous epoch cannot renew the lease')
+    gate.ready(epoch)
+    await daemon.ownerRequestsChanged()
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), true, 'a current ready publishes the lease')
+
+    const renewal = daemon.connectionHealthy()
+    await daemon.connectionFailed('heartbeat_failed', new Error('offline'))
+    await renewal
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), false, 'withdrawal follows the last queued renewal')
+    await daemon.ownerRequestsChanged()
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), false, 'the failed epoch cannot republish its ready')
+    epoch = '6'
+    gate.ready(epoch)
+    await daemon.ownerRequestsChanged()
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), true, 'the reconnected reader has its own proof')
+
+    await start(facts).connectionHealthy()
+    assert.equal(await ownerRequestsLeaseIsLive(stateDir), false, 'a review without owner answers withdraws the live lease')
   } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('queued heartbeat close instructions expire with their bridge generation', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nessie-bridge-generation-'))
+  const connection = createCodingSessionConnection({ log: () => undefined })
+  const busy = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const seen: string[] = []
+  const sessions = { ...recording().sessions,
+    callTool: async (_server: string, tool: string) => {
+      seen.push(tool)
+      started.resolve()
+      await busy.promise
+      return { success: true, content: [{ text: '{"sessions":[]}' }] }
+    },
+  }
+  try {
+    const daemon = createCodingSessionsDaemon({ executorId, commandRules, facts, sessions, connection,
+      servers: [bridgeSpec(join(dir, 'coding-sessions.json'))] })
+    const report = daemon.report()
+    await started.promise
+    const close = daemon.close([{ ownerKey: codingSessionOwnerKey(executorId, { agentId, actorUserId }), reason: 'lease_ended' }])
+    createCodingSessionsDaemon({ executorId, commandRules, facts: undefined, sessions, connection, servers: [] })
+    busy.resolve()
+    await Promise.all([report, close])
+    assert.deepEqual(seen, ['session_list_all'])
+  } finally {
+    busy.resolve()
+    await connection.stop()
     await rm(dir, { recursive: true, force: true })
   }
 })

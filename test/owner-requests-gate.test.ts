@@ -29,7 +29,8 @@ test('the gate opens on a ready for the current connection epoch only', () => {
   gate.ready('3')
   assert.equal(gate.understood(), false, 'a ready under an earlier epoch says nothing about this connection')
   gate.ready('4')
-  assert.equal(gate.understood(), true)
+  gate.ready('3')
+  assert.equal(gate.understood(), true, 'a late ready cannot replace the current proof')
   epoch = '5'
   assert.equal(gate.understood(), false, 'a reconnect may meet a different Nessie')
   epoch = undefined

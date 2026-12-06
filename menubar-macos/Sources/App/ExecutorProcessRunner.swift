@@ -25,8 +25,9 @@ struct ExecutorProcessRunner {
             // daemon is a child process that dies with the app, not a service.
             "NESSIE_EXECUTOR_SUPERVISOR": "desktop"
         ]
-        if let tmpdir = ProcessInfo.processInfo.environment["TMPDIR"] {
-            environment["TMPDIR"] = tmpdir
+        let inherited = ProcessInfo.processInfo.environment
+        for name in ["USER", "LOGNAME", "SHELL", "LANG", "__CF_USER_TEXT_ENCODING", "TMPDIR"] {
+            environment[name] = inherited[name]
         }
         if isDevelopmentBuild {
             environment["NESSIE_EXECUTOR_ALLOW_LOCAL_API"] = "1"

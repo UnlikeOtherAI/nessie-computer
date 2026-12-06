@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomUUID, verify } from 'node:crypto'
 import { createServer } from 'node:http'
+import { appendFile, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { getGlobalDispatcher } from 'undici'
 
@@ -12,8 +15,46 @@ import { z } from 'zod'
 import { createSessionViewRelay } from '../src/session-view-relay.js'
 import { codingSessionsFacts } from '../src/coding-sessions-policy.js'
 import { normalizeCodingSessionsConfig } from '../src/coding-session/config.js'
+import { openTranscript, readTranscript } from '../src/coding-session/transcript-log.js'
+import { createTranscriptStream } from '../src/coding-session/transcript-stream.js'
+import { createPathRewriter } from '../src/coding-session/path-rewrite.js'
+import { createProjector } from '../src/coding-session/projection.js'
 
 after(async () => { await getGlobalDispatcher().close() })
+
+test('the transcript preserves long content and recovers the sequence after a torn write', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nessie-transcript-'))
+  try {
+    const first = await openTranscript(dir, () => undefined, error => assert.fail(String(error)))
+    const value = 'line 🐈\n'.repeat(5_000)
+    first.append([{ kind: 'tool_result', name: 'shell', text: value }])
+    await first.close()
+    const page = await readTranscript(dir, { seq: 0, offset: 0 })
+    assert.ok(page)
+    assert.equal(page.events.length, 3)
+    assert.equal(page.events.map(({ entry }) => 'text' in entry ? entry.text : '').join(''), value)
+    await appendFile(join(dir, 'transcript-v2.jsonl'), '{"seq":4,"at":"unfinished')
+    const reopened = await openTranscript(dir, () => undefined, error => assert.fail(String(error)))
+    reopened.append([{ kind: 'turn_ended', turn: 1 }])
+    await reopened.close()
+    const resume = await readTranscript(dir, page.positions.at(-1)!)
+    assert.deepEqual(resume?.events.map(event => [event.seq, event.entry.kind]), [[4, 'turn_ended']])
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('a partial provider message can publish a complete line without exposing a split known secret', () => {
+  const projector = createProjector(createPathRewriter([], 'linux'))
+  projector.redactSecrets(['abcde\nfghij'])
+  const stream = createTranscriptStream(projector)
+  const partial = stream.delta('message1', 'First line\nabcde\nf', 'message')[0]
+  assert.ok(partial && 'text' in partial)
+  assert.equal(partial.text, 'First line\n')
+  const final = stream.finish('message1', { kind: 'message', role: 'assistant',
+    text: projector.transcript('First line\nabcde\nfghij\nLast line') })
+  assert.ok('text' in final)
+  assert.equal(final.id, partial.id)
+  assert.equal(final.text, 'First line\n<secret>\nLast line')
+})
 
 test('terminal relay signs HTTP exchanges, uploads only demanded screens and drops stale demand on failure', async () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')

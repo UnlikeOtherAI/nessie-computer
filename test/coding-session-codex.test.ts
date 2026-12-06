@@ -47,18 +47,21 @@ test('app-server notifications become the same events, and a turn ends with its 
   assert.equal(notify('turn/started', { turn: { id: 't-1', status: 'inProgress' } }).turnId, 't-1')
   assert.deepEqual(notify('item/started', { item: { type: 'commandExecution', id: 'e1',
     command: 'pnpm test in /home/ondre/work', status: 'inProgress' } }).events,
-  [{ kind: 'tool', name: 'shell', summary: 'pnpm test in <work>' }])
+  [{ kind: 'tool', name: 'shell', summary: 'pnpm test in <work>',
+    transcript: [{ kind: 'tool_call', name: 'shell', text: 'pnpm test in /home/ondre/work' }] }])
   const done = notify('item/completed', { item: { type: 'commandExecution', id: 'e1', command: 'pnpm test',
     aggregatedOutput: '1 failed', exitCode: 1, status: 'failed' } })
-  assert.deepEqual(done.events, [{ kind: 'tool_result', name: 'shell', summary: '1 failed', isError: true, exitCode: 1 }])
+  assert.deepEqual(done.events, [{ kind: 'tool_result', name: 'shell', summary: '1 failed', isError: true, exitCode: 1,
+    transcript: [{ kind: 'tool_result', name: 'shell', text: '1 failed', isError: true }] }])
   assert.deepEqual(done.test, { command: 'pnpm test', exitCode: 1 })
   assert.deepEqual(notify('item/completed', { item: { type: 'commandExecution', id: 'e2', command: 'git push --force',
     status: 'declined' } }).events, [{ kind: 'system', subtype: 'permission_denied', tool: 'shell' }])
   assert.deepEqual(notify('item/completed', { item: { type: 'fileChange', id: 'f1', status: 'completed',
     changes: [{ path: '/home/ondre/work/a.ts', kind: { type: 'update' }, diff: '' }] } }).events,
-  [{ kind: 'tool', name: 'edit', summary: 'update <work>/a.ts' }])
+  [{ kind: 'tool', name: 'edit', summary: 'update <work>/a.ts',
+    transcript: [{ kind: 'file_change', name: '/home/ondre/work/a.ts', text: '' }] }])
   assert.deepEqual(notify('item/completed', { item: { type: 'agentMessage', id: 'm1', text: 'All done.' } }).events,
-    [{ kind: 'assistant', text: 'All done.' }])
+    [{ kind: 'assistant', text: 'All done.', transcript: [{ kind: 'message', role: 'assistant', text: 'All done.' }] }])
   assert.equal(notify('serverRequest/resolved', { requestId: 7 }).resolvedRequest, 7)
   const ended = notify('turn/completed', { turn: { id: 't-1', status: 'completed' } }).turnEnded
   assert.deepEqual([ended?.status, ended?.isError, ended?.subtype, ended?.text], ['completed', false, 'success', 'All done.'])
@@ -143,11 +146,12 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
     let probed = false
     const observed: { running: boolean; busy: boolean }[] = []
     const context: AgentDriverContext = {
-      agent: { command: [process.execPath, SCRIPTED_AGENT], args: [], allowedTools: [], disallowedTools: [] },
+      agent: { command: [process.execPath, SCRIPTED_AGENT], args: ['--approve-for-me'], allowedTools: [], disallowedTools: [] },
       control: createCodingProcessControl(process.platform, {
         jobHelper: process.platform === 'win32' ? codingJobHelper() : undefined,
       }),
-      env: { ...process.env, NESSIE_SCRIPTED_RECORD_DIR: dir, NESSIE_SCRIPTED_TURN_START_DELAY_MS: '150' },
+      env: { ...process.env, NESSIE_SCRIPTED_RECORD_DIR: dir, NESSIE_SCRIPTED_TURN_START_DELAY_MS: '150',
+        NESSIE_SCRIPTED_RESOLVED_MODEL: 'gpt-6.2-sol' },
       folder: dir, roots: [dir], paths, projector,
       // Slow, so the gap between one turn's exit and the next turn's spawn is wide.
       stillOwner: () => new Promise((settle) => { setTimeout(() => settle(true), 300) }),
@@ -174,6 +178,7 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
     await driver.send('second', 'u-2')
     await waitUntil(async () => (state.turn === 3 && state.status === 'waiting_for_input' ? true : undefined), 40_000, 'three turns')
     assert.deepEqual(observed, [{ running: true, busy: true }])
+    assert.equal(state.lastResult?.providerModel, 'gpt-6.2-sol')
     const lines = (await readFile(join(dir, 'agents.jsonl'), 'utf8')).split('\n').filter(Boolean)
       .map((line) => JSON.parse(line) as { event: string; pid: number })
     assert.equal(lines.filter((entry) => entry.event === 'start').length, 1, 'one app-server serves every turn')
@@ -184,6 +189,12 @@ test('managed Codex queues turns, resumes after idle and waits for turn/started 
     await driver.send('after idle', 'u-4')
     await waitUntil(async () => state.turn === 4 && state.status === 'waiting_for_input' ? true : undefined,
       40_000, 'resumed turn')
+    const threads = (await readFile(join(dir, 'agents.jsonl'), 'utf8')).trim().split('\n')
+      .map(line => JSON.parse(line)).filter(entry => entry.event === 'thread')
+    const policies = threads.map(entry => [entry.resume, entry.sandbox, entry.approvalPolicy, entry.approvalsReviewer])
+    assert.deepEqual(policies, [
+      [false, 'workspace-write', 'on-request', 'auto_review'], [true, 'workspace-write', 'on-request', 'auto_review'],
+    ])
     await driver.send('#sleep=1000 interrupt this turn', 'u-5')
     await driver.interrupt('person')
     await waitUntil(async () => state.status === 'interrupted' ? true : undefined, 10_000, 'early interrupt')
@@ -224,12 +235,16 @@ test('a managed Codex session starts its thread on the chosen model and asks eve
     const driver = createCodexDriver(context)
     await driver.send('first', 'u-1')
     await waitUntil(async () => (state.turn === 1 && state.status === 'waiting_for_input' ? true : undefined), 20_000, 'turn')
-    await driver.send('second', 'u-2')
+    assert.equal(state.resolvedModel, 'gpt-5.5-resolved')
+    assert.equal(state.lastResult?.resolvedModel, 'gpt-5.5-resolved')
+    await driver.send('second #reroute', 'u-2')
     await waitUntil(async () => (state.turn === 2 && state.status === 'waiting_for_input' ? true : undefined), 20_000, 'turn')
     const lines = (await readFile(join(dir, 'agents.jsonl'), 'utf8')).split('\n').filter(Boolean)
       .map((line) => JSON.parse(line) as { event: string; model?: string; effort?: string })
     assert.deepEqual(lines.filter((entry) => entry.event === 'thread').map((entry) => entry.model), ['gpt-5.5'])
     assert.deepEqual(lines.filter((entry) => entry.event === 'message').map((entry) => entry.effort), ['xhigh', 'xhigh'])
+    assert.equal(state.resolvedModel, 'gpt-5.5-rerouted')
+    assert.equal(state.lastResult?.resolvedModel, 'gpt-5.5-rerouted')
     await driver.close('person')
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })

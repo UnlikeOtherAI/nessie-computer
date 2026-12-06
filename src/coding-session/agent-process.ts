@@ -17,6 +17,7 @@ import type { SessionSecretServer } from './session-secret-server.js'
 import { createAgentByteTransport, type AgentByteProcess } from './agent-byte-transport.js'
 import { createCodingProcessControl, packagedJobHelper } from './process-control.js'
 import { isT3EffectScope } from './session-effect-scope.js'
+import { agentSpawnFailure } from './folder-access.js'
 
 /**
  * What both agent drivers share: the context a host gives them, and one
@@ -27,6 +28,10 @@ import { isT3EffectScope } from './session-effect-scope.js'
 
 export type AgentDriverContext = {
   agent: CodingAgentLaunch
+  /** An expected login reported by the provider in this process. Owner-local only. */
+  profileIdentity?: string
+  observeProfileIdentity?: (principal: string) => void
+  verifyProfileOrganization?: () => Promise<boolean>
   control: CodingProcessControl
   env: NodeJS.ProcessEnv
   folder: string
@@ -44,6 +49,7 @@ export type AgentDriverContext = {
   personalAuthority?: PersonalInferenceAuthority
   /** What the agent waits on its owner for; the driver opens requests here and answers its provider. */
   requests: SessionRequestBook
+  noteQuestion?: (requestId: string, providerRequestId: string | number) => void
   /** The `request_secret` MCP server the agent is given. */
   secretServer?: SessionSecretServer
 }
@@ -63,7 +69,7 @@ export type AgentDriver = {
 
 export class AgentStartError extends Error {
   override readonly name = 'AgentStartError'
-  constructor(readonly reason: string) { super(reason) }
+  constructor(readonly reason: string, readonly detail?: string) { super(reason) }
 }
 
 /** The caller must retain this identity as stop debt; process exit alone cannot clear it. */
@@ -164,13 +170,22 @@ const startOwnedAgentProcess = async (
   effect?.assertLive()
   const child: ChildProcess = context.control.spawnAgent(argv[0]!, argv.slice(1), {
     cwd: context.folder, env: context.env, ...(effect ? { sessionEffect: effect } : {}) })
-  const spawned = await new Promise<boolean>((settle) => {
-    child.once('spawn', () => settle(true))
-    child.once('error', () => settle(false))
+  let guardRefusal: { code?: string } | undefined
+  const captureGuardRefusal = (message: unknown) => {
+    const report = message as { kind?: unknown; code?: unknown } | null
+    if (report?.kind === 'spawn_refused') {
+      guardRefusal = { code: typeof report.code === 'string' ? report.code : undefined }
+    }
+  }
+  if (context.control.identifySpawned) child.on('message', captureGuardRefusal)
+  const spawnError = await new Promise<NodeJS.ErrnoException | undefined>((settle) => {
+    child.once('spawn', () => settle(undefined))
+    child.once('error', settle)
   })
-  if (!spawned || child.pid === undefined) {
+  if (spawnError || child.pid === undefined) {
     if (child.pid !== undefined) throw new AgentProcessStopUnproved(undefined, child.pid)
-    throw new AgentStartError('agent_missing')
+    const failure = await agentSpawnFailure(context.folder, spawnError?.code)
+    throw new AgentStartError(failure.reason, failure.detail)
   }
   let done = false
   const rawExit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
@@ -215,6 +230,13 @@ const startOwnedAgentProcess = async (
   let identity: CodingProcessIdentity | undefined
   try { identity = await (context.control.identifySpawned?.(child) ?? context.control.identify(child.pid)) }
   catch { /* An identification failure cannot discharge this child's stop debt. */ }
+  finally { child.off('message', captureGuardRefusal) }
+  if (!identity && guardRefusal) {
+    // The guard reports this only when the OS never assigned an agent PID.
+    await ended
+    const failure = await agentSpawnFailure(context.folder, guardRefusal.code)
+    throw new AgentStartError(failure.reason, failure.detail)
+  }
   if (!identity) {
     // With no start time, no later kill could tell this process from whatever
     // inherits its pid, so it does not keep running. The handle is still ours.

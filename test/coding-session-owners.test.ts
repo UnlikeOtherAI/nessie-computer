@@ -126,6 +126,23 @@ test('a replayed command id returns the first outcome and does nothing else', { 
   }
 })
 
+test('a reviewed configuration without a quota admits a fourth session for the same owner', { timeout: 150_000 }, async () => {
+  const harness = await createCodingHarness({ reviewedDigest: true })
+  try {
+    const sessions = new Set<string>()
+    for (const prompt of ['first', 'second', 'third', 'fourth']) {
+      const result = await harness.call('session_start', { agent: 'claude', root: 'work', prompt })
+      assert.equal(result.ok, true, JSON.stringify(result.body))
+      const sessionId = result.body.sessionId as string
+      await harness.waitForStatus(sessionId, body => body.status === 'waiting_for_input')
+      sessions.add(sessionId)
+    }
+    assert.equal(sessions.size, 4)
+  } finally {
+    await harness.cleanup()
+  }
+})
+
 test('each owner gets the configured number of live sessions', { timeout: 120_000 }, async () => {
   const harness = await createCodingHarness({ codingSessions: { maxLiveSessionsPerOwner: 1 } })
   try {

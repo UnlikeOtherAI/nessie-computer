@@ -3,6 +3,7 @@ import {
   type ExecutorSessionPendingSummary, type ExecutorSessionRequest,
 } from '@nessie/executor-protocol'
 
+import { readOwnerRequestsLease } from './owner-requests-lease.js'
 import { readJsonPatiently, writeJsonAtomic, type CodingSessionPaths } from './session-files.js'
 
 /**
@@ -14,21 +15,28 @@ import { readJsonPatiently, writeJsonAtomic, type CodingSessionPaths } from './s
 export const readSessionRequests = async (
   paths: CodingSessionPaths, hostLive: boolean,
 ): Promise<ExecutorSessionRequest[]> => {
-  const file = await readJsonPatiently<{ requests?: unknown }>(paths.requests)
+  const file = await readJsonPatiently<{ requests?: unknown; withdrawal?: string }>(paths.requests)
   const entries = Array.isArray(file?.requests) ? file.requests : []
+  const lease = hostLive && entries.some(entry => entry?.status === 'pending')
+    ? await readOwnerRequestsLease(paths.stateDir).catch(() => null) : undefined
+  const revoked = lease && (lease.revoked || file?.withdrawal !== lease.withdrawal)
   return entries.flatMap((entry) => {
     const parsed = ExecutorSessionRequestSchema.safeParse(entry)
     if (!parsed.success) return []
-    return [parsed.data.status === 'pending' && !hostLive
-      ? { ...parsed.data, status: 'expired' as const, reason: 'executor_restarted' } : parsed.data]
+    const request = parsed.data
+    if (request.status !== 'pending') return [request]
+    if (!hostLive || revoked) return [{ ...request, status: 'expired' as const,
+      reason: hostLive ? 'owner_access_revoked' : 'executor_restarted' }]
+    if (lease === null || (!lease && file?.withdrawal)) return [{ ...request, answerable: false }]
+    return [request]
   })
 }
 
 /** The host's list, and the public key the bridge seals what the owner typed in secret to (`answer-seal.ts`). */
 export const writeSessionRequests = (
-  paths: CodingSessionPaths, requests: readonly ExecutorSessionRequest[], answerKey?: string,
+  paths: CodingSessionPaths, requests: readonly ExecutorSessionRequest[], answerKey?: string, withdrawal?: string,
 ): Promise<void> => (
-  writeJsonAtomic(paths.requests, { version: 1, requests, ...(answerKey ? { answerKey } : {}) })
+  writeJsonAtomic(paths.requests, { version: 1, requests, withdrawal, ...(answerKey ? { answerKey } : {}) })
 )
 
 /** The live host's answer key, or undefined from a host too old to have one. */
