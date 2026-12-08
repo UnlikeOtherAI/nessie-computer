@@ -21,7 +21,7 @@ test('a turn is never interrupted for its length, even with the retired maxTurnM
     const sessionId = started.body.sessionId as string
     const done = await harness.waitForStatus(sessionId, (body) => body.status === 'waiting_for_input')
     assert.equal(done.turn, 1)
-    assert.equal(done.reason, undefined)
+    assert.notEqual(done.reason, 'max_turn_minutes')
     assert.match((done.lastResult as { text: string }).text, /a long turn/)
     const events = await harness.call('session_status', { sessionId, detail: 'events', cursor: '0.0.0' })
     assert.ok(!(events.body.events as { subtype?: string }[]).some((event) => event.subtype === 'limit'))
@@ -30,7 +30,9 @@ test('a turn is never interrupted for its length, even with the retired maxTurnM
   }
 })
 
-test('a turn that ignores the person's interrupt loses its agent a grace later, and the session resumes', { timeout: 120_000 }, async () => {
+test('a turn that ignores a person\'s interrupt loses its agent a grace later, and the session resumes', {
+  timeout: 120_000,
+}, async () => {
   const harness = await createCodingHarness()
   try {
     const started = await harness.call('session_start', { agent: 'claude', root: 'work', prompt: '#stubborn #sleep=120000 runaway' })

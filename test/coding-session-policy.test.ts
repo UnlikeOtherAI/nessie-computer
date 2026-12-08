@@ -296,8 +296,8 @@ test('the facts are part of the signed descriptor and of its policy digest', asy
     const signed = buildSignedDescriptor(key, policy(plan.facts), noSandboxHost)
     assert.deepEqual(ExecutorCapabilityDescriptorSchema.parse(signed.descriptor).codingSessions, plan.facts)
     const widened = buildSignedDescriptor(key, policy(wider.facts), noSandboxHost)
-    assert.equal(ExecutorCapabilityDescriptorSchema.parse(widened.descriptor).codingSessions?.maxLiveSessionsPerOwner, 5,
-      'the signed facts name the session limit, so the server can check it')
+    const widenedFacts = ExecutorCapabilityDescriptorSchema.parse(widened.descriptor).codingSessions
+    assert.equal(widenedFacts?.maxLiveSessionsPerOwner, 5, 'the signed facts name the session limit, so the server can check it')
     assert.notEqual(widened.descriptor.localPolicyDigest, signed.descriptor.localPolicyDigest)
     // A bare Bash lets Claude Code run any command unasked, and the signed facts say so.
     const anyCommand = await planCodingSessions({
