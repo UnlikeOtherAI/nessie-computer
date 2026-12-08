@@ -31,14 +31,8 @@ import { AGENT_SESSION_ID_PATTERN, type CodingSessionResult } from './types.js'
  * line, which folds into a running turn at its next tool boundary; interrupt
  * is a control request; close is `end_session`, end of stdin, and the tree
  * kill five seconds later, with the descendants read before anything was
- * signalled so a tool that outlives Claude is still found.
- *
- * The CLI enforces `--max-budget-usd` against its per-process running total
- * (`total_cost_usd` accumulates across turns), so with a budget configured a
- * message that would start a new turn in a process that has already spent
- * something is sent to a fresh process resuming the same session: every turn
- * starts with the whole budget. A process with background tasks still running
- * is kept instead, because a restart would end them.
+ * signalled so a tool that outlives Claude is still found. Claude Code is
+ * never given a spending cap: what a turn costs is reported, never limited.
  */
 const READY_TIMEOUT_MS = 60_000
 const CLOSE_GRACE_MS = 5_000
@@ -198,8 +192,7 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
     const spawned = await (currentSdk?.process ?? startAgentProcess(context, [
       context.agent.command[0]!,
       ...claudeArguments(context.agent, {
-        sessionId, resume, ...(context.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: context.maxBudgetUsd }),
-        ...(context.secretServer ? { mcpServer: context.secretServer } : {}),
+        sessionId, resume, ...(context.secretServer ? { mcpServer: context.secretServer } : {}),
       }),
     ], onLine, effect))
       .catch(error => {
@@ -315,11 +308,6 @@ export const createClaudeDriver = (context: AgentDriverContext): AgentDriver => 
 
   return {
     send: async (text, uuid, effect) => {
-      if (context.maxBudgetUsd !== undefined && agent?.alive() && stream && !stream.busy()
-        && stream.processCostUsd() > 0 && stream.backgroundTasks() === 0) {
-        context.log('starting a fresh claude process so the next turn has its whole budget')
-        await stop(effect)
-      }
       const running = await ensureAgent(effect)
       await effect?.consume()
       effect?.assertLive()

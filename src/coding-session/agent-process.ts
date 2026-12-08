@@ -37,7 +37,6 @@ export type AgentDriverContext = {
   folder: string
   /** The reviewed named folders, as declared and as resolved: no approval reaches past them. */
   roots: readonly string[]
-  maxBudgetUsd?: number
   paths: CodingSessionPaths
   projector: Projector
   /** Re-reads the host lock immediately before an agent starts; `false` means another host owns the session. */

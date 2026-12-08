@@ -41,7 +41,7 @@ export const CLAUDE_PROMPT_TOOL_ARGUMENTS = ['--permission-prompt-tool', 'stdio'
 export const claudeArguments = (
   agent: CodingAgentLaunch,
   input: {
-    sessionId: string; resume: boolean; maxBudgetUsd?: number
+    sessionId: string; resume: boolean
     mcpServer?: { name: string; command: string; args: string[] }
   },
 ): string[] => [
@@ -57,7 +57,6 @@ export const claudeArguments = (
   ...(agent.model === undefined ? [] : ['--model', agent.model]),
   // The session's own choice from the owner's list; the capability check then requires the flag.
   ...(agent.effort === undefined ? [] : ['--effort', agent.effort]),
-  ...(input.maxBudgetUsd === undefined ? [] : ['--max-budget-usd', String(input.maxBudgetUsd)]),
   ...agent.args,
   // Variadic, so it goes right before another option: the session's `request_secret` server, beside the owner's own.
   ...(input.mcpServer === undefined ? [] : ['--mcp-config', JSON.stringify({ mcpServers: {

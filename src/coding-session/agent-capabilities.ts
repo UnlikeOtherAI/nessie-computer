@@ -19,8 +19,7 @@ import type { CodingAgentName } from './types.js'
  * `--input-format`, `--output-format`, `--verbose`, `--replay-user-messages`,
  * `--session-id`, `--resume`, `--permission-prompts`, `--mcp-config` and
  * `--append-system-prompt`, then `--permission-mode`, `--allowedTools`,
- * `--disallowedTools`, `--model` and `--max-budget-usd` when the
- * configuration turns them on, `--model` and `--effort` when the session's
+ * `--disallowedTools` and `--model` when the configuration turns them on, `--model` and `--effort` when the session's
  * start chose them, and every flag in the owner's `args` (not
  * `--permission-prompt-tool`, the Agent SDK's own option, which no help lists).
  * For Codex it is the `app-server` subcommand, whose help's `Usage:` line must
@@ -145,11 +144,10 @@ const SAMPLE_ID = '00000000-0000-4000-8000-000000000000'
 
 type Requirement = { help: string; argv: string[] }
 
-const requirements = (agent: CodingAgentName, config: CodingAgentLaunch, maxBudgetUsd?: number): Requirement[] => {
+const requirements = (agent: CodingAgentName, config: CodingAgentLaunch): Requirement[] => {
   // The command's own prefix (`codex.js` after `node`) is not the CLI's to parse.
   const own = (argv: string[]): string[] => argv.slice(config.command.length - 1)
   if (agent === 'claude') {
-    const budget = maxBudgetUsd === undefined ? {} : { maxBudgetUsd }
     // The prompt tool is the Agent SDK's own option, which `--help` never lists; `--permission-prompts` names it.
     const listed = (argv: string[]): string[] => {
       const at = argv.indexOf(CLAUDE_PROMPT_TOOL_ARGUMENTS[0])
@@ -157,7 +155,7 @@ const requirements = (agent: CodingAgentName, config: CodingAgentLaunch, maxBudg
     }
     const mcpServer = { name: 'sample', command: 'sample', args: [] }
     return [false, true].map((resume) => ({
-      help: '', argv: listed(own(claudeArguments(config, { sessionId: SAMPLE_ID, resume, mcpServer, ...budget }))),
+      help: '', argv: listed(own(claudeArguments(config, { sessionId: SAMPLE_ID, resume, mcpServer }))),
     }))
   }
   // The reviewed stance becomes the thread's parameters, not flags; `codexPolicy` refuses one it cannot carry.
@@ -173,11 +171,10 @@ export const checkAgentCapabilities = (input: {
   agent: CodingAgentName
   config: CodingAgentLaunch
   capabilities: AgentCapabilities
-  maxBudgetUsd?: number
 }): CapabilityCheck => {
   const missing = new Set<string>()
   const unreadable = new Set<string>()
-  for (const requirement of requirements(input.agent, input.config, input.maxBudgetUsd)) {
+  for (const requirement of requirements(input.agent, input.config)) {
     const digest = input.capabilities[requirement.help]
     if (!digest) {
       unreadable.add(requirement.help || '--help')

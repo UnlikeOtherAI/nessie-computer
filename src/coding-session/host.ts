@@ -203,10 +203,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     else writer.schedule()
   }
 
-  // What the agent waits on its owner for. A change is written at once and announced like a status
-  // change; the time a turn spends waiting on its owner never counts against its turn limit.
+  // What the agent waits on its owner for. A change is written at once and announced like a status change.
   let requestWrites: Promise<unknown> = Promise.resolve()
-  let waitingSince: number | undefined
   // Whether the daemon says Nessie can put a prompt to the owner now; re-read every second.
   let ownerLease = await readOwnerRequestsLease(loaded.stateDir).catch(() => undefined)
   const reachable = () => !!ownerLease && !ownerLease.revoked && ownerLease.expiresAt > Date.now()
@@ -221,16 +219,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       if (await lock.stillOurs()) await writeSessionRequests(paths, list, answerKey.publicKey, requestWithdrawal)
       await markCodingSessionChanged(loaded.stateDir, meta.sessionId)
     }).catch((error: unknown) => log(`requests write failed: ${String(error)}`))
-    const waiting = list.some((request) => request.status === 'pending')
-    if (waiting) waitingSince ??= Date.now()
-    else if (waitingSince !== undefined) {
-      const waited = Date.now() - waitingSince
-      waitingSince = undefined
-      const startedAt = state.turnStartedAt
-      if (startedAt) update({ turnStartedAt: new Date(Date.parse(startedAt) + waited).toISOString() })
-    }
     // The session changed, so it leads the next inventory page.
-    if (waiting) update({})
+    if (list.some((request) => request.status === 'pending')) update({})
   }, await readSessionRequests(paths, true), reachable)
   const refreshOwnerLease = async (): Promise<boolean> => {
     const next = await readOwnerRequestsLease(loaded.stateDir).catch(() => undefined)
@@ -273,7 +263,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   let retiring = false
   let superseded = false
   /** An interrupt still waiting for its turn to end, and which turn that is. */
-  let pendingInterrupt: { at: number; turn: number; reason?: string } | undefined
+  let pendingInterrupt: { at: number; turn: number } | undefined
   const prepare = async (): Promise<AgentDriver> => {
     if (driver) return driver
     if (!await lock.stillOurs()) throw new AgentStartError('host_superseded')
@@ -310,7 +300,6 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     const agent: CodingAgentLaunch = { ...configured, command, ...choice }
     const check = terminal || process.platform === 'darwin' ? { ok: true as const } : await runCodingSelfCheck({
       agent: meta.agent, config: agent, cwd: folder, env, helpCacheFile: codingAgentHelpCache(loaded.stateDir),
-      ...(loaded.config.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: loaded.config.maxBudgetUsd }),
     })
     if (!check.ok) {
       const named = check.missing?.slice(0, 10).join(', ')
@@ -346,7 +335,6 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       personalAuthority: meta.personalAuthority,
       agent, control, env, folder, paths, projector: context.projector, log, emit, update, state: () => state,
       stillOwner: lock.stillOurs,
-      ...(loaded.config.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: loaded.config.maxBudgetUsd }),
     }
     driver = terminal ? createTerminalDriver(driverContext)
       : meta.agent === 'claude' ? createClaudeDriver(driverContext) : createCodexDriver(driverContext)
@@ -466,36 +454,28 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   }, HOST_HEARTBEAT_MS)
 
   // Checked between requests, never beside one, so ending an idle agent cannot race a follow-up.
-  // A turn past maxTurnMinutes is interrupted. Any interrupt whose turn has
-  // still not ended a grace later (30 s, or the turn limit when that is
-  // shorter) ends the agent process instead â€” an agent that ignores it, or a
-  // message the CLI dropped, never keeps a session working â€” and the session
-  // stays resumable. A terminal has no turns: it starts none, so neither
-  // limit applies, and it ends when its program exits or the session closes.
-  const enforceLimits = async (): Promise<void> => {
+  // A turn is never interrupted for its length. An interrupt the person asked
+  // for whose turn has still not ended 30 s later ends the agent process
+  // instead — an agent that ignores it, or a message the CLI dropped, never
+  // keeps a session working — and the session stays resumable. An agent
+  // process with no turn running is ended after `idleMinutes`. A terminal
+  // starts no turns, so neither applies: it ends when its program exits or
+  // the session closes.
+  const superviseAgent = async (): Promise<void> => {
     const now = Date.now()
-    const limitMs = loaded.config.maxTurnMinutes === null ? Infinity : loaded.config.maxTurnMinutes * 60_000
     if (pendingInterrupt) {
       // A new turn is not the one interrupted; a follow-up folded into that one is.
       if (!driver?.busy() || state.turn !== pendingInterrupt.turn) {
         pendingInterrupt = undefined
-      } else if (now - pendingInterrupt.at > Math.min(INTERRUPT_GRACE_MS, limitMs)) {
-        const { reason } = pendingInterrupt
+      } else if (now - pendingInterrupt.at > INTERRUPT_GRACE_MS) {
         pendingInterrupt = undefined
-        emit({ kind: 'system', subtype: 'interrupt_ignored', ...(reason ? { reason } : {}) })
+        emit({ kind: 'system', subtype: 'interrupt_ignored' })
         await driver.endIdle()
-        update({ status: 'interrupted', reason, turnStartedAt: undefined })
+        update({ status: 'interrupted', reason: undefined, turnStartedAt: undefined })
       }
       return
     }
-    if (driver?.busy() && state.turnStartedAt && waitingSince === undefined
-      && now - Date.parse(state.turnStartedAt) > limitMs) {
-      emit({ kind: 'system', subtype: 'limit', reason: 'max_turn_minutes' })
-      update({ turnStartedAt: undefined })
-      pendingInterrupt = { at: now, turn: state.turn, reason: 'max_turn_minutes' }
-      await driver.interrupt('max_turn_minutes')
-    } else if (driver?.running() && !driver.busy()
-      && now - Date.parse(state.updatedAt) > loaded.config.idleMinutes * 60_000) {
+    if (driver?.running() && !driver.busy() && now - Date.parse(state.updatedAt) > loaded.config.idleMinutes * 60_000) {
       log('ending the idle agent')
       await driver.endIdle()
     }
@@ -526,7 +506,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       if (state.status === 'closed' || superseded) break
       if (retiring && !driver?.busy()) break
       if (requests.length === 0 && !driver?.running() && !driver?.busy()) break
-      if (requests.length === 0) await enforceLimits()
+      if (requests.length === 0) await superviseAgent()
       await delay(POLL_MS)
     }
     if (retiring && driver?.running()) await driver.endIdle()

@@ -55,7 +55,7 @@ test('Claude Code 2.1.280 offers every flag the adapter passes, the optional one
   const full = agent({
     permissionMode: 'acceptEdits', allowedTools: ['Bash(git *)'], disallowedTools: ['WebFetch'], model: 'haiku', args: ['--effort', 'high'],
   })
-  assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: full, capabilities: { '': CLAUDE }, maxBudgetUsd: 2 }), { ok: true })
+  assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: full, capabilities: { '': CLAUDE } }), { ok: true })
 })
 
 test('a session that chose an effort needs a Claude Code that takes --effort; one that chose none does not', () => {
@@ -73,12 +73,9 @@ test('a flag the CLI does not list refuses the start as agent_outdated, naming w
   assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: agent(), capabilities: { '': OLDER } }), {
     ok: false, reason: 'agent_outdated', missing: ['--permission-prompts'],
   })
-  // An optional flag is required only once the configuration turns it on.
+  // No turn is given a spending cap, so a Claude Code without --max-budget-usd starts like any other.
   const withoutBudget: AgentCapabilities = { '': { ...CLAUDE, flags: CLAUDE.flags.filter((flag) => flag !== '--max-budget-usd') } }
   assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: agent(), capabilities: withoutBudget }), { ok: true })
-  assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: agent(), capabilities: withoutBudget, maxBudgetUsd: 5 }), {
-    ok: false, reason: 'agent_outdated', missing: ['--max-budget-usd'],
-  })
   assert.deepEqual(checkAgentCapabilities({ agent: 'claude', config: agent({ args: ['--frobnicate=on'] }), capabilities: { '': CLAUDE } }), {
     ok: false, reason: 'agent_outdated', missing: ['--frobnicate'],
   })

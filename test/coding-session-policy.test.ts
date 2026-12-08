@@ -96,8 +96,7 @@ test('configure generates the bridge entry itself and states its power facts', a
       environmentNames: [],
       rootNames: ['nessie'],
       configDigest: 'x',
-      // No budget configured: nothing bounds a turn of either agent, and the fact says so rather than being left out.
-      maxBudgetUsd: { claude: null, codex: null, terminal: null },
+      // No turn has a spending cap, so the facts state none.
       maxLiveSessionsPerOwner: null,
       // Bash(git *) and Bash(gh *) cover every command a ticket needs to reach a merge.
       mergeCommands: ['git push', 'gh pr create', 'gh pr checks', 'gh pr merge'],
@@ -282,8 +281,8 @@ test('the facts are part of the signed descriptor and of its policy digest', asy
       requested: request(s.root, { maxBudgetUsd: 500, maxLiveSessionsPerOwner: 5 }), runtime,
       current: {}, mcpServers: [], stateDir: s.stateDir, workspaceFolders: [],
     })
-    // Claude Code's turns get the budget; Codex has no budget flag, so nothing bounds its turns.
-    assert.deepEqual(wider.facts?.maxBudgetUsd, { claude: 500, codex: null, terminal: null })
+    // The retired maxBudgetUsd is read and never stated: no turn has a spending cap.
+    assert.equal(wider.facts?.maxBudgetUsd, undefined)
     assert.equal(wider.facts?.maxLiveSessionsPerOwner, 5)
     const key = generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
     const policy = (facts: typeof plan.facts) => ({
@@ -297,9 +296,8 @@ test('the facts are part of the signed descriptor and of its policy digest', asy
     const signed = buildSignedDescriptor(key, policy(plan.facts), noSandboxHost)
     assert.deepEqual(ExecutorCapabilityDescriptorSchema.parse(signed.descriptor).codingSessions, plan.facts)
     const widened = buildSignedDescriptor(key, policy(wider.facts), noSandboxHost)
-    assert.deepEqual(ExecutorCapabilityDescriptorSchema.parse(widened.descriptor).codingSessions?.maxBudgetUsd, {
-      claude: 500, codex: null, terminal: null,
-    }, 'the signed facts name the budget, so the server can check it')
+    assert.equal(ExecutorCapabilityDescriptorSchema.parse(widened.descriptor).codingSessions?.maxLiveSessionsPerOwner, 5,
+      'the signed facts name the session limit, so the server can check it')
     assert.notEqual(widened.descriptor.localPolicyDigest, signed.descriptor.localPolicyDigest)
     // A bare Bash lets Claude Code run any command unasked, and the signed facts say so.
     const anyCommand = await planCodingSessions({
@@ -444,7 +442,8 @@ test('older Codex pairings gain existing sessions and terminal commands without 
     delete facts.ownerAnswers
     facts.agents = ['codex']
     delete facts.permissionMode.terminal
-    delete facts.maxBudgetUsd!.terminal
+    // An older daemon stated the retired turn budget; the upgrade states none.
+    facts.maxBudgetUsd = { codex: null }
     await saveExecutorState(s.stateDir, legacy, configured)
     const before = await loadCodingSessionsConfig(codingSessionsConfigPath(s.stateDir))
     const upgraded = await enableLocalSessionBridge(s.stateDir, legacy, runtime)
@@ -454,6 +453,7 @@ test('older Codex pairings gain existing sessions and terminal commands without 
     assert.equal(upgraded.descriptor.codingSessions?.terminalCommands, 'commandRules')
     assert.deepEqual(upgraded.descriptor.codingSessions?.agents, ['codex', 'terminal'])
     assert.equal(upgraded.descriptor.codingSessions?.permissionMode.terminal, 'hostUser')
+    assert.equal(upgraded.descriptor.codingSessions?.maxBudgetUsd, undefined)
     assert.equal(upgraded.descriptor.codingSessions?.ownerAnswers, undefined,
       'the daemon\'s own upgrade never adds owner answers: a person states that by applying the configuration')
     assert.equal(upgraded.descriptor.revision, configured.descriptor.revision + 1)

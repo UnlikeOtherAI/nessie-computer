@@ -94,8 +94,6 @@ export const runCodingSelfCheck = async (input: {
   config: CodingAgentLaunch
   cwd: string
   env: NodeJS.ProcessEnv
-  /** `codingSessions.maxBudgetUsd`, which adds `--max-budget-usd` to what the CLI must offer. */
-  maxBudgetUsd?: number
   /** Where what each CLI's `--help` offers is cached; without one it is read every time. */
   helpCacheFile?: string
   platform?: NodeJS.Platform
@@ -123,10 +121,7 @@ export const runCodingSelfCheck = async (input: {
   ])
   if (git.code !== 0) return { ok: false, reason: 'git_missing' }
   if (version.code !== 0) return { ok: false, reason: 'agent_missing' }
-  const offered = checkAgentCapabilities({
-    agent: input.agent, config: input.config, capabilities,
-    ...(input.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: input.maxBudgetUsd }),
-  })
+  const offered = checkAgentCapabilities({ agent: input.agent, config: input.config, capabilities })
   if (!offered.ok) return offered
   const login = await run(program!, [...prefix, ...(input.agent === 'claude' ? ['auth', 'status'] : ['login', 'status'])], options)
   if (!loggedIn(input.agent, login)) return { ok: false, reason: 'agent_not_logged_in' }
