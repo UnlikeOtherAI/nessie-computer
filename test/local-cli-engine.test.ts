@@ -217,3 +217,36 @@ test('Codex: a notice item is not a tool, a tool item ends the turn incomplete',
     { type: 'agent_message', text: 'done' }]), (error: unknown) =>
     error instanceof LocalCliEngineError && error.code === 'inference_incomplete')
 })
+
+test('Codex streams incremental item.updated deltas without duplicating on item.completed', async () => {
+  const control = createCodingProcessControl(process.platform, { packaged: false })
+  const events: Array<[number, unknown]> = [
+    [0, { type: 'thread.started' }],
+    [0, { type: 'item.updated', item: { id: 'msg-1', type: 'agent_message', text: 'Hello' } }],
+    [20, { type: 'item.updated', item: { id: 'msg-1', type: 'agent_message', text: 'Hello world' } }],
+    [20, { type: 'item.completed', item: { id: 'msg-1', type: 'agent_message', text: 'Hello world!' } }],
+    [0, { type: 'turn.completed', usage: { input_tokens: 4, output_tokens: 3 } }],
+  ]
+  let detectCalls = 0
+  const initialDetection = { ...detection(), engine: 'codex' as const }
+  const backend = createLocalCliEngineBackend({
+    engine: 'codex', profileId: null, name: null,
+    detect: async () => { detectCalls += 1; return initialDetection },
+  }, {
+    initialDetection,
+    run: fakeRun(),
+    control: () => ({
+      ...control,
+      spawnAgent: (_program, _args, options) => spawn(process.execPath, ['-e', claudeFixture(events)],
+        { ...options, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }),
+    }),
+  })
+  const attempt = await attemptFor(backend as ReturnType<typeof setUp>['backend'], { tools: [] })
+  const chunks: string[] = []
+  for await (const event of backend.stream({ attempt, origin: 'x', signal: new AbortController().signal, think: false })) {
+    if (event.text) chunks.push(event.text)
+  }
+  assert.equal(chunks.join(''), 'Hello world!')
+  assert.ok(chunks.length >= 2, 'text streamed incrementally across item.updated and item.completed')
+  assert.equal(detectCalls, 0, 'initialDetection avoided a duplicate detect() call')
+})

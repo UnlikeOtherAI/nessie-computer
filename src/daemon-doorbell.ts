@@ -30,16 +30,18 @@ import type { ExecutorLocalState } from './state-store.js'
 
 const FIRST_RETRY_MS = 1_000
 const LAST_RETRY_MS = 60_000
+const CONNECT_TIMEOUT_MS = 10_000
 /** After this many attempts without a single `ready`, the server most likely has no doorbell at all. */
 const NEVER_READY_ATTEMPTS = 5
 const NEVER_READY_RETRY_MS = 5 * 60_000
 /** Three missed beats: the socket is half-open. */
 const SILENCE_MS = 3 * EXECUTOR_DAEMON_SOCKET_BEAT_SECONDS * 1_000
+const DOORBELL_REFUSED_CODE = 4401
 
 export type DoorbellSocketLike = {
   close: (code: number, reason: string) => void
   send: (data: string) => void
-  listen: (handlers: { open: () => void; message: (data: unknown) => void; close: () => void }) => void
+  listen: (handlers: { open: () => void; message: (data: unknown) => void; close: (code?: number) => void }) => void
 }
 
 export type DoorbellState = Pick<ExecutorLocalState, 'apiBaseUrl' | 'executorId' | 'machinePrivateKey' | 'connectionEpoch'>
@@ -52,7 +54,7 @@ const openWebSocket = (url: string): DoorbellSocketLike => {
     listen: (handlers) => {
       socket.addEventListener('open', () => handlers.open())
       socket.addEventListener('message', (event) => handlers.message(event.data))
-      socket.addEventListener('close', () => handlers.close())
+      socket.addEventListener('close', (event) => handlers.close(event.code))
       // A refused upgrade or a network error is followed by `close`, which is where it is handled.
       socket.addEventListener('error', () => undefined)
     },
@@ -93,6 +95,7 @@ export class ExecutorDaemonDoorbell {
   #everReady = false
   #failures = 0
   #retry: NodeJS.Timeout | null = null
+  #handshake: NodeJS.Timeout | null = null
   #silence: NodeJS.Timeout | null = null
   #stopped = true
 
@@ -107,11 +110,15 @@ export class ExecutorDaemonDoorbell {
     onWake: (topics: ExecutorDaemonWakeTopic[]) => void
     /** The socket closed or never opened: poll at the one-second cadence again. */
     onDown: () => void
+    /** The server refused the connect epoch (4401); the daemon can heartbeat/reclaim at once. */
+    onRefused?: () => void
     open?: (url: string) => DoorbellSocketLike
     /** Jitter in [0, 1); fixed in tests. */
     random?: () => number
     /** How long an open socket may carry no frame; three beats unless a test says otherwise. */
     silenceMs?: number
+    /** How long an opening socket may wait before `ready`. */
+    connectTimeoutMs?: number
   }) {}
 
   get ready(): boolean { return this.#ready }
@@ -140,6 +147,7 @@ export class ExecutorDaemonDoorbell {
   }
 
   private drop(): void {
+    this.clearHandshake()
     this.hush()
     const socket = this.#socket
     this.#socket = null
@@ -162,6 +170,14 @@ export class ExecutorDaemonDoorbell {
       return
     }
     this.#socket = socket
+    this.clearHandshake()
+    this.#handshake = setTimeout(() => {
+      this.#handshake = null
+      if (socket !== this.#socket || this.#ready) return
+      this.closed(socket)
+      try { socket.close(4000, 'Connect timed out.') } catch { /* already closing */ }
+    }, this.options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS)
+    this.#handshake.unref()
     let signedEpoch = ''
     socket.listen({
       // Signed when the socket opens, so its observedAt is fresh however long the handshake took.
@@ -171,10 +187,13 @@ export class ExecutorDaemonDoorbell {
           const connect = doorbellConnect(this.options.state())
           signedEpoch = connect.connectionEpoch
           socket.send(JSON.stringify(connect))
-        } catch { socket.close(1000, 'No live connection.') }
+        } catch {
+          this.closed(socket)
+          try { socket.close(1000, 'No live connection.') } catch { /* already closing */ }
+        }
       },
       message: (data) => this.receive(socket, data, signedEpoch),
-      close: () => this.closed(socket),
+      close: (code) => this.closed(socket, code),
     })
   }
 
@@ -188,6 +207,7 @@ export class ExecutorDaemonDoorbell {
     if (!parsed.success) return
     const frame = parsed.data
     if (frame.type === 'ready' && signedEpoch) {
+      this.clearHandshake()
       this.#ready = true
       this.#everReady = true
       this.#failures = 0
@@ -211,19 +231,26 @@ export class ExecutorDaemonDoorbell {
     this.#silence.unref()
   }
 
+  private clearHandshake(): void {
+    if (this.#handshake) clearTimeout(this.#handshake)
+    this.#handshake = null
+  }
+
   private hush(): void {
     if (this.#silence) clearTimeout(this.#silence)
     this.#silence = null
   }
 
-  private closed(socket: DoorbellSocketLike): void {
+  private closed(socket: DoorbellSocketLike, code?: number): void {
     if (socket !== this.#socket) return
+    this.clearHandshake()
     this.hush()
     this.#socket = null
     if (this.#ready) {
       this.#ready = false
       this.options.onDown()
     }
+    if (code === DOORBELL_REFUSED_CODE) this.options.onRefused?.()
     this.#failures += 1
     this.scheduleRetry()
   }

@@ -44,6 +44,9 @@ const RETRY_UNSUPPORTED_MS = 60 * 60_000
 /** How often a sign-in or sign-out, which no file announces, is noticed. */
 const DETECT_MS = 60_000
 const WATCH_MS = 1_500
+/** Bounded backoff after a live CLI host socket is refused, instead of waiting 60 s for DETECT_MS. */
+const REFUSED_RETRY_INITIAL_MS = 1_500
+const REFUSED_RETRY_MAX_MS = 30_000
 
 export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorLocalState, options: {
   accountsRoot?: string
@@ -71,6 +74,23 @@ export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorL
   let written = '[]'
   let fingerprint = ''
   let stopped = false
+  let refusedRetryMs = REFUSED_RETRY_INITIAL_MS
+  let refusedTimer: NodeJS.Timeout | null = null
+
+  const clearRefusedTimer = (): void => {
+    if (refusedTimer) clearTimeout(refusedTimer)
+    refusedTimer = null
+  }
+  const scheduleRefusedReconcile = (): void => {
+    if (stopped || refusedTimer) return
+    const delayMs = Math.round(refusedRetryMs * (0.8 + Math.random() * 0.4))
+    refusedRetryMs = Math.min(refusedRetryMs * 2, REFUSED_RETRY_MAX_MS)
+    refusedTimer = setTimeout(() => {
+      refusedTimer = null
+      if (!stopped) void reconcile().catch(() => undefined)
+    }, delayMs)
+    refusedTimer.unref()
+  }
 
   const close = async (name: string): Promise<void> => {
     const entry = entries.get(name)
@@ -79,7 +99,9 @@ export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorL
     await entry?.session?.stop()
   }
 
-  const open = async (key: LocalCliEngineKey, account: LocalCliAccount | undefined): Promise<'yes' | 'not_yet'> => {
+  const open = async (
+    key: LocalCliEngineKey, account: LocalCliAccount | undefined, initialDetection?: LocalCliDetection,
+  ): Promise<'yes' | 'not_yet'> => {
     // A team the Windows service runs is under the service's account, which has no sign-in of the owner's.
     if (await (options.underService ?? (() => runsUnderWindowsService({ received: process.env })))()) return 'not_yet'
     const registration: LocalCliRegistration = await register(state, key.engine, key.profileId, true)
@@ -89,12 +111,20 @@ export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorL
     }
     const backend = createLocalCliEngineBackend({ ...key, name: account?.name ?? null,
       detect: async () => (await detectLocalCliEngines({ accounts: [], accountsRoot, only: key }))[0]!,
-    }, { sessions: { refused: (sessionId) => gate?.refused(sessionId) ?? false } })
+    }, {
+      sessions: { refused: (sessionId) => gate?.refused(sessionId) ?? false },
+      ...(initialDetection ? { initialDetection } : {}),
+    })
     const session = await connect({ stateDir, state, engine: key.engine, profileId: key.profileId,
       host: registration, backend, isPaused: () => draining })
     const name = localCliEngineKey(key)
     entries.set(name, { key, session, stopRuns: backend.stopRuns })
-    void session.refused.then(() => { if (entries.get(name)?.session === session) void close(name) })
+    void session.connected.then(() => { refusedRetryMs = REFUSED_RETRY_INITIAL_MS })
+    void session.refused.then(() => {
+      if (entries.get(name)?.session === session) {
+        void close(name).then(() => scheduleRefusedReconcile())
+      }
+    })
     return 'yes'
   }
 
@@ -107,13 +137,13 @@ export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorL
     const accounts = await readLocalCliAccounts(accountsRoot).catch(() => [])
     const off = await readLocalCliSwitchedOff(stateDir).catch(() => new Set<string>())
     const found = await (options.detect ?? (() => detectLocalCliEngines({ accounts, accountsRoot })))()
-    const wanted = new Map<string, LocalCliEngineKey>()
+    const wanted = new Map<string, { key: LocalCliEngineKey; detection: LocalCliDetection }>()
     const why = new Map<string, LocalCliWithdrawReason>()
     for (const row of found) {
       const name = localCliEngineKey(row)
       const reason = off.has(name) ? 'switched_off' : !row.installed ? 'not_installed' : !row.signedIn ? 'signed_out' : null
       if (reason) why.set(name, reason)
-      else wanted.set(name, { engine: row.engine, profileId: row.profileId })
+      else wanted.set(name, { key: { engine: row.engine, profileId: row.profileId }, detection: row })
     }
     for (const name of [...offered.keys()]) {
       if (wanted.has(name)) continue
@@ -125,11 +155,11 @@ export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorL
       })
       offered.delete(name)
     }
-    for (const [name, key] of wanted) {
+    for (const [name, { key, detection }] of wanted) {
       if (entries.has(name)) continue
       if (offered.get(name) === 'not_yet' && Date.now() - unsupportedAt < RETRY_UNSUPPORTED_MS) continue
       try {
-        offered.set(name, await open(key, accounts.find((account) => account.id === key.profileId)))
+        offered.set(name, await open(key, accounts.find((account) => account.id === key.profileId), detection))
       } catch (error) {
         offered.set(name, 'not_yet')
         log(`${name} was not offered: ${error instanceof Error ? error.message : String(error)}`)
@@ -182,11 +212,21 @@ export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorL
   return {
     reconcile,
     heartbeat: async () => {
-      if (Date.now() - checkedAt >= DETECT_MS
-        || Date.now() - unsupportedAt >= RETRY_UNSUPPORTED_MS && [...offered.values()].includes('not_yet')) {
-        await reconcile().catch(() => undefined)
+      const needsReconcile = Date.now() - checkedAt >= DETECT_MS
+        || Date.now() - unsupportedAt >= RETRY_UNSUPPORTED_MS && [...offered.values()].includes('not_yet')
+      // Send active heartbeats immediately without waiting on periodic CLI detection probes.
+      const activeHeartbeats = Promise.all(
+        [...entries.values()].map((entry) => entry.session?.heartbeat().catch(() => undefined)),
+      )
+      if (needsReconcile) {
+        const before = new Set(entries.keys())
+        await Promise.all([activeHeartbeats, reconcile().catch(() => undefined)])
+        await Promise.all([...entries.entries()]
+          .filter(([name]) => !before.has(name))
+          .map(([, entry]) => entry.session?.heartbeat().catch(() => undefined)))
+      } else {
+        await activeHeartbeats
       }
-      await Promise.all([...entries.values()].map((entry) => entry.session?.heartbeat().catch(() => undefined)))
     },
     drain: async () => {
       draining = true
@@ -201,6 +241,7 @@ export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorL
     setSessionGate: (next) => { gate = next },
     stop: async () => {
       stopped = true
+      clearRefusedTimer()
       if (watcher) clearInterval(watcher)
       await chain
       for (const name of [...entries.keys()]) await close(name)

@@ -33,17 +33,20 @@ export const createLocalModelServerBackend = (
   const ollamaAt = (origin: string) =>
     createOllamaBackend(origin, options.ollamaFetch ? { fetchImpl: options.ollamaFetch } : {})
   const openai = createLocalOpenAiBackend(readConfig, options.openAiFetch ?? localOpenAiFetch)
-  const current = async (): Promise<LocalInferenceBackend> => {
+  const networkOpenAi = createLocalOpenAiBackend(readConfig, options.openAiFetch ?? inferenceNetworkFetch)
+  const current = async (knownOpenAi = false): Promise<LocalInferenceBackend> => {
     const config = await readConfig()
     if (!config) return ollamaAt(DEFAULT_OLLAMA_ORIGIN)
-    if (config.networkServiceConfirmed) {
-      return createLocalOpenAiBackend(async () => config, options.openAiFetch ?? inferenceNetworkFetch)
-    }
+    if (config.networkServiceConfirmed) return networkOpenAi
+    if (knownOpenAi) return openai
     return await localModelServerKind(config, ollamaFetch) === 'ollama'
       ? ollamaAt(localModelServerOrigin(config)) : openai
   }
   return {
     observe: async () => (await current()).observe(),
-    stream: async function* (input) { yield* (await current()).stream(input) },
+    stream: async function* (input) {
+      const knownOpenAi = input.verifiedModel?.identitySource === 'owner_configuration'
+      yield* (await current(knownOpenAi)).stream(input)
+    },
   }
 }

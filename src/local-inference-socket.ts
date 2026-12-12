@@ -1,18 +1,21 @@
+import type { KeyObject } from 'node:crypto'
 import { WebSocket } from 'undici'
 import {
-  LOCAL_INFERENCE_PROTOCOL_VERSION, LOCAL_INFERENCE_SOCKET_PURPOSE, LOCAL_INFERENCE_SOCKET_REFUSED,
-  LOCAL_INFERENCE_SOCKET_REPLACED, LocalInferenceServerSocketMessageSchema, type LocalInferenceEnvelopePurpose,
-  type LocalInferenceServerSocketMessage, type LocalInferenceSocketRequestKind,
+  LOCAL_INFERENCE_PROTOCOL_VERSION, LOCAL_INFERENCE_SOCKET_BEAT_HEADER, LOCAL_INFERENCE_SOCKET_PURPOSE,
+  LOCAL_INFERENCE_SOCKET_REFUSED, LOCAL_INFERENCE_SOCKET_REPLACED, LocalInferenceServerSocketMessageSchema,
+  type LocalInferenceEnvelopePurpose, type LocalInferenceServerSocketMessage, type LocalInferenceSocketRequestKind,
 } from '@nessie/executor-protocol'
 import {
-  LOCAL_INFERENCE_SOCKET_PATH, localInferenceSocketSignedBody, signLocalInferenceEnvelope,
+  LOCAL_INFERENCE_SOCKET_PATH, localInferenceSocketSignedBody, parseLocalInferencePrivateKey,
+  signLocalInferenceEnvelope,
 } from '@nessie/local-inference-host'
 
 import { LocalInferenceApiError, localInferenceApiUrl, type LocalInferenceHostTransport } from './local-inference-api.js'
 import type { LocalInferenceHostIdentity } from './local-inference-host.js'
 
 const REQUEST_TIMEOUT_MS = 25_000
-const FIRST_RETRY_MS = 1_000
+const CONNECT_TIMEOUT_MS = 10_000
+const FIRST_RETRY_MS = 250
 const LAST_RETRY_MS = 30_000
 
 /** The part of a WebSocket this client uses; undici's standard client in production. */
@@ -26,7 +29,7 @@ export type LocalInferenceSocketPush = Extract<LocalInferenceServerSocketMessage
 type Pending = { reject: (error: Error) => void; resolve: (data: unknown) => void; timer: NodeJS.Timeout }
 
 const openWebSocket = (target: string): LocalInferenceSocketLike => {
-  const socket = new WebSocket(target)
+  const socket = new WebSocket(target, { headers: { [LOCAL_INFERENCE_SOCKET_BEAT_HEADER]: '1' } })
   return {
     get readyState() { return socket.readyState },
     send: (data) => { socket.send(data) },
@@ -49,11 +52,15 @@ const parseJson = (data: string): unknown => { try { return JSON.parse(data) } c
 export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
   #socket: LocalInferenceSocketLike | null = null
   #connectionId: string | null = null
+  #privateKey: KeyObject | string
   #pending = new Map<number, Pending>()
   #sequences = new Map<LocalInferenceEnvelopePurpose, number>()
   #nextId = 1
   #retryMs = FIRST_RETRY_MS
   #retry: NodeJS.Timeout | null = null
+  #handshake: NodeJS.Timeout | null = null
+  #silence: NodeJS.Timeout | null = null
+  #silenceMs: number | null = null
   #stopped = false
 
   constructor(private readonly options: {
@@ -65,7 +72,16 @@ export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
     onRefused?: () => void
     open?: (url: string) => LocalInferenceSocketLike
     requestTimeoutMs?: number
-  }) {}
+    connectTimeoutMs?: number
+    /** Override the server-negotiated three-beat silence window (for tests). */
+    silenceMs?: number
+  }) {
+    try {
+      this.#privateKey = parseLocalInferencePrivateKey(options.identity.machinePrivateKey)
+    } catch {
+      this.#privateKey = options.identity.machinePrivateKey
+    }
+  }
 
   get ready(): boolean { return this.#connectionId !== null }
   start(): void { void this.connect() }
@@ -90,7 +106,12 @@ export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
   frame: LocalInferenceHostTransport['frame'] = (frame) => {
     const socket = this.#socket
     if (!socket || this.#connectionId === null || socket.readyState !== 1) return
-    socket.send(JSON.stringify({ type: 'frame', frame, envelope: this.sign(LOCAL_INFERENCE_SOCKET_PURPOSE.frame, frame) }))
+    try {
+      socket.send(JSON.stringify({ type: 'frame', frame, envelope: this.sign(LOCAL_INFERENCE_SOCKET_PURPOSE.frame, frame) }))
+    } catch {
+      this.closed(socket, 1006)
+      try { socket.close(4000, 'Frame write failed.') } catch { /* already closing */ }
+    }
   }
 
   private request<T>(kind: LocalInferenceSocketRequestKind, body: unknown): Promise<T> {
@@ -104,11 +125,25 @@ export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
       const timer = setTimeout(() => {
         this.#pending.delete(id)
         reject(new LocalInferenceApiError('LOCAL_INFERENCE_API_TIMEOUT'))
-        // An unanswered request is the sign of a dead connection: start again.
-        if (this.#socket === socket) socket.close(4000, 'Request timed out.')
+        // An unanswered request is the sign of a half-open or dead connection:
+        // detach immediately so reconnect does not wait for a dead peer's close event.
+        if (this.#socket === socket) {
+          this.closed(socket, 4000)
+          try { socket.close(4000, 'Request timed out.') } catch { /* already closing */ }
+        }
       }, this.options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS)
       this.#pending.set(id, { reject, resolve: resolve as (data: unknown) => void, timer })
-      socket.send(JSON.stringify({ type: 'request', id, kind, body, envelope }))
+      try {
+        socket.send(JSON.stringify({ type: 'request', id, kind, body, envelope }))
+      } catch {
+        this.#pending.delete(id)
+        clearTimeout(timer)
+        reject(new LocalInferenceApiError('LOCAL_INFERENCE_API_UNREACHABLE'))
+        if (this.#socket === socket) {
+          this.closed(socket, 1006)
+          try { socket.close(4000, 'Request write failed.') } catch { /* already closing */ }
+        }
+      }
     })
   }
 
@@ -125,7 +160,8 @@ export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
           ? {} : { executorConnectionEpoch: identity.executorConnectionEpoch }),
         protocolVersion: LOCAL_INFERENCE_PROTOCOL_VERSION, purpose, sentAt: new Date().toISOString(), sequence,
       },
-      machinePrivateKey: identity.machinePrivateKey,
+      machinePrivateKey: this.#privateKey,
+      skipSchemaValidation: typeof this.#privateKey !== 'string',
     })
   }
 
@@ -150,9 +186,24 @@ export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
     let socket: LocalInferenceSocketLike
     try { socket = (this.options.open ?? openWebSocket)(url.toString()) } catch { this.scheduleRetry(); return }
     this.#socket = socket
+    this.clearHandshake()
+    this.#handshake = setTimeout(() => {
+      this.#handshake = null
+      if (socket !== this.#socket || this.#connectionId !== null) return
+      // Half-open TCP SYN or stalled upgrade/connect reply: abandon and retry.
+      this.closed(socket, 4000)
+      try { socket.close(4000, 'Connect timed out.') } catch { /* already closing */ }
+    }, this.options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS)
+    this.#handshake.unref()
     socket.listen({
       open: () => {
-        socket.send(JSON.stringify({ type: 'connect', challenge, envelope: this.sign('claim', { challenge }, null) }))
+        if (socket !== this.#socket) return
+        try {
+          socket.send(JSON.stringify({ type: 'connect', challenge, envelope: this.sign('claim', { challenge }, null) }))
+        } catch {
+          this.closed(socket, 1006)
+          try { socket.close(4000, 'Connect write failed.') } catch { /* already closing */ }
+        }
       },
       message: (data) => this.receive(socket, data),
       close: (code) => this.closed(socket, code),
@@ -161,13 +212,25 @@ export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
 
   private receive(socket: LocalInferenceSocketLike, data: unknown): void {
     if (socket !== this.#socket || typeof data !== 'string') return
+    if (this.#connectionId !== null && this.#silenceMs !== null) this.listenForBeats(socket)
     const parsed = LocalInferenceServerSocketMessageSchema.safeParse(parseJson(data))
-    if (!parsed.success) { socket.close(4400, 'Malformed message.'); return }
+    if (!parsed.success) {
+      this.closed(socket, 4400)
+      try { socket.close(4400, 'Malformed message.') } catch { /* already closing */ }
+      return
+    }
     const message = parsed.data
     if (message.type === 'connected') {
+      this.clearHandshake()
       this.#connectionId = message.connectionId
       this.#retryMs = FIRST_RETRY_MS
+      this.#silenceMs = message.beatSeconds !== undefined
+        ? (this.options.silenceMs ?? 3 * message.beatSeconds * 1_000)
+        : null
+      if (this.#silenceMs !== null) this.listenForBeats(socket)
       this.options.onReady?.()
+    } else if (message.type === 'beat') {
+      return
     } else if (message.type === 'response' || message.type === 'error') {
       const pending = this.#pending.get(message.id)
       if (!pending) return
@@ -178,6 +241,28 @@ export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
     } else this.options.onPush(message)
   }
 
+  private listenForBeats(socket: LocalInferenceSocketLike): void {
+    this.hush()
+    if (this.#silenceMs === null) return
+    this.#silence = setTimeout(() => {
+      this.#silence = null
+      if (socket !== this.#socket) return
+      this.closed(socket, 4000)
+      try { socket.close(4000, 'No beat from the server.') } catch { /* already closing */ }
+    }, this.#silenceMs)
+    this.#silence.unref()
+  }
+
+  private clearHandshake(): void {
+    if (this.#handshake) clearTimeout(this.#handshake)
+    this.#handshake = null
+  }
+
+  private hush(): void {
+    if (this.#silence) clearTimeout(this.#silence)
+    this.#silence = null
+  }
+
   private closed(socket: LocalInferenceSocketLike, code: number): void {
     if (socket !== this.#socket) return
     this.dropped('LOCAL_INFERENCE_API_UNREACHABLE')
@@ -186,6 +271,9 @@ export class LocalInferenceHostSocket implements LocalInferenceHostTransport {
   }
 
   private dropped(code: string): void {
+    this.clearHandshake()
+    this.hush()
+    this.#silenceMs = null
     this.#socket = null
     this.#connectionId = null
     for (const pending of this.#pending.values()) {

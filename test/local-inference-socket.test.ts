@@ -218,3 +218,94 @@ test('a rate-limited challenge is retried after the longest step, never taken as
   assert.equal(challenges, 2)
   assert.equal(refused, false, 'being told to slow down is not a refusal of the host\'s authority')
 })
+
+test('negotiated beats detect a half-open host socket and reconnect even when close never fires', async () => {
+  const { LocalInferenceHostSocket } = await import('../src/local-inference-socket.js')
+  const keys = machineKeys()
+  type Handlers = Parameters<LocalInferenceSocketLike['listen']>[0]
+  const opened: Array<{ handlers: Handlers; closed: number[]; sent: unknown[] }> = []
+  const socket = new LocalInferenceHostSocket({
+    apiBaseUrl: 'https://nessie.test',
+    identity: { connectionEpoch: '1', hostId: HOST_ID, machinePrivateKey: keys.privateKey, organizationId: ORG_ID },
+    challenge: async () => 'c'.repeat(43),
+    onPush: () => undefined,
+    silenceMs: 80,
+    open: () => {
+      const entry = { handlers: undefined as unknown as Handlers, closed: [] as number[], sent: [] as unknown[] }
+      opened.push(entry)
+      const like: LocalInferenceSocketLike = {
+        readyState: 1,
+        send: (data) => {
+          const parsed = JSON.parse(data) as { type: string }
+          entry.sent.push(parsed)
+          if (parsed.type === 'connect') {
+            queueMicrotask(() => entry.handlers.message(JSON.stringify({
+              type: 'connected', connectionId: randomUUID(), connectionEpoch: '1',
+              serverTime: new Date().toISOString(), beatSeconds: 15,
+            })))
+          }
+        },
+        // Simulate a half-open socket whose `close` callback never fires.
+        close: (code) => { entry.closed.push(code) },
+        listen: (handlers) => { entry.handlers = handlers; queueMicrotask(() => handlers.open()) },
+      }
+      return like
+    },
+  })
+  try {
+    socket.start()
+    await until(() => socket.ready)
+    // Beats keep the socket alive past the silence window.
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      opened[0]!.handlers.message(JSON.stringify({ type: 'beat' }))
+    }
+    assert.equal(opened.length, 1)
+    assert.equal(socket.ready, true)
+    // Silence past silenceMs detaches immediately and reconnects without waiting for `close`.
+    await until(() => opened.length === 2 && socket.ready, 3_000)
+    assert.deepEqual(opened[0]!.closed, [4000])
+  } finally {
+    socket.stop()
+  }
+})
+
+test('a stalled connect handshake times out and reconnects', async () => {
+  const { LocalInferenceHostSocket } = await import('../src/local-inference-socket.js')
+  const keys = machineKeys()
+  let attempts = 0
+  const closedCodes: number[] = []
+  const socket = new LocalInferenceHostSocket({
+    apiBaseUrl: 'https://nessie.test',
+    identity: { connectionEpoch: '1', hostId: HOST_ID, machinePrivateKey: keys.privateKey, organizationId: ORG_ID },
+    challenge: async () => 'c'.repeat(43),
+    onPush: () => undefined,
+    connectTimeoutMs: 60,
+    open: () => {
+      attempts += 1
+      const current = attempts
+      let handlers: Parameters<LocalInferenceSocketLike['listen']>[0] | undefined
+      return {
+        readyState: 1,
+        send: (data) => {
+          const parsed = JSON.parse(data) as { type: string }
+          if (current >= 2 && parsed.type === 'connect') {
+            queueMicrotask(() => handlers?.message(JSON.stringify({
+              type: 'connected', connectionId: randomUUID(), connectionEpoch: '1',
+              serverTime: new Date().toISOString(),
+            })))
+          }
+        },
+        close: (code) => { closedCodes.push(code) },
+        listen: (h) => { handlers = h; if (current >= 2) queueMicrotask(() => h.open()) },
+      }
+    },
+  })
+  try {
+    socket.start()
+    await until(() => attempts >= 2 && socket.ready, 3_000)
+    assert.deepEqual(closedCodes, [4000])
+  } finally {
+    socket.stop()
+  }
+})

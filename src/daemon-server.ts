@@ -282,6 +282,7 @@ export const serveExecutor = async (
       },
       onWake: (topics) => { if (!shuttingDown) cadence.wake(topics) },
       onDown: () => cadence.down(),
+      onRefused: () => { if (!shuttingDown) cadence.wake(['heartbeat']) },
     })
     const sessionChanged = (): void => {
       if (shuttingDown) return

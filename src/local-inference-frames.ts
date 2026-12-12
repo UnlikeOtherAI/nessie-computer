@@ -3,9 +3,7 @@ import { LOCAL_INFERENCE_MAX_FRAME_BYTES } from '@nessie/executor-protocol'
 export type LocalInferenceStreamFrameType = 'output_text.delta' | 'reasoning_text.delta'
 
 const payload = (type: LocalInferenceStreamFrameType, text: string): string => JSON.stringify({ type, text })
-const encoded = (type: LocalInferenceStreamFrameType, text: string): string => (
-  Buffer.from(payload(type, text), 'utf8').toString('base64url')
-)
+const encodeJson = (json: string): string => Buffer.from(json, 'utf8').toString('base64url')
 
 /**
  * Split at Unicode code points and cap the encoded wire payload, not just its
@@ -17,18 +15,32 @@ export const encodeLocalInferenceFrames = (
   text: string,
   final = false,
 ): string[] => {
+  if (!text) return final ? [encodeJson(payload(type, ''))] : []
+  const whole = payload(type, text)
+  if (Buffer.byteLength(whole, 'utf8') <= LOCAL_INFERENCE_MAX_FRAME_BYTES) return [encodeJson(whole)]
+
+  // Oversized burst (>16 KiB): split cleanly at Unicode code-point boundaries via
+  // binary search so we never stringify character-by-character in O(N^2).
+  const codePoints = Array.from(text)
   const frames: string[] = []
-  let current = ''
-  for (const codePoint of text) {
-    const candidate = current + codePoint
-    if (Buffer.byteLength(payload(type, candidate), 'utf8') <= LOCAL_INFERENCE_MAX_FRAME_BYTES) {
-      current = candidate
-      continue
+  let start = 0
+  while (start < codePoints.length) {
+    let low = 1
+    let high = codePoints.length - start
+    let best = 0
+    while (low <= high) {
+      const mid = (low + high) >>> 1
+      const candidate = payload(type, codePoints.slice(start, start + mid).join(''))
+      if (Buffer.byteLength(candidate, 'utf8') <= LOCAL_INFERENCE_MAX_FRAME_BYTES) {
+        best = mid
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
     }
-    if (!current) throw new Error('A local inference output character exceeds the frame limit.')
-    frames.push(encoded(type, current))
-    current = codePoint
+    if (best === 0) throw new Error('A local inference output character exceeds the frame limit.')
+    frames.push(encodeJson(payload(type, codePoints.slice(start, start + best).join(''))))
+    start += best
   }
-  if (current || final && frames.length === 0) frames.push(encoded(type, current))
   return frames
 }

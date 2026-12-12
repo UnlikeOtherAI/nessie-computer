@@ -35,10 +35,14 @@ export type LocalInferenceStreamInput = {
   think: boolean
   /** Preserve the owner's Ollama context configuration instead of allocating its architectural maximum. */
   useModelDefaultContext?: true
+  /** Model already observed live for this exact attempt immediately before invoking `stream`. */
+  verifiedModel?: ObservedInferenceModel
 }
 
 export type LocalInferenceBackend = {
   observe: () => Promise<ObservedInferenceModel[]>
+  /** Narrow observation for one attempt so unrelated offline endpoints never stall it. */
+  observeModel?: (attempt: LocalInferenceAttemptRequest) => Promise<ObservedInferenceModel | undefined>
   stream: (input: LocalInferenceStreamInput) => AsyncGenerator<OllamaChatEvent>
 }
 
@@ -71,6 +75,15 @@ export const composeInferenceBackends = (
       throw new Error('Inference inventory identity or capacity needs repair.')
     }
     return models
+  },
+  observeModel: async (attempt) => {
+    const target = attempt.inferenceSource?.kind === 'chatgpt' ? chatgpt
+      : attempt.inferenceSource === undefined || attempt.inferenceSource.kind === 'local_weights' ? local : undefined
+    if (!target) return undefined
+    if (target.observeModel) return target.observeModel(attempt)
+    return (await target.observe()).find(
+      (model) => model.name === attempt.modelName && model.manifestDigest === attempt.modelDigest,
+    )
   },
   stream: async function* (input) {
     if (input.attempt.inferenceSource?.kind === 'chatgpt') yield* chatgpt.stream(input)
