@@ -68,7 +68,11 @@ export type CodingAgentLaunch = CodingAgentConfig & { effort?: CodingEffort }
  */
 export const DEFAULT_CODING_EFFORTS: readonly CodingEffort[] = ['low', 'medium', 'high']
 
-// These are the limits older builds signed when the file omitted them.
+/**
+ * The values older builds signed when the file omitted them. `maxTurnMinutes`
+ * is retired and never applied; it stays here only so a stored file that
+ * omits it keeps the digest its owner reviewed.
+ */
 export const LEGACY_CODING_SESSION_LIMITS = { maxLiveSessionsPerOwner: 3, maxTurnMinutes: 45 } as const
 
 export type CodingSessionsConfig = {
@@ -85,6 +89,12 @@ export type CodingSessionsConfig = {
   agentEnv: { inheritUserSession: boolean; pass: string[]; set: Record<string, string> }
   maxLiveSessionsPerOwner: number | null
   idleMinutes: number
+  /**
+   * Retired settings. A turn is never interrupted for its length, and Claude
+   * Code is never given a spending cap. They are read, and kept in the
+   * normalised form, only so that a file that names them keeps its reviewed
+   * digest (and every grant pinned to it); nothing applies them.
+   */
   maxTurnMinutes: number | null
   maxBudgetUsd?: number
   /**
@@ -340,8 +350,10 @@ export const offeredCodingAgents = (config: CodingSessionsConfig): CodingAgentNa
 /**
  * Validates the file's shape and fills every default, so the digest covers
  * what actually runs. Stored files from older builds can contain a terminal
- * program and omit limits that were included numerically in the signed digest.
- * New reviews persist both limits, with null meaning the owner set no limit.
+ * program and omit values that were included numerically in the signed digest.
+ * New reviews persist `maxLiveSessionsPerOwner` and the retired
+ * `maxTurnMinutes`, with null meaning no value, so a reloaded file keeps its
+ * digest. `maxTurnMinutes` and `maxBudgetUsd` are read and never applied.
  */
 export const normalizeCodingSessionsConfig = (
   input: unknown, options: { storedFile?: boolean } = {},

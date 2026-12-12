@@ -156,8 +156,8 @@ test('two real PTYs stay isolated, survive a bridge restart, render ANSI and clo
   }
 })
 
-test('a terminal has no turn: the turn limit and an interrupt never end it', { timeout: 90_000 }, async () => {
-  // 1.2 seconds, which would end a coding agent's turn many times over while this runs.
+test('a terminal has no turn: time and an interrupt never end it', { timeout: 90_000 }, async () => {
+  // The retired 1.2-second turn length, which an older build applied to a coding agent's turn.
   const harness = await terminalHarness({ maxTurnMinutes: 0.02 })
   try {
     const shell = process.platform === 'win32' ? ['C:\\Windows\\System32\\cmd.exe'] : ['/bin/sh']

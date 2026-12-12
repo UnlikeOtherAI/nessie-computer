@@ -152,7 +152,6 @@ export const startMacClaudeSdk = (
     }),
     ...(agent.permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
     ...(agent.model ? { model: agent.model } : {}),
-    ...(context.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: context.maxBudgetUsd }),
     ...(secretServer ? { mcpServers: { [secretServer.name]: {
       type: 'stdio', command: secretServer.command, args: secretServer.args,
     } } } : {}),

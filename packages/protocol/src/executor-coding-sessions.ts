@@ -128,21 +128,18 @@ export const ExecutorCodingSessionsFactsSchema = z
     rootNames: z.array(CodingRootNameSchema).max(16).refine(distinct, 'Each coding root is named once.'),
     configDigest: Sha256DigestSchema,
     /**
-     * Per offered agent: the most one turn may spend, in US dollars, or `null`
-     * when nothing bounds it. Claude Code's is the configuration's
-     * `maxBudgetUsd` (`--max-budget-usd`, with a fresh process whenever a turn
-     * would start with less than the whole budget); Codex has no such flag, so
-     * its turns are never bounded and it is always `null`.
-     *
-     * This and `maxLiveSessionsPerOwner` are absent from a descriptor an older
-     * daemon signed, which is a machine that has not said — never one without
-     * a limit. A check that needs them refuses such a machine.
+     * Retired. Older daemons stated, per offered agent, the most one Claude
+     * Code turn could spend (`--max-budget-usd`); current daemons never cap a
+     * turn's spend and omit it. Kept so a descriptor an older daemon signed
+     * still parses. Nothing reads it as a limit or requires it.
      */
     maxBudgetUsd: z.record(ExecutorCodingAgentNameSchema, z.number().positive().max(1_000).nullable()).optional(),
     /**
      * How many live sessions one owner may hold on the machine at once; an
      * owner is an agent and a person, and one ticket's work is an owner of its
      * own (`executorCodingSessionOwnerKeyInput`). Null means the owner set no limit.
+     * Absent from a descriptor a much older daemon signed, which is a machine
+     * that has not said — never one without a limit.
      */
     maxLiveSessionsPerOwner: z.number().int().min(1).max(20).nullable().optional(),
     /**

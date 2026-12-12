@@ -104,10 +104,7 @@ export const codingSessionsFacts = (
     environmentNames: [...new Set([...Object.keys(config.agentEnv.set), ...config.agentEnv.pass])].sort(),
     rootNames: config.roots.map((root) => root.name).sort(),
     configDigest,
-    // Only Claude Code is given the budget; nothing bounds a Codex turn.
-    maxBudgetUsd: Object.fromEntries(agents.map((agent) => [
-      agent, agent === 'claude' ? config.maxBudgetUsd ?? null : null,
-    ])),
+    // No turn has a spending cap, so the facts state none; only older daemons signed `maxBudgetUsd`.
     maxLiveSessionsPerOwner: config.maxLiveSessionsPerOwner,
     mergeCommands: claudeMergeCommands(config.agents.claude),
     // Standing machine access needs its author's "run any command" tick for `any`.
@@ -271,7 +268,8 @@ const chosenPolicy = async (
     }
     return { policy: previous, write: nothingToWrite }
   }
-  // Only reviewed writes materialize the new limits. Untouched files keep their signed defaults.
+  // Only reviewed writes materialize these values. Untouched files keep their signed defaults. The
+  // retired maxTurnMinutes is written too (null when omitted), so the reloaded file keeps this digest.
   const file = JSON.parse(JSON.stringify({ codingSessions: input.requested })) as {
     codingSessions: Record<string, unknown>
   }

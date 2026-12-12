@@ -47,24 +47,25 @@ test('Claude retains the projected provider reason when a previously listed mode
 
 test('the argv is the verified stream-json invocation, with the reviewed power passed through', () => {
   const mcpServer = { name: 'nessie_session', command: '/opt/nessie-executor', args: ['serve-session-secrets'] }
-  const argv = claudeArguments(agent, { sessionId: 'uuid-1', resume: false, maxBudgetUsd: 20, mcpServer })
+  const argv = claudeArguments(agent, { sessionId: 'uuid-1', resume: false, mcpServer })
   assert.deepEqual(argv, [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages',
     '--session-id', 'uuid-1', '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
     '--permission-mode', 'acceptEdits',
     '--allowedTools', 'Bash(git *)', 'Bash(pnpm *)', '--disallowedTools', 'WebFetch', '--model', 'opus',
-    '--max-budget-usd', '20', '--effort', 'high',
+    '--effort', 'high',
     '--mcp-config', JSON.stringify({ mcpServers: { nessie_session: { type: 'stdio', command: '/opt/nessie-executor',
       args: ['serve-session-secrets'] } } }),
     '--append-system-prompt', CLAUDE_APPENDED_SYSTEM_PROMPT,
   ])
-  assert.deepEqual(claudeArguments(agent, { sessionId: 'uuid-1', resume: true, maxBudgetUsd: 20, mcpServer }),
+  assert.deepEqual(claudeArguments(agent, { sessionId: 'uuid-1', resume: true, mcpServer }),
     argv.map(value => value === '--session-id' ? '--resume' : value))
   const resumed = claudeArguments({ command: ['node', 'cli.js'], args: [], allowedTools: [], disallowedTools: [] }, {
     sessionId: 'uuid-1', resume: true,
   })
   assert.deepEqual(resumed.slice(0, 1), ['cli.js'])
   assert.ok(resumed.includes('--resume') && !resumed.includes('--session-id') && !resumed.includes('--permission-mode'))
+  assert.ok(!argv.includes('--max-budget-usd'), 'a turn is never given a spending cap')
   assert.match(CLAUDE_APPENDED_SYSTEM_PROMPT, /no person at this terminal/u)
   assert.doesNotMatch(CLAUDE_APPENDED_SYSTEM_PROMPT, /is denied/u, 'prompts reach the owner now')
   assert.match(CLAUDE_APPENDED_SYSTEM_PROMPT, /request_secret/u)
@@ -74,9 +75,9 @@ test('the argv is the verified stream-json invocation, with the reviewed power p
 test('a session\'s chosen model and effort follow the reviewed flags, before the owner\'s own args', () => {
   const chosen = claudeArguments({
     command: ['claude'], args: ['--verbose'], allowedTools: [], disallowedTools: [], model: 'sonnet', effort: 'max',
-  }, { sessionId: 'uuid-2', resume: false, maxBudgetUsd: 5 })
+  }, { sessionId: 'uuid-2', resume: false })
   const at = chosen.indexOf('--model')
-  assert.deepEqual(chosen.slice(at, at + 6), ['--model', 'sonnet', '--effort', 'max', '--max-budget-usd', '5'])
+  assert.deepEqual(chosen.slice(at, at + 4), ['--model', 'sonnet', '--effort', 'max'])
   assert.ok(chosen.indexOf('--effort') < chosen.lastIndexOf('--verbose'))
   // No choice made: no flag at all, so the CLI's own default effort applies.
   const plain = claudeArguments({ command: ['claude'], args: [], allowedTools: [], disallowedTools: [] },

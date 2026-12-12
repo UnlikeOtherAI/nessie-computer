@@ -64,10 +64,14 @@ export const reportedModelDigest = (config: LocalOpenAiConfig, model: ReportedMo
 export const readReportedModels = async (
   config: LocalOpenAiConfig, fetchImpl: LocalOpenAiFetch = localOpenAiFetch,
 ): Promise<ReportedModel[]> => {
+  // Initiate `/models` first (preserving exact request order) and `/props` in parallel.
+  const modelsPromise = fetchImpl(`${localOpenAiApiBase(config)}/models`, request(config))
+  const propsPromise = readServerProps(config, fetchImpl)
   let body: unknown
   try {
-    body = await boundedOpenAiJson(await fetchImpl(`${localOpenAiApiBase(config)}/models`, request(config)))
+    body = await boundedOpenAiJson(await modelsPromise)
   } catch (error) {
+    void propsPromise.catch(() => undefined)
     if (error instanceof LocalOpenAiError) throw error
     throw new LocalOpenAiError('endpoint_unavailable')
   }
@@ -79,7 +83,7 @@ export const readReportedModels = async (
     return { entry: entry as Record<string, unknown>, id }
   })
   if (new Set(entries.map(({ id }) => id)).size !== entries.length) throw new LocalOpenAiError('endpoint_response_invalid')
-  const props = await readServerProps(config, fetchImpl)
+  const props = await propsPromise
   // Props describe the one loaded model: the one they name, or the only one listed.
   const propsFor = (id: string) => props && (props.alias === id || entries.length === 1) ? props : null
   return entries.flatMap(({ entry, id }) => reportedModelFrom(entry, id, propsFor(id)) ?? [])
@@ -105,28 +109,45 @@ export const observeLocalOpenAiModels = async (
  */
 export const createLocalOpenAiBackend = (
   readConfig: () => Promise<LocalOpenAiConfig | null>, fetchImpl: LocalOpenAiFetch = localOpenAiFetch,
-): LocalInferenceBackend => ({
-  observe: async () => {
+): LocalInferenceBackend => {
+  const observedByModel = new WeakMap<ObservedInferenceModel, { configKey: string; model: ReportedModel }>()
+  const configKey = (config: LocalOpenAiConfig): string =>
+    `${localOpenAiApiBase(config)}|${config.apiKey ?? ''}|${Boolean(config.networkServiceConfirmed)}`
+  const observe = async (): Promise<ObservedInferenceModel[]> => {
     const config = await readConfig()
     if (!config) throw new LocalOpenAiError('endpoint_configuration_missing')
-    return observeLocalOpenAiModels(config, fetchImpl)
-  },
-  stream: async function* (input) {
-    const config = await readConfig()
-    if (!config) throw new LocalOpenAiError('endpoint_model_changed')
-    const selected = (await readReportedModels(config, fetchImpl)).find((model) =>
-      model.id === input.attempt.modelName && reportedModelDigest(config, model) === input.attempt.modelDigest)
-    if (!selected) throw new LocalOpenAiError('endpoint_model_changed')
-    if (selected.numCtxCap !== null && input.attempt.numCtx > selected.numCtxCap
-      || input.attempt.tools.length && !selected.tools
-      || input.attempt.maxOutputTokens !== undefined && selected.maxOutputTokens !== null
-        && input.attempt.maxOutputTokens > selected.maxOutputTokens) {
-      throw new LocalOpenAiError('unsupported_capability')
-    }
-    const maxOutputTokens = input.attempt.maxOutputTokens ?? selected.maxOutputTokens ?? undefined
-    yield* streamLocalOpenAiChat({ ...input,
-      attempt: { ...input.attempt, ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }) },
-      config: { ...config, baseUrl: localOpenAiApiBase(config) }, fetchImpl,
-      thinkingModel: selected.thinking, visionModel: selected.vision })
-  },
-})
+    const key = configKey(config)
+    return (await readReportedModels(config, fetchImpl)).map((model) => {
+      const observed = observedFrom(config, model)
+      observedByModel.set(observed, { configKey: key, model })
+      return observed
+    })
+  }
+  return {
+    observe,
+    stream: async function* (input) {
+      const config = await readConfig()
+      if (!config) throw new LocalOpenAiError('endpoint_model_changed')
+      const preverified = input.verifiedModel ? observedByModel.get(input.verifiedModel) : undefined
+      const selected = preverified
+        && preverified.configKey === configKey(config)
+        && preverified.model.id === input.attempt.modelName
+        && input.verifiedModel?.manifestDigest === input.attempt.modelDigest
+        ? preverified.model
+        : (await readReportedModels(config, fetchImpl)).find((model) =>
+          model.id === input.attempt.modelName && reportedModelDigest(config, model) === input.attempt.modelDigest)
+      if (!selected) throw new LocalOpenAiError('endpoint_model_changed')
+      if (selected.numCtxCap !== null && input.attempt.numCtx > selected.numCtxCap
+        || input.attempt.tools.length && !selected.tools
+        || input.attempt.maxOutputTokens !== undefined && selected.maxOutputTokens !== null
+          && input.attempt.maxOutputTokens > selected.maxOutputTokens) {
+        throw new LocalOpenAiError('unsupported_capability')
+      }
+      const maxOutputTokens = input.attempt.maxOutputTokens ?? selected.maxOutputTokens ?? undefined
+      yield* streamLocalOpenAiChat({ ...input,
+        attempt: { ...input.attempt, ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }) },
+        config: { ...config, baseUrl: localOpenAiApiBase(config) }, fetchImpl,
+        thinkingModel: selected.thinking, visionModel: selected.vision })
+    },
+  }
+}

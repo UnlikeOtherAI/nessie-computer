@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, sign, verify, type KeyObject } from 'node:crypto'
 
 import {
   canonicalExecutorJson,
@@ -38,13 +38,13 @@ export const digestCanonicalLocalInferenceBody = (body: unknown): string => (
   `sha256:${createHash('sha256').update(canonicalExecutorJson(body)).digest('hex')}`
 )
 
-const privateMachineKey = (encoded: string) => createPrivateKey({
+export const parseLocalInferencePrivateKey = (encoded: string): KeyObject => createPrivateKey({
   format: 'der',
   key: Buffer.from(encoded, 'base64url'),
   type: 'pkcs8',
 })
 
-const publicMachineKey = (encoded: string) => {
+export const parseLocalInferencePublicKey = (encoded: string): KeyObject => {
   // Desktop enrollment stores the public key in the representation the native
   // keychain bridge produced (normally PEM). Executor pairing uses a compact
   // raw/DER value. Both are the same Ed25519 identity; accepting neither a URL
@@ -62,20 +62,27 @@ const publicMachineKey = (encoded: string) => {
 export const signLocalInferenceEnvelope = (input: {
   body: unknown
   header: Omit<LocalInferenceEnvelopeCoreInput, 'bodyDigest'>
-  machinePrivateKey: string
+  machinePrivateKey: string | KeyObject
+  /** Skip redundant Zod validation when the caller already constructed trusted header values. */
+  skipSchemaValidation?: boolean
 }): LocalInferenceSignedEnvelope => {
-  const core = LocalInferenceEnvelopeCoreSchema.parse({
+  const rawCore = {
     ...input.header,
     bodyDigest: digestCanonicalLocalInferenceBody(input.body),
-  })
-  return LocalInferenceSignedEnvelopeSchema.parse({
-    ...core,
-    signature: sign(
-      null,
-      Buffer.from(canonicalLocalInferenceEnvelope(core)),
-      privateMachineKey(input.machinePrivateKey),
-    ).toString('base64url'),
-  })
+  }
+  const core = input.skipSchemaValidation
+    ? (rawCore as LocalInferenceEnvelopeCore)
+    : LocalInferenceEnvelopeCoreSchema.parse(rawCore)
+  const key = typeof input.machinePrivateKey === 'string'
+    ? parseLocalInferencePrivateKey(input.machinePrivateKey)
+    : input.machinePrivateKey
+  const signature = sign(
+    null,
+    Buffer.from(canonicalLocalInferenceEnvelope(core)),
+    key,
+  ).toString('base64url')
+  const signed = { ...core, signature }
+  return input.skipSchemaValidation ? signed : LocalInferenceSignedEnvelopeSchema.parse(signed)
 }
 
 export type LocalInferenceEnvelopeVerification =
@@ -92,31 +99,41 @@ export type LocalInferenceEnvelopeVerification =
 export const verifyLocalInferenceEnvelope = (input: {
   body: unknown
   envelope: unknown
-  machinePublicKey: string
+  machinePublicKey: string | KeyObject
+  /** Caller already validated `envelope` against `LocalInferenceSignedEnvelopeSchema`. */
+  envelopePrevalidated?: boolean
 }): LocalInferenceEnvelopeVerification => {
-  const parsed = LocalInferenceSignedEnvelopeSchema.safeParse(input.envelope)
-  if (!parsed.success) return { ok: false, reason: 'invalid_envelope' }
+  let envelope: LocalInferenceSignedEnvelope
+  if (input.envelopePrevalidated) {
+    envelope = input.envelope as LocalInferenceSignedEnvelope
+  } else {
+    const parsed = LocalInferenceSignedEnvelopeSchema.safeParse(input.envelope)
+    if (!parsed.success) return { ok: false, reason: 'invalid_envelope' }
+    envelope = parsed.data
+  }
   let bodyDigest: string
   try {
     bodyDigest = digestCanonicalLocalInferenceBody(input.body)
   } catch {
     return { ok: false, reason: 'body_digest_mismatch' }
   }
-  if (bodyDigest !== parsed.data.bodyDigest) return { ok: false, reason: 'body_digest_mismatch' }
-  let machineKey: ReturnType<typeof createPublicKey>
+  if (bodyDigest !== envelope.bodyDigest) return { ok: false, reason: 'body_digest_mismatch' }
+  let machineKey: KeyObject
   try {
-    machineKey = publicMachineKey(input.machinePublicKey)
+    machineKey = typeof input.machinePublicKey === 'string'
+      ? parseLocalInferencePublicKey(input.machinePublicKey)
+      : input.machinePublicKey
   } catch {
     return { ok: false, reason: 'invalid_machine_key' }
   }
   try {
     return verify(
       null,
-      Buffer.from(canonicalLocalInferenceEnvelope(parsed.data)),
+      Buffer.from(canonicalLocalInferenceEnvelope(envelope)),
       machineKey,
-      Buffer.from(parsed.data.signature, 'base64url'),
+      Buffer.from(envelope.signature, 'base64url'),
     )
-      ? { envelope: parsed.data, ok: true }
+      ? { envelope, ok: true }
       : { ok: false, reason: 'invalid_signature' }
   } catch {
     return { ok: false, reason: 'invalid_signature' }

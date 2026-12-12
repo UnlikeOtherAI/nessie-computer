@@ -360,6 +360,7 @@ export class LocalInferenceHostLoop {
       attempt, capability: () => capabilityFor(attempt, model, this.now()),
       fetchImpl: this.dependencies.fetchImpl, origin: this.dependencies.origin, signal, terminal,
       stream: this.dependencies.backend?.stream,
+      verifiedModel: model,
       think: attempt.thinking === true && knownCapabilities(model).includes('thinking'),
       publish: (type: LocalInferenceStreamFrameType, text: string, final: boolean) => {
         const encoded = encodeLocalInferenceFrames(type, text, final)
@@ -454,9 +455,16 @@ export class LocalInferenceHostLoop {
   }
 
   private async selectedModel(attempt: LocalInferenceAttemptRequest): Promise<EligibleModel | undefined> {
-    const inventory = this.dependencies.backend
-      ? { models: await this.dependencies.backend.observe() }
-      : await observeOllamaInventory(this.dependencies.origin, this.dependencies.fetchImpl)
+    const single = this.dependencies.backend?.observeModel
+      ? await this.dependencies.backend.observeModel(attempt)
+      : undefined
+    const inventory = single !== undefined
+      ? { models: [single] }
+      : this.dependencies.backend?.observeModel
+        ? { models: [] }
+        : this.dependencies.backend
+          ? { models: await this.dependencies.backend.observe() }
+          : await observeOllamaInventory(this.dependencies.origin, this.dependencies.fetchImpl)
     if (attempt.inferenceSource?.kind === 'chatgpt' && this.dependencies.backend) {
       // Only an explicitly composed source backend can match cloud inventory. Direct Ollama stays physical.
       if (!sameExecutorInferenceSource(attempt.inferenceSource,

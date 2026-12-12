@@ -343,3 +343,45 @@ test('the signed executor host carries OpenAI inference through ordinary admissi
   assert.equal(calls.results[0]?.receipt.result.usage.outputTokens, 3)
   assert.ok(calls.frames.length > 0)
 })
+
+test('endpoint backend scopes per-attempt observation to the matching endpoint and skips duplicate stream probes', async (t) => {
+  const { createInferenceEndpointBackend } = await import('../src/inference-endpoint-backend.js')
+  let activeProbes = 0
+  let offlineProbes = 0
+  const activeFetch = server(undefined, undefined, async () => sse([delta('fast'), terminal]))
+  const countingFetch: LocalOpenAiFetch = async (url, init) => {
+    if (url.endsWith('/models')) activeProbes += 1
+    return activeFetch(url, init)
+  }
+  const activeEndpoint = { id: 'strata', name: 'Strata', config: config() }
+  const offlineEndpoint = { id: 'offline', name: 'Offline', config: parseLocalOpenAiConfig({ baseUrl: 'http://localhost:11435/v1', localServiceConfirmed: true }) }
+  const backend = createInferenceEndpointBackend(
+    async () => [activeEndpoint, offlineEndpoint],
+    (ep) => ep.id === 'strata'
+      ? createLocalOpenAiBackend(async () => ep.config, countingFetch)
+      : {
+        observe: async () => { offlineProbes += 1; throw new Error('offline') },
+        stream: async function* () { throw new Error('offline') },
+      },
+  )
+  const [observed] = await backend.observe()
+  assert.ok(observed)
+  assert.equal(offlineProbes, 1)
+  activeProbes = 0
+  offlineProbes = 0
+  const request = attempt()
+  request.modelName = observed.name
+  request.modelDigest = observed.manifestDigest
+  const { api, calls } = apiFor(request)
+  const loop = new LocalInferenceHostLoop({
+    transport: api, backend,
+    coordinator: await coordinatorFixture(t), journal: receiptJournal().journal,
+    identity: { connectionEpoch: '1', hostId: HOST_ID, machinePrivateKey: machineKeys().privateKey, organizationId: ORG_ID },
+    isPaused: () => false, origin: 'http://127.0.0.1:8080',
+  })
+  assert.deepEqual(await loop.pollOnce(), { attemptId: request.attemptId, kind: 'completed' })
+  assert.equal(offlineProbes, 0, 'unrelated offline endpoint was never probed during the turn')
+  // Exactly 1 pre-turn probe + 1 post-turn probe (zero duplicate probes inside stream()).
+  assert.equal(activeProbes, 2)
+  assert.equal(calls.results[0]?.receipt.result.content, 'fast')
+})

@@ -149,11 +149,17 @@ settled requests age out as new ones settle. A request ends unanswered with:
 | `expired` | `executor_restarted` | no host is alive to answer it (read time), or a new host found it on disk |
 | `expired` | `answer_unreadable` | its answer reached the host sealed for another host's key |
 
-Owners can set `maxLiveSessionsPerOwner` and `maxTurnMinutes` when configuring
-coding sessions. A new review records each omitted limit as `null`. An older
-review keeps its three-session and 45-minute defaults until the owner applies
-a new configuration. Time spent waiting on the owner is excluded from the
-turn limit. The host still ends an idle provider after `idleMinutes`.
+Owners can set `maxLiveSessionsPerOwner` when configuring coding sessions. A
+new review records an omitted value as `null`, no limit. An older review keeps
+its three-session default until the owner applies a new configuration. It is a
+concurrency guard, so a start past it is refused.
+
+A turn is never interrupted for its length, and Claude Code is never given a
+spending cap (`--max-budget-usd`). `maxTurnMinutes` and `maxBudgetUsd` are
+retired: a stored file that names them still loads with the digest its owner
+reviewed, and the host applies neither. What each turn costs is still
+reported. The host still ends an idle provider after `idleMinutes`, and ends a
+provider whose turn ignores an interrupt 30 seconds after it was asked.
 
 ### What an approval may reach
 
