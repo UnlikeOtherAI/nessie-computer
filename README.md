@@ -59,7 +59,9 @@ in Nessie and turn on **Show T3 sessions**. The same local permissions apply.
 Nessie Computer reads the running T3 Code v2 server's local thread list in
 read-only mode. It shares titles, identifiers, activity and update times with
 your private pairing. You don't need a tunnel or another sign-in. Messages
-stay in T3. Turning the switch off deletes the list from Nessie.
+stay in T3. Turning the switch off deletes the list from Nessie. On Windows,
+use a connection from the Nessie Computer tray. The Windows service runs
+under a separate account and cannot read your profile.
 
 ## Everyday tasks
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +15,7 @@ const key = '336f832f-0407-4d57-8838-f22bea23690a'
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 
 test('only current top-level sessions of a live local server are listed', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 't3-local-'))
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 't3-local-')))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const server = createServer(socket => socket.end())
   server.listen(0, '127.0.0.1')

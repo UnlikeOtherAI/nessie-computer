@@ -84,6 +84,7 @@ export type ExecutorApiClient = {
     softwareUpdateRequest?: ExecutorSoftwareUpdateRequest; monitorRequest?: unknown; imessage?: unknown
     t3Discovery?: true
     t3SessionsRequest?: unknown
+    t3SessionsSupported?: true
     imessageOutbox?: unknown
   }>
   pollCommand: (

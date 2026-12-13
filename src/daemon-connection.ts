@@ -168,6 +168,7 @@ const sendHeartbeat = async (
     observedAt,
     ...(monitor === undefined ? {} : { monitor: ExecutorMonitorSnapshotSchema.parse(monitor) }),
     ...(onMonitorRequest ? { monitorVersion: 1 as const } : {}),
+    ...(t3?.serviceOnly ? { t3SessionsServiceOnly: true as const } : {}),
     ...(t3?.sessions && !ownerPaused ? { t3Sessions: t3.sessions } : {}),
     ...(t3?.host && !ownerPaused ? { t3ConnectHost: t3.host } : {}),
     ...(ownerPaused ? { ownerPaused: true as const } : {}),
@@ -177,7 +178,8 @@ const sendHeartbeat = async (
   const body: HeartbeatBody = { ...signed, signature }
   const response = await api.heartbeat(state.apiBaseUrl, body)
   await onExistingSessionAccess?.(response.existingSessionsAllowed === true)
-  t3?.accepted(response.t3Discovery === true && response.status === 'online', response.t3SessionsRequest)
+  t3?.accepted(response.t3Discovery === true && response.status === 'online', response.t3SessionsRequest,
+    response.t3SessionsSupported)
   imessage?.onSwitch(response.imessage)
   // Every answer, with replies or without: outcomes still owed are reported again.
   imessage?.onOutbox(response.imessageOutbox)

@@ -312,7 +312,7 @@ export const serveExecutor = async (
     localAppsInterval.unref()
     // The owner's saves on this computer, applied where the daemon stands.
     const applySaved = createNonOverlappingExecutorTask(async () => {
-      if (await liveApply.reload()) cadence.wake(['commands'])
+      if (await liveApply.reload()) cadence.wake(['commands', 'heartbeat'])
     })
     const applyPause = createNonOverlappingExecutorTask(async () => {
       if (!await pause.load()) return

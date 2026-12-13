@@ -6,7 +6,7 @@ import { readLocalT3Sessions } from './t3-local-sessions.js'
 // A new opt-in gets a new key. No cached result crosses that boundary, even
 // if an earlier query finishes after a pause, disconnect or change of policy.
 export const createT3SessionSampler = (wake: () => void, read = readLocalT3Sessions) => {
-  let active: { key: string; next: number; until: number; acknowledged?: string
+  let active: { key: string; next: number; until: number; acknowledged?: string; reading?: boolean
     sample?: { digest: string; snapshot: T3LocalSnapshot } } | undefined
   const clear = () => { active = undefined }
   const report = (): T3SessionsReport | undefined => {
@@ -21,10 +21,12 @@ export const createT3SessionSampler = (wake: () => void, read = readLocalT3Sessi
     if (active?.key !== key) active = { key, next: 0, until: 0 }
     const state = active
     state.acknowledged = digest
-    if (Date.now() < state.next) return
+    if (state.reading || Date.now() < state.next) return
+    state.reading = true
     state.next = Date.now() + 15_000
     void read().catch(() => undefined).then(result => {
-      if (active !== state) return
+      state.reading = false
+      if (active !== state || result === 'busy') return
       const snapshot = T3LocalSnapshotSchema.safeParse(result)
       state.sample = snapshot.success ? { snapshot: snapshot.data,
         digest: 'sha256:' + createHash('sha256').update(canonicalExecutorJson(snapshot.data)).digest('hex') } : undefined

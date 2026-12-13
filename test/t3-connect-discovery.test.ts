@@ -29,7 +29,7 @@ test('only an opted-in, permitted connection reports the host and pause invalida
   const heartbeat = createT3ConnectHeartbeat(async () => { reads++; return host })
   assert.equal(heartbeat('1', false, { ...rules, allowlist: [] }, apps), undefined)
   assert.equal(heartbeat('1', false, { ...rules, denylist: ['t3 *'] }, apps), undefined)
-  assert.equal(heartbeat('1', false, rules, { ...apps, mode: 'listed' }), undefined)
+  assert.equal(heartbeat('1', false, rules, { ...apps, mode: 'listed' })?.host, undefined)
   assert.equal(heartbeat('1', false, rules, { ...apps, disabled: ['t3-code'] }), undefined)
   heartbeat('1', false, rules, apps)?.accepted(false)
   assert.equal(reads, 0)

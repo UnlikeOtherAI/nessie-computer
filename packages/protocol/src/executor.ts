@@ -733,6 +733,7 @@ export const T3ConnectHostSchema = z.string().max(80)
 
 export const ExecutorDaemonHeartbeatRequestSchema = z.object({
   t3Sessions: T3SessionsReportSchema.optional(),
+  t3SessionsServiceOnly: z.literal(true).optional(),
   t3ConnectHost: T3ConnectHostSchema.optional(),
   monitor: ExecutorMonitorSnapshotSchema.optional(),
   monitorVersion: z.literal(1).optional(),
@@ -825,6 +826,7 @@ export type ExecutorDaemonConnectionResponse = z.infer<typeof ExecutorDaemonConn
  */
 export const ExecutorDaemonHeartbeatResponseSchema = ExecutorDaemonConnectionResponseSchema.extend({
   t3SessionsRequest: T3SessionsRequestSchema.optional(),
+  t3SessionsSupported: z.literal(true).optional(),
   t3Discovery: z.literal(true).optional(),
   monitorRequest: ExecutorMonitorRequestSchema.nullable().optional(),
   codingSessionClose: ExecutorCodingSessionCloseListSchema.optional(),
