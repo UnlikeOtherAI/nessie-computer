@@ -62,7 +62,7 @@ fn registrations() -> Result<Registrations, String> {
     }
     Ok(entries)
 }
-fn executable(command: &str, expected: &str) -> Result<PathBuf, String> {
+pub(crate) fn executable(command: &str, expected: &str) -> Result<PathBuf, String> {
     let command = command.trim();
     let path = if let Some(quoted) = command.strip_prefix('"') {
         let (path, rest) = quoted.split_once('"').ok_or(REJECTED)?;

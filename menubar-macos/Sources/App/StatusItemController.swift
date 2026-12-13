@@ -145,7 +145,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         NSWorkspace.shared.open(connections.nessieConsoleURL)
     }
 
+    /// Quit is the one way the app closes that the person chose, so it takes
+    /// the launch agent with it: that agent opens the app again after any other.
     @objc private func quit() {
+        AppKeeperAgent.syncNow(enabled: false)
         NSApp.terminate(nil)
     }
 }

@@ -22,6 +22,9 @@ type Connected = Awaited<ReturnType<typeof connectExecutorLocalInference>>
 const RATE_LIMIT_BACKOFF_MS = 5 * 60_000
 /** How long a heartbeat waits for a freshly claimed host's socket to open before leaving it to reconnect alone. */
 const SOCKET_READY_WAIT_MS = 15_000
+/** Bounded backoff when a live socket is refused/replaced, so recovery does not wait for the 20 s heartbeat. */
+const REFUSED_RETRY_INITIAL_MS = 1_500
+const REFUSED_RETRY_MAX_MS = 30_000
 
 /** Settles true when the socket opened, false when Nessie refused it, null when neither happened in time. */
 const socketReady = (session: Connected['session']): Promise<boolean | null> => new Promise((resolve) => {
@@ -55,6 +58,12 @@ export const startExecutorLocalInferenceSupervisor = async (
   // A fresh claim spends two of the address's shared challenges; after Nessie
   // answers 429 the next ones wait, or the loop itself keeps the bucket empty.
   let claimNotBefore = 0
+  let refusedRetryMs = REFUSED_RETRY_INITIAL_MS
+  let refusedTimer: NodeJS.Timeout | null = null
+  const clearRefusedRetry = (): void => {
+    if (refusedTimer) clearTimeout(refusedTimer)
+    refusedTimer = null
+  }
   const diagnose = (stage: 'connect' | 'heartbeat' | 'socket', error: unknown): void => {
     if (error instanceof LocalInferenceApiError && error.status === 429) {
       claimNotBefore = Date.now() + RATE_LIMIT_BACKOFF_MS
@@ -69,8 +78,32 @@ export const startExecutorLocalInferenceSupervisor = async (
     connected = null
     await current?.session.stop()
   }
+  const scheduleRefusedReconnect = (): void => {
+    if (stopped || refusedTimer || connected || connecting.size > 0) return
+    const rateWait = Math.max(0, claimNotBefore - Date.now())
+    const jittered = Math.round(refusedRetryMs * (0.8 + Math.random() * 0.4))
+    const delayMs = Math.max(rateWait, jittered)
+    refusedRetryMs = Math.min(refusedRetryMs * 2, REFUSED_RETRY_MAX_MS)
+    refusedTimer = setTimeout(() => {
+      refusedTimer = null
+      if (stopped || connected || connecting.size > 0 || Date.now() < claimNotBefore) return
+      void connect(desiredState).then(async () => {
+        const live = connected
+        if (!live || stopped) return
+        if (await socketReady(live.session) === true && !stopped && connected === live) {
+          await live.session.heartbeat().catch((error: unknown) => diagnose('heartbeat', error))
+        }
+      }).catch((error: unknown) => {
+        diagnose('connect', error)
+        connected = null
+        scheduleRefusedReconnect()
+      })
+    }, delayMs)
+    refusedTimer.unref()
+  }
   const connectOnce = async (nextState: ExecutorLocalState): Promise<ExecutorLocalState> => {
     if (stopped) return nextState
+    clearRefusedRetry()
     await disconnect()
     if (stopped) return nextState
     desiredState = nextState
@@ -86,6 +119,7 @@ export const startExecutorLocalInferenceSupervisor = async (
       if (connected !== next) return
       diagnose('socket', new Error('LOCAL_HOST_UNAVAILABLE'))
       await disconnect()
+      scheduleRefusedReconnect()
     })
     return desiredState
   }
@@ -141,6 +175,7 @@ export const startExecutorLocalInferenceSupervisor = async (
           }
           stage = 'heartbeat'
           await live.session.heartbeat()
+          refusedRetryMs = REFUSED_RETRY_INITIAL_MS
           if (lastFailure !== null) {
             lastFailure = null
             console.error('[nessie-executor] local inference host recovered.')
@@ -156,11 +191,14 @@ export const startExecutorLocalInferenceSupervisor = async (
       },
       stop: async () => {
         stopped = true
+        clearRefusedRetry()
         await Promise.allSettled([...connecting])
         await Promise.all([disconnect(), cliEngines.stop()])
       },
       reconnect: async (nextState) => {
         if (stopped) return nextState
+        clearRefusedRetry()
+        refusedRetryMs = REFUSED_RETRY_INITIAL_MS
         let reconnected = nextState
         try {
           reconnected = await connect(nextState)

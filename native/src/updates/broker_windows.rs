@@ -103,6 +103,9 @@ fn service_main(_arguments: Vec<OsString>) {
             std::thread::spawn(move || { let _ = crate::t3_source::issuer_service::serve(issuer_stopped); });
             let creator_stopped = stopped.clone();
             std::thread::spawn(move || { let _ = crate::execution_creator_listener::serve(creator_stopped); });
+            // A closed Windows app is an offline computer: reopen it for the people signed in.
+            let keeper_stopped = stopped.clone();
+            std::thread::spawn(move || host::platform::keep_apps_open(keeper_stopped));
             let _ = handle.set_service_status(status(ServiceState::Running));
             serve(stopped.clone()).map_err(|_| ERROR)
         });

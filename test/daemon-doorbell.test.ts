@@ -221,6 +221,38 @@ test('a socket that carries no frame for three beats is half-open: dropped, one 
   }
 })
 
+test('a stalled doorbell handshake times out and a 4401 refusal notifies onRefused', async () => {
+  type Handlers = Parameters<DoorbellSocketLike['listen']>[0]
+  const sockets: { handlers: Handlers; closed: number[] }[] = []
+  let refused = 0
+  const doorbell = new ExecutorDaemonDoorbell({
+    state: () => ({ apiBaseUrl: 'https://api.example.invalid', executorId: randomUUID(),
+      machinePrivateKey: keys().machinePrivateKey, connectionEpoch: '3' }),
+    onReady: () => undefined, onWake: () => undefined, onDown: () => undefined,
+    onRefused: () => { refused += 1 },
+    connectTimeoutMs: 60, random: () => 0,
+    open: (): DoorbellSocketLike => {
+      const entry = { handlers: undefined as unknown as Handlers, closed: [] as number[] }
+      sockets.push(entry)
+      return {
+        close: (code) => { entry.closed.push(code) }, send: () => undefined,
+        listen: (handlers) => { entry.handlers = handlers },
+      }
+    },
+  })
+  try {
+    doorbell.start()
+    await delay(120)
+    assert.deepEqual(sockets[0]!.closed, [4000], 'stalled handshake closed and detached')
+    for (let waited = 0; sockets.length < 2 && waited < 3_000; waited += 25) await delay(25)
+    assert.equal(sockets.length, 2)
+    sockets[1]!.handlers.close(4401)
+    assert.equal(refused, 1)
+  } finally {
+    doorbell.stop()
+  }
+})
+
 const fakeTask = () => {
   let running: { promise: Promise<void>; finish: () => void } | null = null
   let runs = 0

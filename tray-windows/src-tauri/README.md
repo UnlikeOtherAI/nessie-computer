@@ -58,6 +58,35 @@ an unconfirmed pairing — is never retried: the team stays stopped with its
 refusal this build does not recognise is retried
 (`windows-common/src/failure.rs` → `retriable`).
 
+## Staying open
+
+A person's teams run inside this app, so a closed app is a computer Nessie
+shows as offline. The updater service runs as SYSTEM whenever the computer is
+on, and opens the app again for each signed-in person who keeps **Open at
+sign-in** on and did not choose **Quit Nessie Computer**
+(`windows-common/src/app_presence.rs`,
+`native/src/updates/windows_app_keeper.rs`).
+
+- It looks every 10 seconds and opens the app once it has been missing for 60
+  seconds. After an attempt it waits 1 minute before the next, doubling to 15.
+- It waits while Windows Installer runs any installation, while this product's
+  installer is closing the app, and while an update is draining or not yet
+  confirmed. The 60 seconds start again when that ends.
+- For 10 minutes after a sign-in it leaves the app to Windows, which opens it
+  from the person's sign-in entry in its own time (five minutes on a busy
+  computer). Opening it first would make Windows' launch the second copy,
+  which shows the window.
+- Quit is the value `ClosedByPerson` under
+  `HKCU\Software\UnlikeOtherAI\Nessie Executor`. The app removes it when it
+  starts, so opening the app or signing in again ends it.
+- Each attempt writes one line to the Application event log under the source
+  `Nessie Computer`: `app_presence.opened session=1`, or
+  `app_presence.not_opened session=1 reason=<code>`.
+
+A person who is signed in but disconnected (Remote Desktop, switched user)
+gets the app back when they reconnect. An unsigned source candidate installs
+no updater service, so nothing reopens its app.
+
 ## Pause
 
 A team is paused by whoever runs it, through the CLI's `pause` / `resume`, so

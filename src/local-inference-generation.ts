@@ -4,7 +4,7 @@ import type { LocalInferenceAttemptRequest, LocalInferenceResult, ModelCapabilit
 import type { LocalInferenceStreamFrameType } from './local-inference-frames.js'
 import type { OllamaFetch } from './ollama-client.js'
 import { OllamaChatError, streamOllamaChat } from './ollama-chat.js'
-import type { LocalInferenceBackend } from './local-inference-backend.js'
+import type { LocalInferenceBackend, ObservedInferenceModel } from './local-inference-backend.js'
 
 const MAX_OUTPUT_BYTES = 512 * 1024
 
@@ -69,6 +69,7 @@ export const runLocalInferenceGeneration = async (input: {
   signal: AbortSignal
   think: boolean
   stream?: LocalInferenceBackend['stream']
+  verifiedModel?: ObservedInferenceModel
   publish: Publish
   terminal: () => Promise<void>
   now?: () => number

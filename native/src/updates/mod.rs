@@ -21,6 +21,8 @@ mod unix_legacy;
 #[cfg(unix)]
 mod broker_unix;
 #[cfg(target_os = "macos")]
+mod macos_app_keeper;
+#[cfg(target_os = "macos")]
 mod macos_applications;
 #[cfg(target_os = "macos")]
 mod macos_idle;
@@ -87,6 +89,14 @@ pub fn worker() -> Result<(), NativeError> {
 pub fn reopen_application() -> Result<(), NativeError> {
     #[cfg(target_os = "macos")]
     { macos_applications::reopen().map_err(|_| rejected()) }
+    #[cfg(not(target_os = "macos"))]
+    { Err(rejected()) }
+}
+
+/// One look at whether the Mac app should be opened again (`macos_app_keeper`).
+pub fn keep_application_open() -> Result<(), NativeError> {
+    #[cfg(target_os = "macos")]
+    { macos_app_keeper::keep_open(); Ok(()) }
     #[cfg(not(target_os = "macos"))]
     { Err(rejected()) }
 }

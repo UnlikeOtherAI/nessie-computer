@@ -13,6 +13,9 @@ mod setup;
 mod applications;
 #[path = "windows_restart_observation.rs"]
 mod restart_observation;
+#[path = "windows_app_keeper.rs"]
+mod app_keeper;
+pub(in crate::updates) use app_keeper::serve as keep_apps_open;
 pub(in crate::updates) use restart_observation::capture as capture_drain;
 pub(in crate::updates) use applications::{prepare_exit, resume as resume_applications};
 pub(in crate::updates) use health::{confirm_restarted, observe_daemon};

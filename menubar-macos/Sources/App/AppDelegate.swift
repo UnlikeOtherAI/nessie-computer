@@ -25,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 options.enableUncaughtNSExceptionReporting = true
             }
         }
+        // The agent that opens the app again when it closes without a Quit
+        // follows the login setting. A Quit removed it; this puts it back.
+        AppKeeperAgent.sync(enabled: LaunchAtLogin.isEnabled)
         let controller = ExecutorConnections(isDevelopmentBuild: AppBuild.isDevelopment)
         let console = ConsoleWindowController(connections: controller)
         let notifier = ProgramRequestNotifier(connections: controller, console: console)

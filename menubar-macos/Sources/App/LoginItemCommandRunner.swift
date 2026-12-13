@@ -9,6 +9,8 @@ enum LoginItemCommandRunner {
             print(LoginItemCommand.answer(refusal: needsApproval ? "needsApproval" : "failed"))
             return 1
         }
+        // This process exits next, so the agent is in step before it answers.
+        if case .set = command { AppKeeperAgent.syncNow(enabled: LaunchAtLogin.isEnabled) }
         print(LoginItemCommand.answer(enabled: LaunchAtLogin.isEnabled))
         return 0
     }

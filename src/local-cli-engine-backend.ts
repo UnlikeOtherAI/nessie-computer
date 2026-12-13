@@ -71,14 +71,19 @@ const observed = async (target: LocalCliEngineTarget, found: LocalCliDetection, 
  */
 export const createLocalCliEngineBackend = (target: LocalCliEngineTarget, options: {
   run?: CommandRunner; control?: () => CodingProcessControl; sessions?: LocalCliSessionGate; now?: () => number
+  /** Fresh detection already performed by the manager, avoiding a duplicate CLI probe on startup. */
+  initialDetection?: LocalCliDetection
 } = {}): LocalInferenceBackend & { stopRuns: (runIds: readonly string[]) => void } => {
   const run = options.run ?? runCommand
   const now = options.now ?? Date.now
+  let seeded = options.initialDetection
   let cached: { at: number; current: Awaited<ReturnType<typeof observed>>; signInChecked: boolean } | undefined
   const turns = new Map<AbortController, { runId: string; sessionId?: string }>()
   const detected = async () => {
     if (cached && now() - cached.at < DETECTION_TTL_MS) return cached
-    cached = { at: now(), current: await observed(target, await target.detect(), run), signInChecked: false }
+    const found = seeded ?? await target.detect()
+    seeded = undefined
+    cached = { at: now(), current: await observed(target, found, run), signInChecked: false }
     return cached
   }
   return {
@@ -122,8 +127,7 @@ export const createLocalCliEngineBackend = (target: LocalCliEngineTarget, option
       let heard = 0
       let done: Promise<Awaited<ReturnType<typeof runCliEngineTurn>>> | undefined
       const hear = (text: string) => {
-        // Codex writes whole messages; a second one is a new paragraph.
-        const chunk = splitter.push(cli === 'codex' && heard > 0 ? `\n\n${text}` : text)
+        const chunk = splitter.push(text)
         heard += 1
         if (chunk) { queue.push(chunk); wake?.() }
       }
