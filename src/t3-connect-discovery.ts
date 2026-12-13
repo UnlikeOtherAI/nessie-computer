@@ -72,18 +72,30 @@ export const t3ConnectHost = (origin: string, ready: unknown, report: unknown): 
     ? host : undefined
 }
 
+export const t3DataDir = () => join(process.env.T3CODE_HOME || join(homedir(), '.t3'), 'userdata')
+
+export const ownedFile = async (file: string, maximum = Infinity) => {
+  const info = await lstat(file)
+  return info.isFile() && info.size <= maximum && (!process.getuid || info.uid === process.getuid())
+}
+
+export const readT3Runtime = async (directory = t3DataDir()) => {
+  const file = join(directory, 'server-runtime.json')
+  if (!await ownedFile(file, 16 * 1024)) return undefined
+  const runtime: unknown = JSON.parse(await readFile(file, 'utf8'))
+  if (!record(runtime) || runtime.version !== 1 || typeof runtime.pid !== 'number'
+    || !Number.isSafeInteger(runtime.pid) || runtime.pid < 1 || runtime.pid > 0xffffffff
+    || typeof runtime.port !== 'number' || !Number.isInteger(runtime.port) || runtime.port < 1 || runtime.port > 65535
+    || runtime.origin !== `http://127.0.0.1:${runtime.port}`) return undefined
+  process.kill(runtime.pid, 0)
+  return { pid: runtime.pid, port: runtime.port, origin: runtime.origin }
+}
+
 /** T3 Code's server-runtime.json and the two status documents read by ManagedEndpointRuntime. */
 export const discoverT3Connect = async (): Promise<string | undefined> => {
   try {
-    const home = process.env.T3CODE_HOME || join(homedir(), '.t3')
-    const file = join(home, 'userdata', 'server-runtime.json')
-    const info = await lstat(file)
-    if (!info.isFile() || info.size > 16 * 1024 || (process.getuid && info.uid !== process.getuid())) return undefined
-    const runtime: unknown = JSON.parse(await readFile(file, 'utf8'))
-    if (!record(runtime) || runtime.version !== 1 || typeof runtime.pid !== 'number'
-      || !Number.isSafeInteger(runtime.pid) || runtime.pid < 1 || runtime.pid > 0xffffffff
-      || typeof runtime.port !== 'number' || !Number.isInteger(runtime.port) || runtime.port < 1 || runtime.port > 65535
-      || runtime.origin !== `http://127.0.0.1:${runtime.port}`) return undefined
+    const runtime = await readT3Runtime()
+    if (!runtime) return undefined
     const port = await metricsPort(runtime.pid)
     if (!port || !Number.isInteger(port) || port < 1 || port > 65535) return undefined
     const ready = await statusJson(port, 'ready')

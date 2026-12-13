@@ -183,7 +183,7 @@ export const serveExecutor = async (
       },
     })
     const readSoftware = heartbeatSoftwareReader()
-    const t3Connect = createT3ConnectHeartbeat()
+    const t3Connect = createT3ConnectHeartbeat(undefined, () => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const heartbeat = createNonOverlappingExecutorTask(async () => {
       let attempt = beginCodingSessionExchange(toolbox, live)
       try {

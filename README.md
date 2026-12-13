@@ -54,6 +54,13 @@ you connect T3 Code. It shares only the public hostname with your private
 pairing. Pausing the computer or blocking T3 stops discovery. You still approve
 the connection in T3 Code.
 
+To see your own T3 sessions, choose **Computers → your computer → Sessions**
+in Nessie and turn on **Show T3 sessions**. The same local permissions apply.
+Nessie Computer reads the running T3 Code v2 server's local thread list in
+read-only mode. It shares titles, identifiers, activity and update times with
+your private pairing. You don't need a tunnel or another sign-in. Messages
+stay in T3. Turning the switch off deletes the list from Nessie.
+
 ## Everyday tasks
 
 - **Pause.** Choose **Pause** in the menu bar or notification-area menu. Agents

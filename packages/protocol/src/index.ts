@@ -1,3 +1,4 @@
+export * from './t3-local-sessions.js'
 export * from './access-context.js'
 export * from './api.js'
 export * from './capability-purpose.js'
