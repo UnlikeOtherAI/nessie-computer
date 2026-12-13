@@ -20,7 +20,10 @@ const ownedPaths = async (directory: string) => {
   const paths = [directory]
   for (const [index, filename] of files.entries()) {
     const path = join(directory, filename)
-    const info = await lstat(path, { throwIfNoEntry: false })
+    const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
     if (!info) {
       if (index < 3) return undefined
       continue
