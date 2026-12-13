@@ -207,7 +207,8 @@ export const serveExecutor = async (
             // The first upload carries the already sampled minute, without waiting for a new one.
             if (monitor.request(request)) cadence.wake(['heartbeat'])
           }, pause.report(live.current.connectionEpoch), imessage.heartbeat(),
-          t3Connect(attempt.state.connectionEpoch, pause.paused() || !attempt.current(), live.commandRules, localMcpPolicyOf(live.current)),
+          t3Connect(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
+            live.commandRules, localMcpPolicyOf(live.current)),
         )
         if (!attempt.current()) return
         await reportConnecting(false)

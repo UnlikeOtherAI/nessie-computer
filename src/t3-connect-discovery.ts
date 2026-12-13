@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { lstat, readFile } from 'node:fs/promises'
+import { get } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -32,26 +33,31 @@ const metricsPort = async (pid: number) => {
   return ports.length === 1 ? Number(ports[0]?.[1]) : undefined
 }
 
-const statusJson = async (port: number, path: 'ready' | 'config') => {
-  const response = await fetch(`http://127.0.0.1:${port}/${path}`, {
-    redirect: 'error', signal: AbortSignal.timeout(1500),
+// Pin the transport to the connector's IPv4 loopback listener. No proxy,
+// redirect following, connection reuse or URL supplied by the runtime file.
+const statusJson = (port: number, path: 'ready' | 'config'): Promise<unknown> =>
+  new Promise((resolve, reject) => {
+    get({ hostname: '127.0.0.1', port, path: '/' + path, agent: false, signal: AbortSignal.timeout(1500) }, res => {
+      res.on('error', reject)
+      if (res.statusCode !== 200) {
+        res.destroy()
+        return resolve(undefined)
+      }
+      const chunks: Buffer[] = []
+      let length = 0
+      res.on('data', (chunk: Buffer) => {
+        length += chunk.length
+        if (length > 64 * 1024) {
+          res.destroy()
+          return resolve(undefined)
+        }
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { resolve(undefined) }
+      })
+    }).on('error', reject)
   })
-  if (!response.ok || !response.body) return undefined
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let length = 0
-  try {
-    while (length <= 64 * 1024) {
-      const { done, value } = await reader.read()
-      if (done) return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
-      length += value.length
-      chunks.push(value)
-    }
-    return undefined
-  } finally {
-    await reader.cancel()
-  }
-}
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -59,7 +65,8 @@ const record = (value: unknown): value is Record<string, unknown> =>
 export const t3ConnectHost = (origin: string, ready: unknown, report: unknown): string | undefined => {
   if (!record(ready) || typeof ready.readyConnections !== 'number' || ready.readyConnections < 1
     || !record(report) || !record(report.config) || !Array.isArray(report.config.ingress)) return undefined
-  const rules = report.config.ingress.filter((rule: unknown) => record(rule) && rule.service === origin && rule.hostname)
+  const rules = report.config.ingress.filter((rule: unknown) =>
+    record(rule) && rule.service === origin && rule.hostname)
   const host: unknown = rules.length === 1 && rules[0].hostname
   return typeof host === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.t3coderelay\.com$/u.test(host)
     ? host : undefined
