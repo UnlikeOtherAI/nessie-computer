@@ -48,6 +48,12 @@ control from the command line.
 Programs run under your account, so a program you allow can open any file you
 can. Allow programs you trust. [How access works](https://github.com/UnlikeOtherAI/nessie-computer/blob/main/docs/wiki/What-agents-can-use.md)
 
+If you allow T3 Code under **Programs** and discovery under **Local apps**,
+Nessie Computer can suggest the address of a running T3 Connect tunnel when
+you connect T3 Code. It shares only the public hostname with your private
+pairing. Pausing the computer or blocking T3 stops discovery. You still approve
+the connection in T3 Code.
+
 ## Everyday tasks
 
 - **Pause.** Choose **Pause** in the menu bar or notification-area menu. Agents

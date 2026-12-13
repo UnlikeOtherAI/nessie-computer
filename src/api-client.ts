@@ -78,10 +78,11 @@ export type ExecutorApiClient = {
   heartbeat: (
     baseUrl: string,
     input: { connectionEpoch: string; executorId: string; observedAt: string; signature: string;
-      software?: ExecutorSoftwareStatus; monitorVersion?: 1 },
+      software?: ExecutorSoftwareStatus; monitorVersion?: 1; t3ConnectHost?: string },
   ) => Promise<{
     connectionEpoch: string; status: string; codingSessionClose?: unknown; existingSessionsAllowed?: boolean;
     softwareUpdateRequest?: ExecutorSoftwareUpdateRequest; monitorRequest?: unknown; imessage?: unknown
+    t3Discovery?: true
     imessageOutbox?: unknown
   }>
   pollCommand: (
