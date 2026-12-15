@@ -189,13 +189,25 @@ func runCommandSandbox(sandbox string, request commandRequest) (commandResult, e
 	}
 	restoreLimits()
 	wait := make(chan error, 1)
-	go func() { wait <- command.Wait() }()
+	go func() {
+		defer func() {
+			if recover() != nil {
+				_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+				_, _ = command.Process.Wait()
+				wait <- errCommandWaitPanic
+			}
+		}()
+		wait <- command.Wait()
+	}()
 	var runErr error
 	select {
 	case runErr = <-wait:
 	case <-ctx.Done():
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 		runErr = <-wait
+	}
+	if errors.Is(runErr, errCommandWaitPanic) {
+		return commandResult{}, runErr
 	}
 	if ctx.Err() != nil || output.overflowed {
 		return commandResult{}, errInvalidFrame

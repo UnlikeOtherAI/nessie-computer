@@ -1,27 +1,31 @@
 # Error reporting
 
-Nessie Computer uses the standard Sentry Node SDK for CLI and daemon errors,
-the Sentry Rust SDK for Windows tray/service panics, and Sentry Apple for the
-macOS menu bar app. The CLI has no product analytics. Process sessions and performance sampling
-are disabled even for release-tagged commands.
+Nessie Computer reports CLI and daemon faults through Sentry Node and Windows
+tray, service and helper faults through Sentry Rust. The macOS menu bar also
+sends classified launcher and WebView faults. CLI reporting excludes product
+analytics, process sessions and performance sampling.
 
 Official release jobs supply NESSIE_COMPUTER_SENTRY_DSN from GitHub Secrets.
 The Node runtime embeds that ingestion identifier during packaging; native
 Windows builds use it at compilation, and the macOS bundle expands it into
-NessieSentryDSN. Source runs may supply the same environment variable.
+NessieSentryDSN. Source runs may supply the same environment variable. The Node
+and Rust applications also accept NESSIE_EXECUTOR_SENTRY_DSN as an explicit
+override.
 SENTRY_RELEASE identifies source runs; packaged Node reports use their exact
 Computer version and source commit.
 
-The SDKs retain their standard processing and breadcrumbs. No Nessie profile,
-email, team identity or personal AI credential is deliberately attached.
+The Node and Rust reporters send allowlisted diagnostics such as error codes,
+component and release. They exclude raw error messages, command arguments,
+environment values, user and team identifiers, and credentials. Rust panic
+stacks include allowlisted source paths and line numbers.
 Privileged Sentry access/upload tokens must never be embedded in an app or
 committed. A DSN is a public ingestion identifier and is extractable from a
 distributed binary even when injected through Secrets.
 
-Uncaught exceptions, rejected promises, console errors and terminal CLI failures
-are reported. Commands keep their exit behavior and flush pending reports for up
-to two seconds. Rust panics and terminal Windows service startup failures are
-reported. macOS enables Sentry's recommended uncaught NSException reporting.
+The CLI reports unexpected command failures and fatal JavaScript errors, and
+flushes for up to 1.5 seconds. Expected cancellations and usage errors stay
+local. Rust reports panics and classified startup or runtime faults. The
+macOS app also retains its native exception reporter.
 
 SIGKILL, forced Windows termination, power loss and some OOM exits cannot run a
 reporter. The Rust SDK does not install Crashpad for access violations or

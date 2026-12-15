@@ -112,12 +112,15 @@ func (browser *browserRuntime) open(rawURL string) error {
 	browser.generation++
 	generation := browser.generation
 	go func() {
+		defer recoverGuestRoutine(guestBrowserPanic)
+		defer func() {
+			browser.mu.Lock()
+			defer browser.mu.Unlock()
+			if browser.generation == generation {
+				browser.process = nil
+			}
+		}()
 		_ = process.Wait()
-		browser.mu.Lock()
-		if browser.generation == generation {
-			browser.process = nil
-		}
-		browser.mu.Unlock()
 	}()
 	return nil
 }

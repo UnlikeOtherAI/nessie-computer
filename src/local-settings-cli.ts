@@ -1,3 +1,4 @@
+import { ExecutorUsageError } from './error-reporting.js'
 import { homedir } from 'node:os'
 import { existingSessionsEnabled, setExistingSessionsEnabled } from './existing-session/settings.js'
 import { resolve } from 'node:path'
@@ -14,7 +15,7 @@ const value = (args: string[], flag: string): string | undefined => {
   const index = args.indexOf(flag)
   if (index < 0) return undefined
   const found = args[index + 1]
-  if (!found || found.startsWith('--')) throw new Error(`Provide a value for ${flag}.`)
+  if (!found || found.startsWith('--')) throw new ExecutorUsageError(`Provide a value for ${flag}.`)
   return found
 }
 
@@ -41,7 +42,7 @@ export const runLocalSettingsCli = async (args: string[]): Promise<boolean> => {
   }
   const executorId = value(args, '--executor')
   const explicit = value(args, '--state-dir')
-  if (!explicit && !executorId) throw new Error('Choose a team with --executor <id> from nessie-computer teams, or --state-dir <path>.')
+  if (!explicit && !executorId) throw new ExecutorUsageError('Choose a team with --executor <id> from nessie-computer teams, or --state-dir <path>.')
   const directory = explicit ?? await defaultPairingDirectory(executorId)
   const state = await loadExecutorState(directory)
   if (args[0] === 'daemon') {
@@ -50,7 +51,7 @@ export const runLocalSettingsCli = async (args: string[]): Promise<boolean> => {
     return true
   }
   const existing = value(args, '--existing-sessions')
-  if (existing !== undefined && existing !== 'on' && existing !== 'off') throw new Error('Use --existing-sessions on|off.')
+  if (existing !== undefined && existing !== 'on' && existing !== 'off') throw new ExecutorUsageError('Use --existing-sessions on|off.')
   if (existing !== undefined) {
     await setExistingSessionsEnabled(directory, existing === 'on')
     process.stdout.write(`Agents ${existing === 'on' ? 'can' : 'can\'t'} read and message your Claude Code and Codex conversations.\n`)
@@ -58,8 +59,8 @@ export const runLocalSettingsCli = async (args: string[]): Promise<boolean> => {
   const current = localCommandPolicyOf(state)
   const allow = value(args, '--allow')
   const deny = value(args, '--deny')
-  if (allow !== undefined && args.includes('--allow-all')) throw new Error('Choose --allow or --allow-all.')
-  if (deny !== undefined && args.includes('--clear-deny')) throw new Error('Choose --deny or --clear-deny.')
+  if (allow !== undefined && args.includes('--allow-all')) throw new ExecutorUsageError('Choose --allow or --allow-all.')
+  if (deny !== undefined && args.includes('--clear-deny')) throw new ExecutorUsageError('Choose --deny or --clear-deny.')
   if (allow !== undefined || deny !== undefined || args.includes('--allow-all') || args.includes('--clear-deny')) {
     const policy = {
       ...current,

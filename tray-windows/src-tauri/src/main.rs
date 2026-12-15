@@ -68,6 +68,25 @@ use deep_link::Link;
 use menu::{parse_menu_id, ConsoleSection, ConsoleTarget, MenuAction};
 use state::{tray_state, ServiceView};
 
+const COMPONENT: nessie_executor_telemetry::Component =
+    nessie_executor_telemetry::Component::WindowsTray;
+
+fn fault(stage: &'static str, code: &'static str, os_code: Option<i32>) {
+    nessie_executor_telemetry::capture_fault(COMPONENT, stage, code, os_code);
+}
+
+fn tray_update<T>(stage: &'static str, outcome: tauri::Result<T>) -> Option<T> {
+    outcome.map_err(|_| fault(stage, "tray_update_failed", None)).ok()
+}
+
+fn dispatch<T>(stage: &'static str, outcome: tauri::Result<T>) {
+    if outcome.is_err() {
+        fault(stage, "tray_dispatch_failed", None);
+    }
+}
+
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
 const TRAY_ID: &str = "nessie-executor";
 
 /// How often the tray asks what is true. Short enough that a program request
@@ -150,6 +169,13 @@ fn refresh_on_hover(app: &AppHandle) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || apply(&handle, &view));
     });
+    if !QUITTING.load(Ordering::SeqCst) { dispatch("tray_refresh", outcome); }
+}
+
+fn refresh_now(app: &AppHandle) {
+    if QUITTING.load(Ordering::SeqCst) { return; }
+    let app = app.clone();
+    std::thread::spawn(move || refresh(&app));
 }
 
 fn open_section(app: &AppHandle, section: Option<ConsoleSection>, target: ConsoleTarget) {
@@ -278,18 +304,13 @@ fn main() {
             if companion_attestation::run(executor_id).is_err() {
                 std::process::exit(1);
             }
-            return;
+            return std::process::ExitCode::SUCCESS;
         }
     }
     if let Some(code) = grant::helper_exit(&arguments) {
         std::process::exit(code);
     }
-    let dsn = std::env::var("NESSIE_COMPUTER_SENTRY_DSN").ok()
-        .or_else(|| option_env!("NESSIE_COMPUTER_SENTRY_DSN").map(str::to_owned))
-        .filter(|dsn| !dsn.is_empty());
-    let _sentry = dsn.map(|dsn| sentry::init(
-        sentry::ClientOptions::new().dsn(&dsn).maybe_release(option_env!("GITHUB_SHA")),
-    ));
+    let _telemetry = nessie_executor_telemetry::init(COMPONENT, env!("CARGO_PKG_VERSION"));
     if let (Some(link), Ok(mut pending)) = (deep_link::from_arguments(&arguments), LAUNCH_LINK.lock()) {
         *pending = Some(link);
     }

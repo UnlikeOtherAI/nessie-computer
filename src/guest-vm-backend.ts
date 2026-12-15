@@ -1,3 +1,5 @@
+import { reportExecutorFault } from './error-reporting.js'
+import { observeGuestChild, reportGuestSerialFault } from './guest-vm-faults.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 
@@ -88,11 +90,16 @@ export type GuestVmSessionLauncher = (input: {
   input: string
   path: string
   readyTimeoutMs: number
+  consolePath?: string
 }) => Promise<ActiveGuestVmSessionProcess>
 
-const SESSION_STOP_TIMEOUT_MS = 10_000
+const SESSION_STOP_TIMEOUT_MS = 15_000
 
 export const waitForChildExit = (child: ChildProcess): Promise<void> => new Promise((resolvePromise) => {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    resolvePromise()
+    return
+  }
   child.once('error', () => resolvePromise())
   child.once('exit', () => resolvePromise())
 })
@@ -102,7 +109,7 @@ export const stopChildProcess = async (
   child: ChildProcess,
   timeoutMs = SESSION_STOP_TIMEOUT_MS,
 ): Promise<void> => {
-  if (child.exitCode !== null || child.signalCode !== null) return
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return
   const exited = waitForChildExit(child)
   child.kill('SIGTERM')
   let timeout: NodeJS.Timeout | undefined
@@ -114,6 +121,7 @@ export const stopChildProcess = async (
   ])
   if (timeout) clearTimeout(timeout)
   if (child.exitCode === null && child.signalCode === null) {
+    reportExecutorFault('macos_vm', 'helper_sigkill_escalation')
     child.kill('SIGKILL')
     await exited
   }
@@ -136,19 +144,39 @@ export const guestVmSessionProcess = (
   stop: input.stop,
 })
 
-const launchGuestVmHelper: GuestVmSessionLauncher = async ({ argv, input, path, readyTimeoutMs }) => {
+const launchGuestVmHelper: GuestVmSessionLauncher = async ({ argv, consolePath, input, path, readyTimeoutMs }) => {
   const child = spawn(path, argv, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
   if (!child.stdin || !child.stdout) throw new WorkspacePathError('The VM helper is unavailable.')
   const control = new GuestVmControlClient(child.stdin, child.stdout)
-  const closed = waitForChildExit(child).finally(() => control.close())
+  const lifecycle = observeGuestChild(child, 'macos_vm', control.drained)
+  const closed = lifecycle.exited.then(async () => {
+    await control.drained
+    if (consolePath) await reportGuestSerialFault(consolePath)
+  })
+  const stop = async (): Promise<void> => {
+    lifecycle.expectStop()
+    try {
+      await stopChildProcess(child)
+      await closed
+    } catch (error) {
+      reportExecutorFault('macos_vm', 'helper_teardown_failed', error)
+      throw error
+    }
+  }
   try {
     child.stdin.write(input)
     await control.waitForReady(readyTimeoutMs)
   } catch (error) {
-    await stopChildProcess(child)
+    await stop().catch(() => undefined)
     throw error
   }
-  return guestVmSessionProcess(control, { closed, stop: () => stopChildProcess(child) })
+  return guestVmSessionProcess(control, {
+    closed,
+    stop: () => {
+      control.expectStop()
+      return stop()
+    },
+  })
 }
 
 /**
@@ -177,6 +205,7 @@ export const createVirtualizationFrameworkBackend = (
         ...(input.egressGatewaySocketPath ? ['--egress-gateway', input.egressGatewaySocketPath] : []),
         '--bootstrap-token-stdin',
       ],
+      consolePath: input.consolePath,
       input: input.bootstrapToken,
       path: input.vmHelperPath,
       readyTimeoutMs: input.readyTimeoutMs,

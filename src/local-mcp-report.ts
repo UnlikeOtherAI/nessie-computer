@@ -9,6 +9,7 @@ import {
   type ExecutorLocalMcpStatus,
 } from '@nessie/executor-protocol'
 
+import { reportExecutorFault } from './error-reporting.js'
 import { describeKelpie } from './kelpie-detect.js'
 import type { ExecutorLocalMcpServer } from './mcp-servers.js'
 import type { ExecutorMcpSessionManager } from './mcp-session-manager.js'
@@ -123,7 +124,10 @@ export const createLocalMcpReporter = (
   const refresh = async (): Promise<ExecutorLocalMcpReport> => {
     // A slow sweep must not stack behind the interval timer; a second caller
     // joins the one in flight rather than starting a competing set of probes.
-    inFlight ??= sweep().finally(() => {
+    inFlight ??= sweep().catch((error: unknown) => {
+      reportExecutorFault('local_mcp', 'refresh_failed', error)
+      throw error
+    }).finally(() => {
       inFlight = undefined
     })
     return inFlight

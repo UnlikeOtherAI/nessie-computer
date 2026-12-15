@@ -1,3 +1,4 @@
+import { executorFaultHandler } from './error-reporting.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { GuardedStdioTransport, localAppLaunch, stopLocalApp } from './mcp-host-execution.js'
@@ -192,7 +193,7 @@ export const createExecutorMcpSessionManager = (
     if (session.dead || session.pending > 0 || session.trustedCodingBridge) return
     clearTimeout(session.idleTimer)
     session.idleTimer = setTimeout(() => {
-      void closeSession(server, session).catch(() => undefined)
+      void closeSession(server, session).catch(executorFaultHandler('local_mcp', 'session_close_failed'))
     }, idleTimeoutMs)
   }
 
@@ -249,7 +250,7 @@ export const createExecutorMcpSessionManager = (
         // has already been rejected by the SDK, and the next request starts a
         // fresh process — subject to the start backoff.
         if (sessions.get(spec.name) === session) {
-          void closeSession(spec.name, session).catch(() => undefined)
+          void closeSession(spec.name, session).catch(executorFaultHandler('local_mcp', 'session_close_failed'))
         }
       }
       await withTimeout(client.connect(transport), startTimeoutMs)

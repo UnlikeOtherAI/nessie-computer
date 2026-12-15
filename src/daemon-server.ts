@@ -1,3 +1,4 @@
+import { reportExecutorFault } from './error-reporting.js'
 import { beginCodingSessionExchange, pollSessionCommands } from './daemon-session-exchange.js'
 import type { Readable, Writable } from 'node:stream'
 import { createRetainedDaemonRuntime } from './t3-session/runtime/daemon-handoff.js'
@@ -169,6 +170,7 @@ export const serveExecutor = async (
           await Promise.all([browserSessions.stopAll(), commandSessions.stopAll(), codingSessions.stopAll()])
         })
       } catch (error) {
+        reportExecutorFault('daemon', 'command_poll_failed', error)
         console.error('[nessie-executor] command poll failed:', error instanceof Error ? error.message : String(error))
       }
     })
@@ -179,6 +181,7 @@ export const serveExecutor = async (
       stateDir, executorId: live.current.executorId, transport: createFolderSyncTransport(() => live.current),
     }), {
       onError: (error) => {
+        reportExecutorFault('daemon', 'folder_sync_failed', error)
         console.error('[nessie-executor] folder sync failed:', error instanceof Error ? error.message : String(error))
       },
     })
@@ -237,15 +240,18 @@ export const serveExecutor = async (
             doorbell.restart()
           } catch (claimError) {
             await claim.failed('claim_failed', claimError)
+            reportExecutorFault('daemon', 'reconnect_failed', claimError)
             console.error('[nessie-executor] reconnect failed:', claimError instanceof Error ? claimError.message : String(claimError))
           }
         }
+        reportExecutorFault('daemon', 'heartbeat_failed', error)
         console.error('[nessie-executor] heartbeat failed:', error instanceof Error ? error.message : String(error))
         return
       }
       try {
         await localInference.supervisor.heartbeat()
       } catch (error) {
+        reportExecutorFault('daemon', 'inference_heartbeat_failed', error)
         console.error('[nessie-executor] local inference heartbeat failed:', error instanceof Error ? error.message : String(error))
       }
     })
@@ -305,6 +311,7 @@ export const serveExecutor = async (
     })
     const refreshApps = (): void => {
       void proposeLocalApps.run().catch((error: unknown) => {
+        reportExecutorFault('daemon', 'local_apps_refresh_failed', error)
         console.error('[nessie-executor] local apps were not refreshed:', error instanceof Error ? error.message : String(error))
       })
     }

@@ -301,5 +301,8 @@ export const buildAgentEnvironment = async (input: {
     for (const name of PARENT_SESSION_VARIABLES) env.delete(name)
     for (const name of ['USER', 'LOGNAME', 'SHELL']) env.set(name, base[name]!)
   }
+  // The computer's reporting destinations belong to the host process.
+  env.delete('NESSIE_EXECUTOR_SENTRY_DSN')
+  env.delete('NESSIE_COMPUTER_SENTRY_DSN')
   return env.toObject()
 }

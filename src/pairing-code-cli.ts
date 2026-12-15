@@ -1,3 +1,4 @@
+import { ExecutorUsageError } from './error-reporting.js'
 import { createInterface } from 'node:readline/promises'
 
 import { approveExecutorPairingOrigin } from '@nessie/executor-protocol'
@@ -21,7 +22,7 @@ const value = (args: string[], flag: string): string | undefined => {
   const index = args.indexOf(flag)
   if (index < 0) return undefined
   const selected = args[index + 1]
-  if (!selected || selected.startsWith('--')) throw new Error('The command is missing a required setting.')
+  if (!selected || selected.startsWith('--')) throw new ExecutorUsageError('The command is missing a required setting.')
   return selected
 }
 
@@ -29,10 +30,10 @@ const stdin = async (): Promise<Record<string, unknown>> => {
   let text = ''
   for await (const part of process.stdin) {
     text += String(part)
-    if (text.length > 65_536) throw new Error('The pairing request is too large.')
+    if (text.length > 65_536) throw new ExecutorUsageError('The pairing request is too large.')
   }
   const input: unknown = JSON.parse(text)
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Pairing input is invalid.')
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ExecutorUsageError('Pairing input is invalid.')
   return input as Record<string, unknown>
 }
 
@@ -75,7 +76,7 @@ const runUnpair = async (args: string[], platform: NodeJS.Platform): Promise<voi
   const explicitDirectory = value(args, '--state-dir')
   const executorId = value(args, '--executor')
   if (!explicitDirectory && !executorId) {
-    throw new Error('Choose the team to remove with --executor <id> (nessie-computer teams shows the ids), or --state-dir.')
+    throw new ExecutorUsageError('Choose the team to remove with --executor <id> (nessie-computer teams shows the ids), or --state-dir.')
   }
   const rootLease = explicitDirectory ? null : await acquireDefaultPairingLease()
   try {
@@ -115,7 +116,7 @@ export const runPairingCodeCli = async (
   const explicitDirectory = value(args, '--state-dir')
   const executorId = value(args, '--executor')
   if (args.includes('--replace') && !explicitDirectory && !executorId) {
-    throw new Error('Choose the team to replace with --executor <id> (nessie-computer teams shows the ids), or --state-dir.')
+    throw new ExecutorUsageError('Choose the team to replace with --executor <id> (nessie-computer teams shows the ids), or --state-dir.')
   }
   const json = args.includes('--json')
   const rootLease = explicitDirectory ? null : await acquireDefaultPairingLease()

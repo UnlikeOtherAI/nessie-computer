@@ -5,6 +5,7 @@ import { executorApi } from './api-client.js'
 import type { CodingSessionsDaemon } from './coding-sessions-daemon.js'
 import { signExecutorDaemonPayload } from './daemon-signature.js'
 import { conversationForServer, summaryForServer } from './owner-requests-gate.js'
+import { reportExecutorFault } from './error-reporting.js'
 import type { ExecutorLocalState } from './state-store.js'
 import { createSessionTranscriptRelay } from './session-transcript-relay.js'
 
@@ -61,7 +62,10 @@ export const createSessionViewRelay = (
     }
     const understood = serverReadsRequests()
     const frames = await Promise.all(requests.map(async (request) => ({
-      ...request, screen: await bridge.screen(request).catch(() => null),
+      ...request, screen: await bridge.screen(request).catch((error: unknown) => {
+        reportExecutorFault('daemon', 'screen_capture_failed', error)
+        return null
+      }),
       ...(bridge.conversation ? {
         conversation: conversationForServer(await bridge.conversation(request).catch(() => null), understood),
       } : {}),

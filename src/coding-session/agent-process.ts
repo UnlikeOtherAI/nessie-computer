@@ -1,6 +1,7 @@
 import { effectTransport } from './effect-transport.js'
 import { createAgentProcessInput } from './agent-process-input.js'
 import type { SessionEffectAuthority } from './session-effect-authority.js'
+import { executorFaultHandler } from '../error-reporting.js'
 import { createWriteStream } from 'node:fs'
 import { basename } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
@@ -279,7 +280,7 @@ const startOwnedAgentProcess = async (
   // its number means no table read at all.
   const exited: Promise<AgentProcessExit> = ended.then(async (result) => {
     if (context.control.identifySpawned && codingProcessIsAlive(identity.pid)) {
-      await context.control.killTree(identity).catch(() => undefined)
+      await context.control.killTree(identity).catch(executorFaultHandler('coding_session', 'process_tree_cleanup_failed'))
     }
     const stopped = !onLine && await confirmHostExecutionStopped().catch(() => false)
     return { ...result, clearance: stopped ? 'stopped' : 'unknown' }

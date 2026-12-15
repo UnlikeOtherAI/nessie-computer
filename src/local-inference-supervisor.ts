@@ -1,4 +1,5 @@
 import { LocalInferenceApiError } from './local-inference-api.js'
+import { reportExecutorFault } from './error-reporting.js'
 import { connectExecutorLocalInference } from './local-inference-runtime.js'
 import type { ExecutorLocalState } from './state-store.js'
 import type { LocalCliSessionGate } from './local-cli-engine-backend.js'
@@ -134,6 +135,7 @@ export const startExecutorLocalInferenceSupervisor = async (
   try {
     await connect(state)
   } catch (error) {
+    reportExecutorFault('local_inference', 'connect_failed', error)
     // Local inference is an optional sibling of the paired executor. Its
     // policy/route may be unavailable while browser, command and MCP work must
     // remain live; the regular daemon heartbeat retries this bounded operation.
@@ -202,7 +204,8 @@ export const startExecutorLocalInferenceSupervisor = async (
         let reconnected = nextState
         try {
           reconnected = await connect(nextState)
-        } catch {
+        } catch (error) {
+          reportExecutorFault('local_inference', 'connect_failed', error)
           connected = null
         }
         if (stopped) return reconnected

@@ -1,3 +1,4 @@
+import { executorFaultHandler } from './error-reporting.js'
 import { retainPersonalReceiptAttempt, type PersonalReceiptTransport } from './personal-receipt-transport.js'
 export type { PersonalReceiptAttempt, PersonalReceiptTransport } from './personal-receipt-transport.js'
 import { ChatgptError } from './chatgpt-errors.js'
@@ -257,7 +258,9 @@ export class LocalInferenceHostLoop {
   stop(): void {
     this.#stopped = true
     for (const controller of this.#active.values()) controller.abort('host_stopped')
-    if (!this.#polling && this.#pendingPoll) void this.#pendingPoll.abandonPoll().catch(() => undefined)
+    if (!this.#polling && this.#pendingPoll) {
+      void this.#pendingPoll.abandonPoll().catch(executorFaultHandler('local_inference', 'poll_abandon_failed'))
+    }
   }
 
   private async run(

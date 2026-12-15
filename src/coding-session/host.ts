@@ -2,6 +2,7 @@ import { claimHostEffect, recordHostEffectAccepted } from './host-effect-intent.
 import { SessionEffectRefused, type SessionEffectAuthority } from './session-effect-authority.js'
 import { requestEffectAuthority } from './session-effect-authority.js'
 import { dirname } from 'node:path'
+import { reportExecutorFault } from '../error-reporting.js'
 import { randomUUID } from 'node:crypto'
 import { stat, unlink } from 'node:fs/promises'
 
@@ -180,7 +181,10 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     }
     transcript?.emit({ ...body, transcript: content })
     if (body.kind !== 'transcript') {
-      void events.append(body).catch((error: unknown) => log(`event append failed: ${String(error)}`))
+      void events.append(body).catch((error: unknown) => {
+        reportExecutorFault('coding_session', 'event_append_failed', error)
+        log(`event append failed: ${String(error)}`)
+      })
     }
   }
   const update = (patch: Partial<CodingSessionState>): void => {
@@ -253,7 +257,12 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   // afresh â€” given the first message again (`deliver`), which the lost one took with it.
   if (state.agentIdentity) {
     log('stopping the previous host\'s agent')
-    await control.killTree(state.agentIdentity)
+    try {
+      await control.killTree(state.agentIdentity)
+    } catch (error) {
+      reportExecutorFault('coding_session', 'process_tree_cleanup_failed', error)
+      throw error
+    }
     update({ agentIdentity: undefined })
   }
   if (state.agentSessionId !== undefined && state.agentSessionStarted !== true) update({ agentSessionId: undefined })
@@ -368,6 +377,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       if (error instanceof SessionEffectRefused) throw error
       const reason = error instanceof AgentStartError ? error.reason : 'agent_exited'
       if (reason === 'host_superseded') throw new HostSuperseded()
+      if (reason === 'containment_failed') reportExecutorFault('coding_session', 'containment_failed')
       log(`the agent could not start: ${reason}`)
       if (meta.agent === 'terminal' && !(error instanceof AgentStartError)) log(String(error))
       const detail = error instanceof AgentStartError ? error.detail : undefined
@@ -450,7 +460,10 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       if (driver) await driver.endIdle()
       else if (identity) await control.killTree(identity)
       process.exit(0)
-    })().catch((error: unknown) => log(`heartbeat failed: ${String(error)}`))
+    })().catch((error: unknown) => {
+      reportExecutorFault('coding_session', 'process_tree_cleanup_failed', error)
+      log(`heartbeat failed: ${String(error)}`)
+    })
   }, HOST_HEARTBEAT_MS)
 
   // Checked between requests, never beside one, so ending an idle agent cannot race a follow-up.

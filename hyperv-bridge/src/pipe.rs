@@ -83,9 +83,7 @@ impl Read for PipeStream {
             )
         };
         if ok == 0 {
-            // A closed pipe is end of stream, not a fault: it is how a finished
-            // session tells this process the channel is over.
-            return Ok(0);
+            return Err(io::Error::last_os_error());
         }
         Ok(read as usize)
     }
@@ -103,7 +101,9 @@ impl Write for PipeStream {
         Ok(written as usize)
     }
     fn flush(&mut self) -> io::Result<()> {
-        unsafe { FlushFileBuffers(self.0) };
+        if unsafe { FlushFileBuffers(self.0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(())
     }
 }

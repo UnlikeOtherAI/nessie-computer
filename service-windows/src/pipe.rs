@@ -309,6 +309,7 @@ fn serve_channel(root: PathBuf, control: Arc<Control>, shutdown: Arc<AtomicBool>
         let handle = match create_instance(&root, scope) {
             Ok(handle) => handle,
             Err(reason) => {
+                crate::fault("pipe_create", "service_pipe_failed", None);
                 log_line(&root, &reason);
                 shutdown.store(true, Ordering::SeqCst);
                 poke();

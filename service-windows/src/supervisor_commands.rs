@@ -137,7 +137,7 @@ impl Supervisor {
             return Err("This team is not connected on this computer.".to_owned());
         }
         self.stop(executor_id)?;
-        if unowned_daemon_is_stopping(&state_dir) {
+        if unowned_daemon_is_stopping(&state_dir, crate::supervisor::report_lease_failure) {
             return Err(
                 "This connection is still running elsewhere on this computer. Stop it there first."
                     .to_owned(),

@@ -16,6 +16,19 @@ func guestControlFrameRoundTrip() throws {
   #expect(try GuestControlFrameCodec.decode(frame) == original)
 }
 
+@Test("helper stop fault uses the framed supervisor protocol and carries only its fixed code")
+func guestVMStopFaultFrame() throws {
+  let frame = GuestVMFault.stoppedWithError.controlFrame()
+  let count = frame.prefix(4).reduce(0) { $0 * 256 + Int($1) }
+  let body = Data(frame.dropFirst(4))
+  let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+  #expect(count == body.count)
+  #expect(Set(object.keys) == ["version", "kind", "code"])
+  #expect(object["version"] as? Int == 1)
+  #expect(object["kind"] as? String == "fault")
+  #expect(object["code"] as? String == "EXECUTOR_VM_STOPPED_WITH_ERROR")
+}
+
 @Test("guest control hello requires one fixed-size bootstrap token")
 func guestControlHelloToken() throws {
   let hello = GuestControlEnvelope(
@@ -263,6 +276,7 @@ func guestControlPipeRelaysFramedRequests() throws {
   }
 
   let forwarded = DispatchSemaphore(value: 0)
+  let disconnected = DispatchSemaphore(value: 0)
   let expectedPayload = Data("runtime.inspect".utf8)
   let expectedRequestId = UUID()
   let pipe = try GuestControlPipe(
@@ -273,7 +287,7 @@ func guestControlPipeRelaysFramedRequests() throws {
       #expect(requestId == expectedRequestId)
       forwarded.signal()
     },
-    onTerminated: {},
+    onTerminated: { disconnected.signal() },
   )
   defer { pipe.stop() }
   try pipe.start()
@@ -292,6 +306,15 @@ func guestControlPipeRelaysFramedRequests() throws {
   #expect(response.kind == .response)
   #expect(response.requestId == expectedRequestId)
   #expect(response.payload == Data("available".utf8))
+
+  // The helper can still report a teardown fault after its input closes.
+  #expect(shutdown(companionInput, SHUT_WR) == 0)
+  #expect(disconnected.wait(timeout: .now() + 1) == .success)
+  pipe.beginTeardown()
+  pipe.sendFault(.teardownFailed)
+  let frame = try readGuestFrame(from: companionOutput)
+  let fault = try JSONSerialization.jsonObject(with: Data(frame.dropFirst(4))) as? [String: Any]
+  #expect(fault?["code"] as? String == "EXECUTOR_VM_TEARDOWN_FAILED")
 }
 
 @Test("guest control host session verifies hello before issuing one request")

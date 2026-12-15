@@ -51,7 +51,7 @@ pub(crate) fn c_string(value: &str) -> Result<CString, NativeError> {
 pub(crate) fn duplicate(fd: RawFd) -> Result<OwnedFd, NativeError> {
     let next = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
     if next < 0 {
-        return Err(NativeError::new("EXECUTOR_PROMOTION_IO_FAILURE"));
+        return Err(NativeError::last_os("EXECUTOR_PROMOTION_IO_FAILURE", "workspace_descriptor_dup"));
     }
     Ok(unsafe { OwnedFd::from_raw_fd(next) })
 }
@@ -63,7 +63,7 @@ pub(crate) fn ordinary_directory(
     let descriptor = duplicate(fd)?;
     let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
     if unsafe { libc::fstat(descriptor.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(NativeError::new("EXECUTOR_PROMOTION_IO_FAILURE"));
+        return Err(NativeError::last_os("EXECUTOR_PROMOTION_IO_FAILURE", "workspace_directory_stat"));
     }
     let stat = unsafe { stat.assume_init() };
     if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
@@ -90,7 +90,7 @@ pub(crate) fn open_directory_at(
         )
     };
     if descriptor < 0 {
-        return Err(NativeError::new("EXECUTOR_PROMOTION_UNSAFE_PATH"));
+        return Err(NativeError::last_os("EXECUTOR_PROMOTION_UNSAFE_PATH", "workspace_directory_open"));
     }
     let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
     let (_, device) = ordinary_directory(descriptor.as_raw_fd(), Some(root_device))?;
@@ -125,10 +125,11 @@ pub(crate) fn entry_stat(parent: RawFd, name: &CString) -> Result<Option<libc::s
     if result == 0 {
         return Ok(Some(unsafe { stat.assume_init() }));
     }
-    if io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::NotFound {
         return Ok(None);
     }
-    Err(NativeError::new("EXECUTOR_PROMOTION_IO_FAILURE"))
+    Err(NativeError::io("EXECUTOR_PROMOTION_IO_FAILURE", "workspace_entry_stat", error))
 }
 
 pub(crate) fn open_regular_file(
@@ -144,7 +145,7 @@ pub(crate) fn open_regular_file(
         )
     };
     if descriptor < 0 {
-        return Err(NativeError::new("EXECUTOR_PROMOTION_UNSAFE_PATH"));
+        return Err(NativeError::last_os("EXECUTOR_PROMOTION_UNSAFE_PATH", "workspace_file_open"));
     }
     let file = unsafe { File::from_raw_fd(descriptor) };
     let metadata = file.metadata()?;

@@ -72,8 +72,9 @@ fn last_error() -> io::Error {
 pub fn start_winsock() -> io::Result<()> {
     let mut data: WSADATA = unsafe { std::mem::zeroed() };
     // 2.2, the version every current Windows provides.
-    if unsafe { WSAStartup(0x0202, &mut data) } != 0 {
-        return Err(io::Error::other("winsock is unavailable"));
+    let code = unsafe { WSAStartup(0x0202, &mut data) };
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code));
     }
     Ok(())
 }
@@ -161,9 +162,10 @@ impl Drop for HvListener {
 }
 
 impl HvListener {
-    pub fn bind(vm_id: &str, service_guid: &str) -> io::Result<Self> {
-        let handle = new_socket()?;
-        let bound = address(vm_id, service_guid)?;
+    pub fn bind(vm_id: &str, service_guid: &str) -> Result<Self, (&'static str, io::Error)> {
+        let bound = address(vm_id, service_guid).map_err(|error| ("listener_address", error))?;
+        let listener = Self(new_socket().map_err(|error| ("listener_socket", error))?);
+        let handle = listener.0;
         let result = unsafe {
             bind(
                 handle,
@@ -172,14 +174,12 @@ impl HvListener {
             )
         };
         if result == SOCKET_ERROR {
-            unsafe { closesocket(handle) };
-            return Err(last_error());
+            return Err(("listener_bind", last_error()));
         }
         if unsafe { listen(handle, LISTEN_BACKLOG) } == SOCKET_ERROR {
-            unsafe { closesocket(handle) };
-            return Err(last_error());
+            return Err(("listener_listen", last_error()));
         }
-        Ok(Self(handle))
+        Ok(listener)
     }
 
     pub fn accept(&self) -> io::Result<HvStream> {
@@ -196,8 +196,9 @@ impl HvListener {
 /// host-initiated framing does: so the transport is complete rather than
 /// half-implemented.
 pub fn connect(vm_id: &str, service_guid: &str) -> io::Result<HvStream> {
-    let handle = new_socket()?;
     let target = address(vm_id, service_guid)?;
+    let stream = HvStream(new_socket()?);
+    let handle = stream.0;
     let result = unsafe {
         windows_sys::Win32::Networking::WinSock::connect(
             handle,
@@ -206,8 +207,7 @@ pub fn connect(vm_id: &str, service_guid: &str) -> io::Result<HvStream> {
         )
     };
     if result == SOCKET_ERROR {
-        unsafe { closesocket(handle) };
         return Err(last_error());
     }
-    Ok(HvStream(handle))
+    Ok(stream)
 }

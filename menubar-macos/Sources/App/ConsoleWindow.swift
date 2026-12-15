@@ -38,10 +38,17 @@ final class ConsoleWindowController: NSObject, NSWindowDelegate, WKNavigationDel
             selectSection()
             return
         }
-        guard let folder = Bundle.main.resourceURL?.appendingPathComponent("executor-console") else { return }
+        guard let folder = Bundle.main.resourceURL?.appendingPathComponent("executor-console") else {
+            ErrorReporting.capture(.consoleResource)
+            return
+        }
         // WebKit reports absolute request URLs. Bundle resources may retain a
         // base URL, which Foundation otherwise compares as a different URL.
         let entry = folder.appendingPathComponent("index.html").absoluteURL
+        guard FileManager.default.isReadableFile(atPath: entry.path) else {
+            ErrorReporting.capture(.consoleResource)
+            return
+        }
         let bridge = ExecutorConsoleBridge(connections: connections, entryURL: entry)
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "executor")
@@ -62,6 +69,7 @@ final class ConsoleWindowController: NSObject, NSWindowDelegate, WKNavigationDel
         self.webView = webView
         self.window = window
         entryURL = entry
+        attemptedReload = false
         webView.loadFileURL(entry, allowingReadAccessTo: folder)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -71,11 +79,34 @@ final class ConsoleWindowController: NSObject, NSWindowDelegate, WKNavigationDel
         if update {
             webView?.evaluateJavaScript("window.dispatchEvent(new Event('executor://update-available'))")
         }
-        webView?.evaluateJavaScript(target.script)
+        webView?.evaluateJavaScript(target.script) { _, error in
+            if let error { ErrorReporting.capture(.consoleJavaScript, osCode: (error as NSError).code) }
+        }
         if connect { webView?.evaluateJavaScript(ConsoleTarget.connectScript) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) { selectSection() }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
+        reportNavigationFailure(.consoleProvisionalNavigation, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
+        reportNavigationFailure(.consoleNavigation, error: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        ErrorReporting.capture(.consoleWebProcess)
+        guard self.webView === webView, !attemptedReload, let entryURL else { return }
+        attemptedReload = true
+        webView.loadFileURL(entryURL, allowingReadAccessTo: entryURL.deletingLastPathComponent())
+    }
+
+    private func reportNavigationFailure(_ fault: ErrorReporting.Fault, error: Error) {
+        let code = error as NSError
+        guard code.domain != NSURLErrorDomain || code.code != NSURLErrorCancelled else { return }
+        ErrorReporting.capture(fault, osCode: code.code)
+    }
 
     func webView(
         _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,

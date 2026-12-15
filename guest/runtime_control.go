@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 )
 
@@ -45,8 +46,8 @@ type runtimeController struct {
 	manifest *runtimeManifest
 }
 
-// A session can have a draft to report without carrying a runtime bundle — a
-// workspace-only guest still edits files — so the controller exists whenever
+// A session can have a draft to report without carrying a runtime bundle â€” a
+// workspace-only guest still edits files â€” so the controller exists whenever
 // either does, and each capability stays independently absent.
 func newRuntimeController(manifest *runtimeManifest, drafts draftSource) *runtimeController {
 	if manifest == nil && drafts == nil {
@@ -174,7 +175,61 @@ func runtimeControlUnavailable() []byte {
 	return []byte(`{"code":"EXECUTOR_GUEST_CAPABILITY_UNAVAILABLE"}`)
 }
 
-func handleRuntimeControlRequest(payload []byte, controller *runtimeController) []byte {
+type guestFaultCode string
+
+const (
+	guestDraftFault   guestFaultCode = "EXECUTOR_GUEST_DRAFT_FAULT"
+	guestBrowserFault guestFaultCode = "EXECUTOR_GUEST_BROWSER_FAULT"
+	guestCommandFault guestFaultCode = "EXECUTOR_GUEST_COMMAND_FAULT"
+	guestCommandPanic guestFaultCode = "EXECUTOR_GUEST_COMMAND_PANIC"
+	guestCodingFault  guestFaultCode = "EXECUTOR_GUEST_CODING_FAULT"
+	guestControlFault guestFaultCode = "EXECUTOR_GUEST_CONTROL_FAULT"
+	guestControlPanic guestFaultCode = "EXECUTOR_GUEST_CONTROL_PANIC"
+	guestBrowserPanic guestFaultCode = "EXECUTOR_GUEST_BROWSER_PANIC"
+	guestEgressPanic  guestFaultCode = "EXECUTOR_GUEST_EGRESS_PANIC"
+)
+
+var errCommandWaitPanic = errors.New("guest command waiter panicked")
+
+// There is one authenticated host per guest. A bounded mailbox delivers an
+// asynchronous runtime panic on its next request, before dispatching work.
+var guestAsyncFaults = make(chan guestFaultCode, 2)
+
+func recoverGuestRoutine(code guestFaultCode) {
+	if recover() != nil {
+		noteGuestRoutineFault(code)
+	}
+}
+
+func noteGuestRoutineFault(code guestFaultCode) {
+	select {
+	case guestAsyncFaults <- code:
+	default:
+	}
+}
+
+func runtimeControlFault(code guestFaultCode) []byte {
+	return []byte(`{"code":"` + string(code) + `"}`)
+}
+
+func runtimeOperationFault(err error, code guestFaultCode) []byte {
+	if errors.Is(err, errInvalidFrame) {
+		return runtimeControlUnavailable()
+	}
+	return runtimeControlFault(code)
+}
+
+func handleRuntimeControlRequest(payload []byte, controller *runtimeController) (response []byte) {
+	defer func() {
+		if recover() != nil {
+			response = runtimeControlFault(guestControlPanic)
+		}
+	}()
+	select {
+	case fault := <-guestAsyncFaults:
+		return runtimeControlFault(fault)
+	default:
+	}
 	request, err := decodeRuntimeControlRequest(payload)
 	if err != nil || controller == nil {
 		return runtimeControlUnavailable()
@@ -185,11 +240,11 @@ func handleRuntimeControlRequest(payload []byte, controller *runtimeController) 
 		}
 		scan, err := controller.drafts.scan(request.Cursor)
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeOperationFault(err, guestDraftFault)
 		}
 		result, err := json.Marshal(scan)
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeControlFault(guestControlFault)
 		}
 		return result
 	}
@@ -199,17 +254,20 @@ func handleRuntimeControlRequest(payload []byte, controller *runtimeController) 
 		}
 		chunk, err := controller.drafts.read(request.Path, request.Offset, request.MaxResultBytes)
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeOperationFault(err, guestDraftFault)
 		}
 		result, err := json.Marshal(chunk)
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeControlFault(guestControlFault)
 		}
 		return result
 	}
 	if request.Operation == "browser.open" {
-		if controller.browser == nil || controller.browser.open(request.URL) != nil {
+		if controller.browser == nil {
 			return runtimeControlUnavailable()
+		}
+		if err := controller.browser.open(request.URL); err != nil {
+			return runtimeOperationFault(err, guestBrowserFault)
 		}
 		return []byte(`{"status":"started","version":1}`)
 	}
@@ -219,14 +277,14 @@ func handleRuntimeControlRequest(payload []byte, controller *runtimeController) 
 		}
 		observation, err := controller.browser.observation(request.IncludeScreenshot)
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeOperationFault(err, guestBrowserFault)
 		}
 		result, err := json.Marshal(struct {
 			Observation browserObservation `json:"observation"`
 			Version     int                `json:"version"`
 		}{Observation: observation, Version: guestRuntimeControlVersion})
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeControlFault(guestControlFault)
 		}
 		return result
 	}
@@ -236,14 +294,14 @@ func handleRuntimeControlRequest(payload []byte, controller *runtimeController) 
 		}
 		result, err := controller.browser.action(browserActionFromRequest(request))
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeOperationFault(err, guestBrowserFault)
 		}
 		encoded, err := json.Marshal(struct {
 			Action  browserActionResult `json:"action"`
 			Version int                 `json:"version"`
 		}{Action: result, Version: guestRuntimeControlVersion})
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeControlFault(guestControlFault)
 		}
 		return encoded
 	}
@@ -253,20 +311,26 @@ func handleRuntimeControlRequest(payload []byte, controller *runtimeController) 
 		}
 		result, err := controller.command.execute(commandRequestFromRuntime(request))
 		if err != nil {
-			return runtimeControlUnavailable()
+			if errors.Is(err, errCommandWaitPanic) {
+				return runtimeControlFault(guestCommandPanic)
+			}
+			return runtimeOperationFault(err, guestCommandFault)
 		}
 		encoded, err := json.Marshal(struct {
 			Result  commandResult `json:"result"`
 			Version int           `json:"version"`
 		}{Result: result, Version: guestRuntimeControlVersion})
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeControlFault(guestControlFault)
 		}
 		return encoded
 	}
 	if request.Operation == "coding.launch" {
-		if controller.coding == nil || controller.coding.launch(codingAgent(request.Agent), request.Prompt) != nil {
+		if controller.coding == nil {
 			return runtimeControlUnavailable()
+		}
+		if err := controller.coding.launch(codingAgent(request.Agent), request.Prompt); err != nil {
+			return runtimeOperationFault(err, guestCodingFault)
 		}
 		result, err := json.Marshal(struct {
 			Agent   codingAgent `json:"agent"`
@@ -274,7 +338,7 @@ func handleRuntimeControlRequest(payload []byte, controller *runtimeController) 
 			Version int         `json:"version"`
 		}{Agent: codingAgent(request.Agent), Status: "started", Version: guestRuntimeControlVersion})
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeControlFault(guestControlFault)
 		}
 		return result
 	}
@@ -284,20 +348,23 @@ func handleRuntimeControlRequest(payload []byte, controller *runtimeController) 
 		}
 		observation, err := controller.coding.observation()
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeOperationFault(err, guestCodingFault)
 		}
 		result, err := json.Marshal(struct {
 			Observation codingObservation `json:"observation"`
 			Version     int               `json:"version"`
 		}{Observation: observation, Version: guestRuntimeControlVersion})
 		if err != nil {
-			return runtimeControlUnavailable()
+			return runtimeControlFault(guestControlFault)
 		}
 		return result
 	}
 	if request.Operation == "coding.close" {
-		if controller.coding == nil || controller.coding.close() != nil {
+		if controller.coding == nil {
 			return runtimeControlUnavailable()
+		}
+		if err := controller.coding.close(); err != nil {
+			return runtimeOperationFault(err, guestCodingFault)
 		}
 		return []byte(`{"status":"closed","version":1}`)
 	}
@@ -314,7 +381,7 @@ func handleRuntimeControlRequest(payload []byte, controller *runtimeController) 
 		Version: guestRuntimeControlVersion,
 	})
 	if err != nil {
-		return runtimeControlUnavailable()
+		return runtimeControlFault(guestControlFault)
 	}
 	return result
 }

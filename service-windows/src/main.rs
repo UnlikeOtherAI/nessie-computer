@@ -186,15 +186,24 @@ fn setup(mode: &str, outcome: Result<(), Refusal>) -> Result<(), String> {
     outcome.map_err(|refusal| setup_report::report(mode, &refusal))
 }
 
+fn fault(stage: &'static str, code: &'static str, os_code: Option<i32>) {
+    nessie_executor_telemetry::capture_fault(COMPONENT, stage, code, os_code);
+}
+
+const COMPONENT: nessie_executor_telemetry::Component =
+    nessie_executor_telemetry::Component::WindowsService;
+
 fn main() {
-    let dsn = std::env::var("NESSIE_COMPUTER_SENTRY_DSN").ok()
-        .or_else(|| option_env!("NESSIE_COMPUTER_SENTRY_DSN").map(str::to_owned))
-        .filter(|dsn| !dsn.is_empty());
-    let _sentry = dsn.map(|dsn| sentry::init(
-        sentry::ClientOptions::new().dsn(&dsn).maybe_release(option_env!("GITHUB_SHA")),
-    ));
+    let _telemetry = nessie_executor_telemetry::init(COMPONENT, env!("CARGO_PKG_VERSION"));
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let outcome = match parse_mode(&arguments) {
+    let mode = parse_mode(&arguments);
+    let stage = match &mode {
+        Ok(Mode::RunService) => None, // The SCM boundary reports its own stage.
+        Ok(Mode::JoinHypervAdministrators) => Some("join_hyperv_alias"),
+        Ok(Mode::SecureStateRoot) => Some("installer_state_root"),
+        Err(_) => None, // Invocation mistakes are not service faults.
+    };
+    let outcome = match mode {
         Ok(Mode::RunService) => service::run(),
         Ok(Mode::Control) => client::run(),
         Ok(Mode::JoinHypervAdministrators) => hyperv::join_hyperv_administrators(),
@@ -213,9 +222,11 @@ fn main() {
         // Either way the reason belongs on stderr rather than in a dialog no
         // unattended install would ever show. Setup modes also wrote it to the
         // Application event log, which outlives the installer's rollback.
-        sentry::capture_message(&reason, sentry::Level::Error);
-        drop(_sentry);
+        if let Some(stage) = stage {
+            fault(stage, "startup_refused", None);
+        }
         eprintln!("{reason}");
+        nessie_executor_telemetry::flush();
         std::process::exit(1);
     }
 }

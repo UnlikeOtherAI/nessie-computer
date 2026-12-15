@@ -55,6 +55,19 @@ const runner = (answers: Record<string, Answer>): CommandRunner => (
   }
 )
 
+test('workload children cannot inherit or set the executor reporting DSN', async () => {
+  const env = await buildAgentEnvironment({
+    platform: 'win32',
+    received: { NESSIE_EXECUTOR_SENTRY_DSN: 'inherited' },
+    config: {
+      inheritUserSession: false,
+      pass: ['NESSIE_EXECUTOR_SENTRY_DSN'],
+      set: { nessie_executor_sentry_dsn: 'replacement' },
+    },
+  })
+  assert.equal(Object.keys(env).some((name) => name.toUpperCase() === 'NESSIE_EXECUTOR_SENTRY_DSN'), false)
+})
+
 test('registry values are read with their kinds, including empty ones, and anything else reads as none', () => {
   const { machine } = parseRegistryJson(REGISTRY)
   assert.deepEqual(machine.slice(0, 2), [

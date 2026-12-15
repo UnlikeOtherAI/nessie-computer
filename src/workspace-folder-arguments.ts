@@ -1,3 +1,4 @@
+import { ExecutorUsageError } from './error-reporting.js'
 import {
   deriveExecutorWorkspaceFolderName,
   type ExecutorWorkspaceFolder,
@@ -31,16 +32,16 @@ export const parseExecutorWorkspaceFolderArguments = (
   const named = args.includes('--folder')
   const single = args.includes('--workspace')
   if (named && single) {
-    throw new Error('Name the workspace folders with --folder, or give a single one with --workspace.')
+    throw new ExecutorUsageError('Name the workspace folders with --folder, or give a single one with --workspace.')
   }
   if (single) {
     const path = args[args.indexOf('--workspace') + 1]
-    if (!path || path.startsWith('--')) throw new Error('--workspace needs an absolute directory.')
+    if (!path || path.startsWith('--')) throw new ExecutorUsageError('--workspace needs an absolute directory.')
     return [{ name: deriveExecutorWorkspaceFolderName(path), path }]
   }
   if (!named) {
     if (!required) return undefined
-    throw new Error(
+    throw new ExecutorUsageError(
       'Give at least one --folder <name>=<absolute-path>, or a single --workspace <absolute-path>.',
     )
   }
@@ -49,13 +50,13 @@ export const parseExecutorWorkspaceFolderArguments = (
     if (argument !== '--folder') continue
     const value = args[index + 1]
     if (!value || value.startsWith('--')) {
-      throw new Error('--folder needs <name>=<absolute-path>.')
+      throw new ExecutorUsageError('--folder needs <name>=<absolute-path>.')
     }
     // Split on the first `=` only: a host path may contain one, a name may not.
     const separator = value.indexOf('=')
     const name = separator < 0 ? '' : value.slice(0, separator)
     const path = separator < 0 ? '' : value.slice(separator + 1)
-    if (!name || !path) throw new Error(`--folder needs <name>=<absolute-path>, not "${value}".`)
+    if (!name || !path) throw new ExecutorUsageError(`--folder needs <name>=<absolute-path>, not "${value}".`)
     folders.push({ name, path })
   }
   return folders
@@ -71,7 +72,7 @@ export const workspaceFoldersFromInput = (
   value: unknown,
   label: string,
 ): ExecutorWorkspaceFolder[] => {
-  const malformed = (): never => { throw new Error(`${label} is malformed.`) }
+  const malformed = (): never => { throw new ExecutorUsageError(`${label} is malformed.`) }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return malformed()
   const input = value as { workspaceFolders?: unknown; workspaceRoot?: unknown }
   if (input.workspaceFolders !== undefined && input.workspaceRoot !== undefined) return malformed()

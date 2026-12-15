@@ -95,6 +95,7 @@ xcodebuild \
   -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath "${derived_data}" \
   CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+  NESSIE_EXECUTOR_SENTRY_DSN="${NESSIE_EXECUTOR_SENTRY_DSN:-}" \
   build >&2
 
 app_path="${derived_data}/Build/Products/${configuration}/Nessie Executor.app"
