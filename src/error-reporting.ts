@@ -79,6 +79,7 @@ export const initializeExecutorErrorReporting = (
       if (typeof phase !== 'string' || !codePattern.test(phase)
         || typeof faultCode !== 'string' || !codePattern.test(faultCode)) return null
       return {
+        type: undefined,
         event_id: event.event_id,
         timestamp: event.timestamp,
         platform: 'node',
