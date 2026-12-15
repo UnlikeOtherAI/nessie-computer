@@ -69,7 +69,6 @@ export const initializeExecutorErrorReporting = (
     release,
     environment: 'production',
     defaultIntegrations: false,
-    sendDefaultPii: false,
     tracesSampleRate: 0,
     sendClientReports: false,
     ...(transport ? { transport } : {}),
