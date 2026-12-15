@@ -92,5 +92,7 @@ export const verifyT3LocalSource = async (directory: string, runtime: Runtime) =
   if (process.platform === 'linux') return linuxOwnsPorts(runtime)
   const sockets = await run('/usr/sbin/lsof',
     ['-nP', '-a', '-p', String(runtime.pid), '-iTCP:' + runtime.port, '-sTCP:LISTEN', '-Fn'])
-  return sockets.split('\n').some(line => line === 'n127.0.0.1:' + runtime.port || line === 'n*:' + runtime.port)
+  return sockets.split('\n').some(line =>
+    line === 'n127.0.0.1:' + runtime.port || line === 'n*:' + runtime.port
+    || line === 'n[::1]:' + runtime.port || line === 'n[::]:' + runtime.port)
 }
