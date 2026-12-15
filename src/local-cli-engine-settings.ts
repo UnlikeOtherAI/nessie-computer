@@ -37,7 +37,10 @@ export const parseLocalCliEngineKey = (value: string): LocalCliEngineKey => {
 }
 
 const Settings = z.object({ version: z.literal(1), off: z.array(KeySchema).max(MAX_KEYS),
-  teamCodex: z.record(z.string().uuid(), z.object({ executorId: z.string().uuid(), grant: z.string().uuid() }).strict()).optional() }).strict()
+  teamCodex: z.record(z.string().uuid(), z.object({
+    executorId: z.string().uuid(), grant: z.string().uuid(),
+  }).strict()).optional(),
+}).strict()
 /** `yes` Nessie has the host; `not_yet` registration was refused as unknown (an older Nessie) or failed. */
 const Status = z.object({
   version: z.literal(1), checkedAt: z.string().datetime(),
@@ -100,7 +103,9 @@ export const setTeamCodexGrant = async (stateDir: string, executorId: string, pr
       if (teamCodex[profileId]?.executorId === executorId) return
       teamCodex[profileId] = { executorId, grant: randomUUID() }
     } else delete teamCodex[profileId]
-    await replaceOwnerOnlyJson(join(stateDir, SETTINGS), Settings.parse({ version: 1, off: settings?.off ?? [], teamCodex }))
+    await replaceOwnerOnlyJson(join(stateDir, SETTINGS), Settings.parse({
+      version: 1, off: settings?.off ?? [], teamCodex,
+    }))
   } finally { await lease.release() }
 }
 

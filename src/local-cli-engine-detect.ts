@@ -26,7 +26,8 @@ export type LocalCliDetection = {
 export type LocalCliProbes = {
   findProgram: (engine: LocalCliEngine, env: NodeJS.ProcessEnv) => Promise<ProviderProgram | undefined>
   claudeStatus: (program: string, env: NodeJS.ProcessEnv) => Promise<{ signedIn: boolean; account?: string }>
-  codexStatus: (program: string, env: NodeJS.ProcessEnv) => Promise<{ signedIn: boolean; account?: string; apiKeyAuth?: boolean }>
+  codexStatus: (program: string, env: NodeJS.ProcessEnv) =>
+    Promise<{ signedIn: boolean; account?: string; apiKeyAuth?: boolean }>
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
