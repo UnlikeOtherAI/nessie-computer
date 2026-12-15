@@ -113,7 +113,14 @@ export const resolveDirectT3Executable = (
   } catch {
     throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Unable to read Windows T3 CLI shim.')
   }
-  const match = /"([^"\r\n]+\.exe)"\s+%\*/iu.exec(content) ?? /(?:^|\s)([^\s"\r\n]+\.exe)\s+%\*/imu.exec(content)
+  const lines = content
+    .split(/\r?\n/u)
+    .map(line => line.trim())
+    .filter(line => line.length > 0 && !/^@echo\s+off$/iu.test(line))
+  if (lines.length !== 1) {
+    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run multi-statement Windows command shim.')
+  }
+  const match = /^"([^"\r\n]+\.exe)"\s+%\*$/iu.exec(lines[0]!) ?? /^([^\s"\r\n]+\.exe)\s+%\*$/iu.exec(lines[0]!)
   const target = match?.[1]?.trim()
   if (!target || target.includes('%') || !isAbsolute(target)) {
     throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run unresolved Windows command shim.')
