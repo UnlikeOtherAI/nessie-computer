@@ -115,6 +115,14 @@ test('an unknown command is typed wrong: exit 2 and a pointer to help', async ()
   assert.equal(JSON.parse(json.out()).error.code, 'USAGE')
 })
 
+test('team inference commands require an explicit team before touching a local account', async () => {
+  for (const action of ['add-team', 'share', 'unshare']) {
+    const run = capture()
+    assert.equal(await runUserCli(['ai', 'local', action, 'Work'], { context: run.context }), 2)
+    assert.match(run.err(), /Choose the team with --team/u)
+  }
+})
+
 test('the real entry routes help and --version, and leaves plumbing as it was', () => {
   const entry = fileURLToPath(new URL('../src/index.ts', import.meta.url))
   const env = { ...process.env }

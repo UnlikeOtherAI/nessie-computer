@@ -43,6 +43,9 @@ const describeRow = (row: LocalCliEngineRow): string[] => {
 export const runAiLocal = async (run: CliRun): Promise<void> => {
   const [action = 'list', ...rest] = operands(run.options, 2, 3, COMMAND)
   acceptOnly(run.options, COMMAND, action === 'on' || action === 'off' ? ['--account'] : [])
+  if (['add-team', 'share', 'unshare'].includes(action) && !run.options.team) {
+    throw new CliUsageError('Choose the team with --team before changing shared inference.', COMMAND)
+  }
   const team = await run.team()
   if (team.route !== 'local') {
     throw new CliRefusal('LOCAL_AI_SERVICE_TEAM', `${team.label} runs in the Nessie Computer service, `

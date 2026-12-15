@@ -213,18 +213,22 @@ teams the background service runs.
 nessie-computer ai local [list]            [--team <team>]
 nessie-computer ai local on|off claude-code|codex [--account <account>] [--team <team>]
 nessie-computer ai local add claude-code|codex <name> [--team <team>]   # runs the program's own sign-in
+nessie-computer ai local add-team <name> --team <team>
+nessie-computer ai local share|unshare <account> --team <team>
 nessie-computer ai local sign-in <account> [--team <team>]
 nessie-computer ai local remove <account> [--team <team>]
 ```
-`list` shows each program, the account it's signed in to and whether it's
-available to the team's agents. A program that is installed and signed in is
-on for every team by default; `off` stops that team's agents using it and `on`
-undoes that. Agents use the program's own sign-in, and Nessie decides whether
-only you or the whole team may. `add` makes another account on this computer,
-on by default, and runs the program's own sign-in in this terminal; `--account`
-picks it for `on` and `off`. `remove`
-signs it out and deletes it. Not on Windows teams the background service runs:
-the service can't use your sign-in.
+Personal sign-ins are for private agents. Use `list` to see the available
+programs and accounts. Use `add` to sign in to another account, `--account`
+to select one for `on` or `off`, and `remove` to sign out and delete it.
+
+For a shared agent, pipe a dedicated OpenAI project service account key from a
+secret manager to `add-team`. Codex reads it from standard input. Never put a
+key in the command line. The computer owner can use `share` and `unshare` to
+offer or withdraw a named Codex API profile for the selected team. Nessie
+also requires team approval in UnlikeOtherAuthenticator. After withdrawal or
+`off`, the owner must approve the profile again and reconnect it to the agent.
+The Windows background service cannot use these sign-ins.
 
 ### `ai plans` — ChatGPT plans
 ```sh
