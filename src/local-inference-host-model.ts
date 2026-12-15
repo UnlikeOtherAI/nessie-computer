@@ -34,6 +34,7 @@ export const publishedModel = (model: ObservedOllamaModel, reportedAt: string): 
     ? { personalBackgroundConsentRevision: model.personalBackgroundConsentRevision } : {}),
   capabilities: knownCapabilities(model),
   ...(model.identitySource ? { identitySource: model.identitySource } : {}),
+  ...(model.cliTeamGrant ? { cliTeamGrant: model.cliTeamGrant } : {}),
   ...(model.cliEngine ? { cliEngine: model.cliEngine } : {}),
   ...(model.cliEngineState ? { cliEngineState: model.cliEngineState } : {}),
   manifestDigest: model.manifestDigest,

@@ -14,7 +14,7 @@ import { applyLocalCliEngineOperation, localCliEngineRows } from '../src/local-c
 import { codexAccountStatus, detectLocalCliEngines, type LocalCliProbes } from '../src/local-cli-engine-detect.js'
 import { registerLocalCliHost } from '../src/local-cli-engine-host.js'
 import { createLocalCliEngineManager } from '../src/local-cli-engine-manager.js'
-import { readLocalCliStatus, setLocalCliAvailability, writeLocalCliStatus } from '../src/local-cli-engine-settings.js'
+import { readTeamCodexGrant, setTeamCodexGrant, readLocalCliStatus, setLocalCliAvailability, writeLocalCliStatus } from '../src/local-cli-engine-settings.js'
 import { LocalInferenceApiError } from '../src/local-inference-api.js'
 import type { LocalInferenceHostSession } from '../src/local-inference-host-session.js'
 import { ensureOwnerOnlyStateDirectory } from '../src/state-security.js'
@@ -36,6 +36,28 @@ const folders = async () => {
   const done = () => rm(root, { recursive: true, force: true })
   return { root, teamA: teamA!, teamB: teamB!, accounts: accounts!, done }
 }
+
+test('team Codex consent is scoped to one pairing and cannot revive after withdrawal', { skip: WINDOWS_STATE_HELPER_SKIP }, async () => {
+  const dirs = await folders()
+  try {
+    const pairing = randomUUID()
+    const profile = randomUUID()
+    const read = () => readTeamCodexGrant(dirs.teamA, pairing, profile)
+    assert.equal(await read(), null)
+    await setTeamCodexGrant(dirs.teamA, pairing, profile, true)
+    const grant = await read()
+    assert.ok(grant)
+    assert.equal(await readTeamCodexGrant(dirs.teamB, pairing, profile), null)
+    assert.equal(await readTeamCodexGrant(dirs.teamA, randomUUID(), profile), null)
+    await setTeamCodexGrant(dirs.teamA, pairing, profile, false)
+    assert.equal(await read(), null)
+    await setTeamCodexGrant(dirs.teamA, pairing, profile, true)
+    assert.notEqual(await read(), grant)
+    await setLocalCliAvailability(dirs.teamA, { engine: 'codex', profileId: profile }, false)
+    await setLocalCliAvailability(dirs.teamA, { engine: 'codex', profileId: profile }, true)
+    assert.equal(await read(), null)
+  } finally { await dirs.done() }
+})
 
 test('detection reports installed, signed in and the account, for each account', { skip: WINDOWS_STATE_HELPER_SKIP }, async () => {
   const dirs = await folders()

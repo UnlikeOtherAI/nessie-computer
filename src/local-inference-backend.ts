@@ -18,6 +18,7 @@ export type ObservedInferenceModel = {
   /** A Claude Code or Codex engine on a `local_cli` host (docs/local-cli-engines.md). */
   cliEngine?: LocalCliEngine
   cliEngineState?: LocalCliEngineState
+  cliTeamGrant?: string
   manifestDigest: string
   name: string
   numCtxCap: number | null

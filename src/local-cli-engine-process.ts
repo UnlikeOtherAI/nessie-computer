@@ -59,6 +59,7 @@ export const cliEngineEnvironment = (
 }
 
 export type CliTurnOptions = {
+  apiKeyOnly?: boolean
   systemPrompt: string
   model?: string
   effort?: 'low' | 'medium' | 'high'
@@ -76,6 +77,7 @@ export const cliEngineArguments = (engine: CliProgram, folder: string, options: 
       '--system-prompt', options.systemPrompt, ...(options.partialMessages ? ['--include-partial-messages'] : []),
       ...(options.model ? ['--model', options.model] : []), ...(options.effort ? ['--effort', options.effort] : [])]
     : ['exec', '--strict-config', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
+      ...(options.apiKeyOnly ? ['-c', 'forced_login_method="api"'] : []),
       '--sandbox', 'read-only', '-C', folder, '-c', 'approval_policy="never"',
       '-c', 'project_doc_max_bytes=0', '-c', 'web_search="disabled"', '-c', 'mcp_servers={}',
       ...['shell_tool', 'apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'browser_use', 'computer_use',

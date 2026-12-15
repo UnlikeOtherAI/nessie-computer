@@ -135,6 +135,8 @@ export const ObservedLocalModelSchema = z.object({
   /** A Claude Code or Codex CLI engine on a `local_cli` host (docs/local-cli-engines.md). */
   cliEngine: LocalCliEngineSchema.optional(),
   cliEngineState: LocalCliEngineStateSchema.optional(),
+  /** Owner approval generation for a named Codex API profile on this pairing. */
+  cliTeamGrant: z.string().uuid().optional(),
   modelRevision: NonEmptyStringSchema.max(256).optional(),
   manifestDigest: z.string().regex(/^[a-f0-9]{64}$/),
   name: NonEmptyStringSchema.max(200),
@@ -145,6 +147,9 @@ export const ObservedLocalModelSchema = z.object({
   reportedAt: TimestampSchema,
   sizeBytes: z.number().int().nonnegative().nullable(),
 }).superRefine((model, ctx) => {
+  if (model.cliTeamGrant && (model.cliEngine !== 'codex' || model.cliEngineState !== 'ready' || model.inferenceSource)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Team inference requires a ready Codex API profile' })
+  }
   if (model.personalBackgroundConsentRevision != null
     && model.inferenceSource?.kind !== 'chatgpt') {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Background consent belongs to a personal ChatGPT source' })
