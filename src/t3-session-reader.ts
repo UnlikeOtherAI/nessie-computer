@@ -58,26 +58,47 @@ try {
   try {
     db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=200')
     const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
+    const tableCols = name => {
+      if (!hasTable(name)) return new Set()
+      return new Set(db.prepare("PRAGMA table_info(" + name + ")").all().map(c => String(c.name)))
+    }
+    const tCols = tableCols('orchestration_v2_projection_threads')
+    const pCols = tableCols('projection_projects')
+    const rCols = tableCols('orchestration_v2_projection_runs')
     const hasRequests = hasTable('orchestration_v2_projection_runtime_requests')
     const hasPrs = hasTable('projection_thread_pull_requests')
     const hasRuntime = hasTable('provider_session_runtime')
     const nowMs = Date.now()
+    const col = (cols, alias, name) => (cols.has(name) ? alias + "." + name : "NULL AS " + name)
     const sql =
       "WITH recent AS MATERIALIZED (" +
-      " SELECT t.thread_id, substr(t.title,1,240) AS title, t.updated_at, t.created_at," +
-      "   t.default_provider, t.provider_instance_id, t.payload_json," +
-      "   substr(p.title,1,120) AS project_title, p.workspace_root, p.project_icon_json" +
+      " SELECT t.thread_id, substr(t.title,1,240) AS title, t.updated_at," +
+      "   " + col(tCols, 't', 'created_at') + "," +
+      "   " + col(tCols, 't', 'default_provider') + "," +
+      "   " + col(tCols, 't', 'provider_instance_id') + "," +
+      "   " + col(tCols, 't', 'payload_json') + "," +
+      "   " + (pCols.has('title') ? "substr(p.title,1,120) AS project_title," : "NULL AS project_title,") +
+      "   " + col(pCols, 'p', 'workspace_root') + "," +
+      "   " + col(pCols, 'p', 'project_icon_json') +
       " FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id=t.project_id" +
       " WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL" +
-      "   AND (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END) IS NULL" +
+      (tCols.has('payload_json')
+        ? " AND (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END) IS NULL"
+        : "") +
       " ORDER BY t.updated_at DESC, t.thread_id DESC LIMIT 1001)" +
       " SELECT t.thread_id AS id, t.title, t.updated_at AS updatedAt, t.created_at AS createdAt," +
       "   t.default_provider AS defaultProvider, t.provider_instance_id AS providerInstanceId, t.payload_json AS payloadJson," +
       "   t.project_title AS projectTitle, t.workspace_root AS workspaceRoot, t.project_icon_json AS projectIconJson," +
       "   (SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runStatus," +
-      "   (SELECT r.requested_at FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runRequestedAt," +
-      "   (SELECT r.completed_at FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runCompletedAt," +
-      "   (SELECT r.provider FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runProvider," +
+      (rCols.has('requested_at')
+        ? " (SELECT r.requested_at FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runRequestedAt,"
+        : " NULL AS runRequestedAt,") +
+      (rCols.has('completed_at')
+        ? " (SELECT r.completed_at FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runCompletedAt,"
+        : " NULL AS runCompletedAt,") +
+      (rCols.has('provider')
+        ? " (SELECT r.provider FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runProvider,"
+        : " NULL AS runProvider,") +
       (hasRequests
         ? " (SELECT q.kind FROM orchestration_v2_projection_runtime_requests q WHERE q.thread_id=t.thread_id AND q.status='pending' ORDER BY CASE q.kind WHEN 'approval' THEN 0 ELSE 1 END, q.created_at ASC LIMIT 1) AS pendingKind,"
         : " NULL AS pendingKind,") +
@@ -136,6 +157,9 @@ try {
       const providerRaw = String(payload.providerInstanceId || item.providerInstanceId || item.runProvider || item.defaultProvider || '').slice(0, 60)
       const modelRaw = payload.modelSelection && typeof payload.modelSelection.model === 'string'
         ? payload.modelSelection.model.slice(0, 120) : ''
+      const branchRaw = typeof payload.branch === 'string'
+        ? payload.branch.slice(0, 160)
+        : (payload.git && typeof payload.git.branch === 'string' ? payload.git.branch.slice(0, 160) : '')
       const prArrayCount = Array.isArray(payload.pullRequests) ? payload.pullRequests.length : 0
       const prCount = Math.max(Number(item.prCount || 0), prArrayCount)
       const row = {
@@ -156,6 +180,7 @@ try {
         ...(isScratch ? { isScratch: true } : {}),
         ...(providerRaw ? { provider: providerRaw } : {}),
         ...(modelRaw ? { model: modelRaw } : {}),
+        ...(branchRaw ? { branch: branchRaw } : {}),
         ...(prCount > 0 ? { pullRequestCount: Math.min(prCount, 999) } : {}),
       }
       bytes += Buffer.byteLength(JSON.stringify(row))

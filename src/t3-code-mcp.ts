@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -95,12 +97,39 @@ const nonEmptyString = (value: unknown, max: number, field: string): string => {
   return value
 }
 
-const runT3Cli = async (cliPath: string, args: string[]): Promise<unknown> => {
-  const isCmd = process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(cliPath)
-  const program = isCmd ? (process.env.ComSpec ?? 'cmd.exe') : cliPath
-  const argv = isCmd ? ['/d', '/s', '/c', cliPath, ...args] : args
+/**
+ * Resolve a direct native executable for the T3 CLI without ever invoking a shell.
+ * On Windows, T3 installs a `.cmd` shim (e.g. `"C:\...\t3.exe" %*`); parse the
+ * referenced `.exe` directly and fail closed if the shim cannot be resolved.
+ */
+export const resolveDirectT3Executable = (
+  cliPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string => {
+  if (platform !== 'win32' || !/\.(?:cmd|bat)$/iu.test(cliPath)) return cliPath
+  let content: string
   try {
-    const { stdout } = await execFileAsync(program, argv, {
+    content = readFileSync(cliPath, 'utf8').slice(0, 4096)
+  } catch {
+    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Unable to read Windows T3 CLI shim.')
+  }
+  const match = /"([^"\r\n]+\.exe)"\s+%\*/iu.exec(content) ?? /(?:^|\s)([^\s"\r\n]+\.exe)\s+%\*/imu.exec(content)
+  const target = match?.[1]?.trim()
+  if (!target || target.includes('%') || !isAbsolute(target)) {
+    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run unresolved Windows command shim.')
+  }
+  const resolved = resolve(target)
+  if (!/\.exe$/iu.test(resolved) || !existsSync(resolved)) {
+    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Resolved T3 executable does not exist.')
+  }
+  return resolved
+}
+
+const runT3Cli = async (cliPath: string, args: string[]): Promise<unknown> => {
+  const program = resolveDirectT3Executable(cliPath)
+  try {
+    const { stdout } = await execFileAsync(program, args, {
+      shell: false,
       windowsHide: true,
       timeout: CLI_TIMEOUT_MS,
       maxBuffer: MAX_OUTPUT_BYTES,

@@ -46,6 +46,7 @@ export const T3LocalSessionRowSchema = z.object({
   isScratch: z.boolean().optional(),
   provider: z.string().max(60).optional(),
   model: z.string().max(120).optional(),
+  branch: z.string().max(160).optional(),
   pullRequestCount: z.number().int().nonnegative().max(999).optional(),
   pullRequestState: z.enum(['open', 'merged', 'closed', 'draft']).optional(),
 }).strict()

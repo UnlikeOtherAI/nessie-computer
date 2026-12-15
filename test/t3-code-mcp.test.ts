@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { callT3CodeMcpTool, T3CodeMcpError } from '../src/t3-code-mcp.js'
+import { callT3CodeMcpTool, resolveDirectT3Executable, T3CodeMcpError } from '../src/t3-code-mcp.js'
 
 test('t3_list_sessions filters by section and caps limit', async () => {
   const result = await callT3CodeMcpTool({
@@ -50,4 +53,24 @@ test('rejects invalid arguments and unknown tools cleanly', async () => {
     callT3CodeMcpTool({ name: 't3_nope', args: {} }),
     (err: unknown) => err instanceof T3CodeMcpError && err.code === 'unsupported_tool',
   )
+})
+
+test('resolveDirectT3Executable extracts native .exe from Windows .cmd shim and fails closed on unsafe shims', () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-shim-test-'))
+  try {
+    const fakeExe = join(dir, 't3.exe')
+    writeFileSync(fakeExe, 'MZ', 'utf8')
+    const validShim = join(dir, 't3.cmd')
+    writeFileSync(validShim, `@echo off\r\n"${fakeExe}" %*\r\n`, 'utf8')
+    assert.equal(resolveDirectT3Executable(validShim, 'win32'), fakeExe)
+
+    const badShim = join(dir, 'bad.cmd')
+    writeFileSync(badShim, '@echo off\r\nnode "%~dp0\\cli.js" %*\r\n', 'utf8')
+    assert.throws(
+      () => resolveDirectT3Executable(badShim, 'win32'),
+      (err: unknown) => err instanceof T3CodeMcpError && err.code === 't3_cli_unsupported_shim',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
