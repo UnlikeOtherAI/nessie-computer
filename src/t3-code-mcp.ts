@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -109,8 +109,12 @@ export const resolveDirectT3Executable = (
   if (platform !== 'win32' || !/\.(?:cmd|bat)$/iu.test(cliPath)) return cliPath
   let content: string
   try {
-    content = readFileSync(cliPath, 'utf8').slice(0, 4096)
-  } catch {
+    if (statSync(cliPath).size > 4096) {
+      throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run oversized Windows command shim.')
+    }
+    content = readFileSync(cliPath, 'utf8')
+  } catch (error) {
+    if (error instanceof T3CodeMcpError) throw error
     throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Unable to read Windows T3 CLI shim.')
   }
   const lines = content
