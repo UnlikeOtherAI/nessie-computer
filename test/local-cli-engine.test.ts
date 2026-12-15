@@ -22,6 +22,26 @@ const detection = (signedIn = true): LocalCliDetection => ({
   program: { path: process.execPath, version: 'fixture 1' }, env: process.env,
 })
 
+test('only a named Codex API profile advertises pairing consent and withdrawal changes its digest', async () => {
+  const profileId = 'cacdb89a-a377-47d4-883b-08b64b3bb251'
+  let grant: string | null = '90b542b8-53fc-40da-8d28-8f0ad1879aee'
+  let apiKeyAuth = false
+  let now = 0
+  const backend = createLocalCliEngineBackend({ engine: 'codex', profileId, name: 'Team',
+    teamGrant: async () => grant,
+    detect: async () => ({ ...detection(), engine: 'codex', profileId, apiKeyAuth }),
+  }, { run: fakeRun(), now: () => now })
+  const read = async () => { now += 61_000; return (await backend.observe())[0]! }
+  const personal = await read()
+  assert.equal(personal.cliTeamGrant, undefined)
+  apiKeyAuth = true
+  const shared = await read()
+  assert.equal(shared.cliTeamGrant, grant)
+  assert.notEqual(shared.manifestDigest, personal.manifestDigest)
+  grant = null
+  assert.equal((await read()).cliTeamGrant, undefined)
+})
+
 const fakeRun = (signedIn = true) => async (_file: string, args: string[]) => ({
   code: 0, missing: false,
   stdout: args.includes('--help') ? HELP : args.includes('--version') ? 'fixture 1'

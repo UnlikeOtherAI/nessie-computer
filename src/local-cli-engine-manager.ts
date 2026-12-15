@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import type { LocalCliWithdrawReason } from '@nessie/executor-protocol'
 
+import { readTeamCodexGrant } from './local-cli-engine-settings.js'
 import { runsUnderWindowsService } from './coding-session/self-check.js'
 import type { LocalInferenceHostSession } from './local-inference-host-session.js'
 import type { ExecutorLocalState } from './state-store.js'
@@ -109,7 +110,10 @@ export const createLocalCliEngineManager = (stateDir: string, initial: ExecutorL
       if (registration.kind === 'unsupported') unsupportedAt = Date.now()
       return 'not_yet'
     }
+    const profile = key.engine === 'codex' && account?.engine === 'codex' ? account.id : null
+    const pairing = state.executorId
     const backend = createLocalCliEngineBackend({ ...key, name: account?.name ?? null,
+      ...(profile ? { teamGrant: () => readTeamCodexGrant(stateDir, pairing, profile) } : {}),
       detect: async () => (await detectLocalCliEngines({ accounts: [], accountsRoot, only: key }))[0]!,
     }, {
       sessions: { refused: (sessionId) => gate?.refused(sessionId) ?? false },
