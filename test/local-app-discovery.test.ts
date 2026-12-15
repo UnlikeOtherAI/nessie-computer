@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -140,6 +140,32 @@ test('discovery: Kelpie first, then Claude Code, then Codex; programs resolved t
     assert.deepEqual(apps[2]!.server.command, ['not-installed-anywhere'], 'a program found nowhere keeps its name')
     assert.deepEqual(apps[3]!.server.command, [bin.file('chatterbox-mcp'), '--repl'])
   } finally { await bin.done() }
+})
+
+test('macOS discovery looks up only t3 in the owner’s launcher folder after PATH', { skip: windows }, async (t) => {
+  const bin = await binFolder('t3')
+  t.after(bin.done)
+  const home = join(bin.dir, 'home')
+  const launchers = join(home, '.t3', 'bin')
+  const launcher = join(launchers, 't3')
+  await mkdir(launchers, { recursive: true })
+  await writeFile(launcher, '', { mode: 0o600 })
+  await writeFile(join(launchers, 'other'), '', { mode: 0o755 })
+  const discover = async (path: string, platform: NodeJS.Platform = 'darwin') => {
+    const apps = await discoverLocalApps({
+      platform, home, env: { PATH: path },
+      readText: async (file) => file.endsWith('.claude.json') ? JSON.stringify({
+        mcpServers: { editor: { command: 't3' }, another: { command: 'other' } },
+      }) : undefined,
+    })
+    assert.equal(apps.find(app => app.server.name === 'another')?.installed, false)
+    return apps.find(app => app.server.name === 'editor')
+  }
+  assert.equal((await discover(''))?.installed, false)
+  await chmod(launcher, 0o755)
+  assert.equal((await discover(''))?.server.command[0], launcher)
+  assert.equal((await discover(bin.dir))?.server.command[0], bin.file('t3'))
+  assert.equal((await discover('', 'linux'))?.installed, false)
 })
 
 test('discovery honours CLAUDE_CONFIG_DIR and CODEX_HOME, and finds nothing on an empty computer', async () => {

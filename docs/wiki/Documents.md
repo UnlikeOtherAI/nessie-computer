@@ -6,6 +6,9 @@ and Nessie gets the change; change a document in Nessie and the file updates.
 
 It syncs every document you can read in that team. There is nothing to pick.
 
+At startup, Nessie Computer reads the last saved sync status. Opening **Documents**
+checks where to keep your files and suggests a folder if you haven't chosen one.
+
 ## Turn it on
 
 1. Open the **Documents** tab and pick the team from the **Team** list.

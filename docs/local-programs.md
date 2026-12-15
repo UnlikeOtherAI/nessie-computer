@@ -125,7 +125,10 @@ T3 Code keeps no MCP server list of its own; its agents are Claude Code and
 Codex and read the two files above. Remote (`url`, `http`, `sse`) servers are
 not local apps. A name is fitted to the server grammar (`node_repl` becomes
 `node-repl`) or the server is left out; the first source to claim a name keeps
-it, and none may take `coding-sessions`. A program found on PATH is stored as
+it, and none may take `coding-sessions`. On macOS, local app discovery checks
+the owner's executable `~/.t3/bin/t3` if PATH doesn't contain `t3`. This lookup
+applies only to that command and leaves the team's access policy unchanged.
+A program found during discovery is stored as
 its absolute path; one found nowhere is listed as not installed and never
 started. On Windows a Store app's execution alias under `WindowsApps` counts as
 installed, because CreateProcess starts it although `stat` cannot open it. At most eight servers fit a descriptor; owner entries come first and

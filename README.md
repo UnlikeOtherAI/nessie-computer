@@ -54,6 +54,8 @@ you connect T3 Code. It shares only the public hostname with your private
 pairing. Pausing the computer or blocking T3 stops discovery. You still approve
 the connection in T3 Code.
 
+On Mac, local apps that use `t3` can also find it in `~/.t3/bin`.
+
 To see your own T3 sessions, choose **Computers → your computer → Sessions**
 in Nessie and turn on **Show T3 sessions**. The same local permissions apply.
 Nessie Computer reads the running T3 Code v2 server's local thread list in
@@ -87,6 +89,7 @@ under a separate account and cannot read your profile.
 - **Keep your documents on the computer.** Open **Documents**, turn on
   **Keep a copy of {team}'s documents on this computer** and pick a folder.
   Every document you can read in that team syncs both ways.
+  Nessie Computer reads the saved sync status at startup, even if the folder is unavailable.
   [Documents](https://github.com/UnlikeOtherAI/nessie-computer/blob/main/docs/wiki/Documents.md)
 - **Use your ChatGPT plan.** Open **AI**, choose **Add a ChatGPT plan** and sign
   in with ChatGPT. On Windows, the first plan connects the service to your team

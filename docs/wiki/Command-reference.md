@@ -126,6 +126,8 @@ nessie-computer access websites remove <https://site> [--team <team>]
 
 ### `access local-apps`
 Apps on this computer agents can talk to (MCP servers).
+On macOS, if an app uses `t3`, Nessie Computer checks `PATH` first and then
+`~/.t3/bin/t3`.
 
 ```sh
 nessie-computer access local-apps [list]   [--team <team>]
@@ -298,7 +300,7 @@ its local model host, and exits; `serve` then keeps the connection open.
 
 | Command | Used for |
 |---|---|
-| `describe --state-dir <dir>` | One team's full settings as JSON |
+| `describe --state-dir <dir>` | One team's settings as JSON. The sync summary uses saved status and skips folder discovery. |
 | `configure --configuration-input-stdin --state-dir <dir>` | Save a team's settings from JSON |
 | `pairing-start`, `pairing-status`, `pairing-cancel` | The app's Add another team dialog |
 | `serve`, `connect`, `heartbeat --state-dir <dir>` | Running a team (services and the apps) |
