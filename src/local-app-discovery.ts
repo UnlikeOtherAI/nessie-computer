@@ -95,14 +95,19 @@ const runnableFile = async (path: string, platform: NodeJS.Platform): Promise<bo
 
 /**
  * Where a server's program is: an absolute path that exists, or a bare name on
- * the absolute entries of PATH — on Windows also as the `.cmd` shim npm
- * installs, which the MCP transport starts through its interpreter.
+ * the absolute entries of PATH. T3 Code on macOS also ships a per-user
+ * launcher. Windows npm programs may use a `.cmd` shim.
  */
-const locateProgram = async (
+const localProgramLocator = (home: string) => async (
   program: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform,
 ): Promise<string | undefined> => {
   if (absoluteDirectory(program, platform)) return await runnableFile(program, platform) ? program : undefined
   const found = await resolveProgramPath(program, env, platform)
+  if (!found && platform === 'darwin' && program === 't3' && posix.isAbsolute(home)) {
+    // The menu bar app doesn't inherit the owner's interactive shell PATH.
+    const launcher = posix.join(home, '.t3', 'bin', 't3')
+    return await runnableFile(launcher, platform) ? launcher : undefined
+  }
   if (found || platform !== 'win32' || win32.extname(program)) return found
   return resolveProgramPath(`${program}.cmd`, env, platform)
 }
@@ -116,6 +121,7 @@ export const discoverLocalApps = async (options: LocalAppDiscoveryOptions = {}):
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform
   const home = options.home ?? homedir()
+  const locateProgram = localProgramLocator(home)
   const read = options.readText ?? readConfiguration
   const path = platform === 'win32' ? win32 : posix
   const claudeDirectory = directoryFrom(env.CLAUDE_CONFIG_DIR, platform) ?? home

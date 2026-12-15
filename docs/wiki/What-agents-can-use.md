@@ -63,6 +63,9 @@ as Kelpie. (Developers call them MCP servers.) Nessie Computer finds the ones
 that are installed, including those set up for Claude Code and Codex on this
 computer, and lets agents use all of them.
 
+On Mac, Nessie Computer can find the T3 Code launcher in `~/.t3/bin` even
+when you start Nessie Computer from the menu bar.
+
 Each app has a switch. Switch one off and agents stop using it; install a new
 one and it appears, switched on. The details of how an app starts stay on this
 computer; Nessie only learns its name. An app that keeps failing to start is

@@ -54,6 +54,8 @@ you connect T3 Code. It shares only the public hostname with your private
 pairing. Pausing the computer or blocking T3 stops discovery. You still approve
 the connection in T3 Code.
 
+On Mac, local apps that use `t3` can also find it in `~/.t3/bin`.
+
 To see your own T3 sessions, choose **Computers → your computer → Sessions**
 in Nessie and turn on **Show T3 sessions**. The same local permissions apply.
 Nessie Computer reads the running T3 Code v2 server's local thread list in
