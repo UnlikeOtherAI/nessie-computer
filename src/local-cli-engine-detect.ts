@@ -18,6 +18,7 @@ export type LocalCliDetection = {
   installed: boolean
   signedIn: boolean
   account?: string
+  apiKeyAuth?: boolean
   program?: ProviderProgram
   env: NodeJS.ProcessEnv
 }
@@ -25,7 +26,8 @@ export type LocalCliDetection = {
 export type LocalCliProbes = {
   findProgram: (engine: LocalCliEngine, env: NodeJS.ProcessEnv) => Promise<ProviderProgram | undefined>
   claudeStatus: (program: string, env: NodeJS.ProcessEnv) => Promise<{ signedIn: boolean; account?: string }>
-  codexStatus: (program: string, env: NodeJS.ProcessEnv) => Promise<{ signedIn: boolean; account?: string }>
+  codexStatus: (program: string, env: NodeJS.ProcessEnv) =>
+    Promise<{ signedIn: boolean; account?: string; apiKeyAuth?: boolean }>
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -51,13 +53,14 @@ export const claudeAuthStatus = async (
  */
 export const codexAccountStatus = async (
   program: string, env: NodeJS.ProcessEnv, run: CommandRunner = runCommand,
-): Promise<{ signedIn: boolean; account?: string }> => {
+): Promise<{ signedIn: boolean; account?: string; apiKeyAuth?: boolean }> => {
   if (!await codexSignedIn(program, env, run)) return { signedIn: false }
   const rpc = new CodexRpc(program, env)
   try {
     const value = await rpc.call('account/read', {})
     const account = record(value) && record(value.account) ? email(value.account.email) : undefined
-    return { signedIn: true, ...(account ? { account } : {}) }
+    return { signedIn: true, ...(account ? { account } : {}),
+      ...(record(value) && record(value.account) && value.account.type === 'apiKey' ? { apiKeyAuth: true } : {}) }
   } catch { return { signedIn: true } } finally { rpc.close() }
 }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -35,7 +36,11 @@ export const parseLocalCliEngineKey = (value: string): LocalCliEngineKey => {
   }
 }
 
-const Settings = z.object({ version: z.literal(1), off: z.array(KeySchema).max(MAX_KEYS) }).strict()
+const Settings = z.object({ version: z.literal(1), off: z.array(KeySchema).max(MAX_KEYS),
+  teamCodex: z.record(z.string().uuid(), z.object({
+    executorId: z.string().uuid(), grant: z.string().uuid(),
+  }).strict()).optional(),
+}).strict()
 /** `yes` Nessie has the host; `not_yet` registration was refused as unknown (an older Nessie) or failed. */
 const Status = z.object({
   version: z.literal(1), checkedAt: z.string().datetime(),
@@ -66,18 +71,47 @@ export const setLocalCliAvailability = async (
   await assertOwnerOnlyStatePath(stateDir, 'directory')
   const lease = await acquireOwnerStateLock(stateDir, 'local-cli-engines.lock')
   try {
-    const off = await readLocalCliSwitchedOff(stateDir)
+    const settings = await readOwnerJson(stateDir, SETTINGS, Settings)
+    const off = new Set(settings?.off ?? [])
     const name = localCliEngineKey(key)
     if (off.has(name) !== available) return false
     if (available) off.delete(name)
     else off.add(name)
-    await replaceOwnerOnlyJson(join(stateDir, SETTINGS), Settings.parse({ version: 1, off: [...off].sort() }))
+    const teamCodex = { ...settings?.teamCodex }
+    if (!available && key.engine === 'codex' && key.profileId) delete teamCodex[key.profileId]
+    await replaceOwnerOnlyJson(join(stateDir, SETTINGS), Settings.parse({ version: 1, off: [...off].sort(),
+      ...(Object.keys(teamCodex).length ? { teamCodex } : {}) }))
     return true
+  } finally { await lease.release() }
+}
+
+/** An explicitly shared project profile belongs to one pairing. No default or personal sign-in qualifies. */
+export const readTeamCodexGrant = async (stateDir: string, executorId: string, profileId: string) => {
+  const settings = await readOwnerJson(stateDir, SETTINGS, Settings)
+  const row = settings?.teamCodex?.[profileId]
+  return row?.executorId === executorId && !settings?.off.includes('codex:' + profileId) ? row.grant : null
+}
+
+export const setTeamCodexGrant = async (stateDir: string, executorId: string, profileId: string, share: boolean) => {
+  await assertOwnerOnlyStatePath(stateDir, 'directory')
+  const lease = await acquireOwnerStateLock(stateDir, 'local-cli-engines.lock')
+  try {
+    const settings = await readOwnerJson(stateDir, SETTINGS, Settings)
+    const teamCodex = { ...settings?.teamCodex }
+    if (share) {
+      if (settings?.off.includes('codex:' + profileId)) throw new Error('local_cli_switched_off')
+      if (teamCodex[profileId]?.executorId === executorId) return
+      teamCodex[profileId] = { executorId, grant: randomUUID() }
+    } else delete teamCodex[profileId]
+    await replaceOwnerOnlyJson(join(stateDir, SETTINGS), Settings.parse({
+      version: 1, off: settings?.off ?? [], teamCodex,
+    }))
   } finally { await lease.release() }
 }
 
 /** Drops a removed account's switch from this team. */
 export const forgetLocalCliProfile = async (stateDir: string, profileId: string): Promise<void> => {
+  await setTeamCodexGrant(stateDir, '', profileId, false)
   for (const engine of LocalCliEngineSchema.options) {
     await setLocalCliAvailability(stateDir, { engine, profileId }, true)
   }

@@ -39,6 +39,7 @@ export type LocalCliEngineTarget = {
   profileId: string | null
   /** The owner's name for an added account; shown to Nessie in place of the provider account. */
   name: string | null
+  teamGrant?: () => Promise<string | null>
   detect: () => Promise<LocalCliDetection>
 }
 
@@ -52,13 +53,16 @@ const observed = async (target: LocalCliEngineTarget, found: LocalCliDetection, 
   const inspected = await inspectCliEngine(cli, found.program.path, found.env, run).catch(() => undefined)
   const account = found.signedIn
     ? providerAccountIdentity(target.engine, found.account ?? null, null).accountKey ?? 'unnamed' : null
+  const grant = target.engine === 'codex' && target.profileId && found.apiKeyAuth && found.signedIn
+    ? await target.teamGrant?.() : null
   const model: ObservedInferenceModel = {
+    ...(grant ? { cliTeamGrant: grant } : {}),
     name: localCliModelName(target.engine, target.profileId),
     displayName: target.name ? `${LABEL[target.engine]} · ${target.name}` : LABEL[target.engine],
     cliEngine: target.engine, cliEngineState: found.signedIn ? 'ready' : 'signed_out',
     identitySource: 'owner_configuration', capabilities: ['completion', 'tools'],
     manifestDigest: digest([PROTOCOL, target.engine, target.profileId, account, found.program.path,
-      inspected?.version ?? found.program.version]),
+      inspected?.version ?? found.program.version, ...(grant ? [grant] : [])]),
     numCtxCap: null, remoteHost: null, remoteModel: null, sizeBytes: null,
   }
   return { model, inspected, found }
@@ -103,6 +107,8 @@ export const createLocalCliEngineBackend = (target: LocalCliEngineTarget, option
         throw new LocalCliEngineError('session_stopped')
       }
       const prompt = cliEnginePrompt(attempt)
+      // No stale consent or sign-in at launch, including after a profile changes account.
+      if (target.teamGrant) { cached = undefined; seeded = undefined }
       const look = await detected()
       const { current } = look
       if (!current) throw new LocalCliEngineError('cli_not_installed')
@@ -148,6 +154,7 @@ export const createLocalCliEngineBackend = (target: LocalCliEngineTarget, option
             ?? createHostProcessControl(resolveExecutorEntry(), { environment: process.env }),
           args: cliEngineArguments(cli, folder, { systemPrompt: CLI_ENGINE_SYSTEM_PROMPT,
             partialMessages: current.inspected.help.includes('--include-partial-messages'),
+            apiKeyOnly: Boolean(current.model.cliTeamGrant),
             ...(effort ? { effort } : {}) }),
           prompt, onText: hear })
         let settled = false
