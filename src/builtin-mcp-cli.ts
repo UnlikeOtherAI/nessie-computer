@@ -39,6 +39,11 @@ export const runBuiltinMcpCli = async (args: string[]): Promise<boolean> => {
     await (await import('./ollama-search-mcp.js')).serveOllamaSearchMcp()
     return true
   }
+  if (args[0] === 'serve-t3-code-mcp') {
+    if (args.length !== 1) throw new Error('Usage: nessie-executor serve-t3-code-mcp')
+    await (await import('./t3-code-mcp.js')).serveT3CodeMcp()
+    return true
+  }
   if (args[0] === 'serve-coding-session-mcp') {
     if (args.length !== 3) throw new Error(CODING_SESSION_MCP_USAGE)
     const { serveCodingSessionMcp } = await import('./coding-session/bridge-server.js')
