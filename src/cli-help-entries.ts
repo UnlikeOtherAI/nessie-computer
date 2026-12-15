@@ -213,7 +213,7 @@ export const HELP_ENTRIES: HelpEntry[] = [
       'using it, and on undoes that. Agents use the program\'s own sign-in; Nessie decides who may use it.',
       'add makes another account on this computer and runs the program\'s own sign-in; --account picks it.',
       'add-team pipes a project key from stdin directly to Codex login. Never pass a key as an argument.',
-      'share and unshare control team inference for a named Codex API account on this pairing only.',
+      'share and unshare control which Codex API account this team can use on this computer.',
       'remove signs that account out and deletes it from this computer.',
     ],
     examples: ['nessie-computer ai local off codex --team "Sales · Acme"',
