@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { access, lstat, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { posix, win32 } from 'node:path'
+import { dirname, posix, win32 } from 'node:path'
 
 import {
   EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
@@ -10,9 +10,11 @@ import {
 } from '@nessie/executor-protocol'
 
 import { absoluteDirectory, resolveProgramPath } from './coding-session/program-path.js'
+import { executorChildCommand } from './executor-child-command.js'
 import { claudeDeclaredLocalApps, type DeclaredLocalApp } from './local-app-discovery-claude.js'
 import { codexDeclaredLocalApps } from './local-app-discovery-codex.js'
 import { assertExecutorLocalMcpServers, type ExecutorLocalMcpServer, type LocalAppSource } from './mcp-servers.js'
+import { EXECUTOR_T3_CODE_MCP_SERVER_NAME } from './t3-code-mcp.js'
 
 /**
  * The local apps (stdio MCP servers) installed on this computer, for the
@@ -131,6 +133,31 @@ export const discoverLocalApps = async (options: LocalAppDiscoveryOptions = {}):
   for (const known of KNOWN_UNLIKEOTHERAI_APPS) {
     const program = await locateProgram(known.program, env, platform)
     if (program) declared.push({ source: 'unlikeotherai', app: { name: known.name, command: [program, ...known.args] } })
+  }
+  const t3Program = await locateProgram('t3', env, platform)
+    ?? (await locateProgram(path.join(home, '.local', 'bin', platform === 'win32' ? 't3.cmd' : 't3'), env, platform))
+  if (t3Program && process.argv[1]) {
+    const packaged = process.env.NESSIE_EXECUTOR_PACKAGED_CLI === '1'
+    const entry = process.argv[1]
+    const runtime = {
+      execPath: process.execPath,
+      execArgv: packaged ? [] : process.execArgv,
+      entry,
+      packaged,
+    }
+    const cwd = absoluteDirectory(entry, platform) ? dirname(entry) : undefined
+    declared.push({
+      source: 'unlikeotherai',
+      app: {
+        name: EXECUTOR_T3_CODE_MCP_SERVER_NAME,
+        command: executorChildCommand(runtime, ['serve-t3-code-mcp'], platform),
+        ...(cwd ? { cwd } : {}),
+        env: {
+          T3_CLI_PATH: t3Program,
+          ...(packaged ? { NESSIE_EXECUTOR_PACKAGED_CLI: '1' } : {}),
+        },
+      },
+    })
   }
   const claude = await read(path.join(claudeDirectory, '.claude.json'))
   for (const app of claude === undefined ? [] : claudeDeclaredLocalApps(claude)) declared.push({ source: 'claude-code', app })
