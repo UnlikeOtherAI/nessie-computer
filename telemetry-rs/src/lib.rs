@@ -53,7 +53,9 @@ struct Limiter<K> {
 
 impl<K> Default for Limiter<K> {
     fn default() -> Self {
-        Self { last_sent: HashMap::new() }
+        Self {
+            last_sent: HashMap::new(),
+        }
     }
 }
 
@@ -63,9 +65,12 @@ impl<K: Eq + std::hash::Hash> Limiter<K> {
             .retain(|_, sent| now.duration_since(*sent) < DEDUPE_WINDOW);
         if self.last_sent.contains_key(&key)
             || self.last_sent.len() >= MAX_KEYS
-            || self.last_sent.values()
+            || self
+                .last_sent
+                .values()
                 .filter(|sent| now.duration_since(**sent) < RATE_WINDOW)
-                .count() >= rate
+                .count()
+                >= rate
         {
             return false;
         }
@@ -87,7 +92,10 @@ fn dsn(runtime: Option<&str>, compiled: Option<&str>) -> Option<Dsn> {
         return None;
     }
     let url = reqwest::Url::parse(dsn).ok()?;
-    let authority = dsn.strip_prefix("https://")?.split(['/','?', '#']).next()?;
+    let authority = dsn
+        .strip_prefix("https://")?
+        .split(['/', '?', '#'])
+        .next()?;
     if url.password().is_some() || authority.rsplit_once('@')?.0.contains(':') {
         return None;
     }
@@ -113,23 +121,26 @@ pub fn init(component: Component, release: &'static str) -> Option<sentry::Clien
         .build()
         .ok()?;
     let transport = move |options: &sentry::ClientOptions| -> Arc<dyn sentry::Transport> {
-        Arc::new(sentry::transports::ReqwestHttpTransport::with_client(
-            options,
-            http.clone(),
-        ))
+        let transport_options = sentry::TransportOptions::try_from_client_options(options)
+            .expect("diagnostic transport requires a validated DSN");
+        Arc::new(
+            sentry::transports::ReqwestHttpTransportOptions::from(transport_options)
+                .with_client(http.clone())
+                .build(),
+        )
     };
     let faults = Mutex::new(Limiter::default());
     let panics = Mutex::new(Limiter::default());
+    let mut options = sentry::ClientOptions::new();
+    options.dsn = Some(dsn);
     let guard = sentry::init(
-        sentry::ClientOptions {
-            dsn: Some(dsn),
-            default_integrations: false,
-            send_default_pii: false,
-            traces_sample_rate: 0.0,
-            shutdown_timeout: SEND_TIMEOUT,
-            max_breadcrumbs: 0,
-            transport: Some(Arc::new(transport)),
-            before_send: Some(Arc::new(move |event| {
+        options
+            .default_integrations(false)
+            .send_default_pii(false)
+            .shutdown_timeout(SEND_TIMEOUT)
+            .max_breadcrumbs(0)
+            .transport(transport)
+            .before_send(move |event| {
                 let panic = event
                     .exception
                     .values
@@ -154,7 +165,10 @@ pub fn init(component: Component, release: &'static str) -> Option<sentry::Clien
                     let stack = allowlisted_stacktrace(&event);
                     let site = PANIC_SITE.with(Cell::get).or_else(|| {
                         let frame = stack.as_ref()?.frames.last()?;
-                        Some((source_file(frame.filename.as_deref()?, None)?, frame.lineno?))
+                        Some((
+                            source_file(frame.filename.as_deref()?, None)?,
+                            frame.lineno?,
+                        ))
                     });
                     if !panics.lock().ok()?.allow(site, now, PANIC_RATE_LIMIT) {
                         return None;
@@ -162,21 +176,24 @@ pub fn init(component: Component, release: &'static str) -> Option<sentry::Clien
                     (stack, site)
                 } else {
                     let key = (fault.component, fault.stage, fault.code);
-                    if fault.component != component || !faults.lock().ok()?.allow(key, now, RATE_LIMIT) {
+                    if fault.component != component
+                        || !faults.lock().ok()?.allow(key, now, RATE_LIMIT)
+                    {
                         return None;
                     }
                     (None, None)
                 };
                 Some(allowlisted_event(event, release, fault, panic, stack, site))
-            })),
-            ..Default::default()
-        }
-        .add_integration(PanicIntegration::new()),
+            })
+            .add_integration(PanicIntegration::new()),
     );
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let site = info.location().and_then(|location| {
-            Some((source_file(location.file(), Some(component))?, u64::from(location.line())))
+            Some((
+                source_file(location.file(), Some(component))?,
+                u64::from(location.line()),
+            ))
         });
         PANIC_SITE.with(|slot| slot.set(site));
         hook(info);
@@ -216,7 +233,10 @@ fn allowlisted_event(
     }
     if panic {
         if let Some((file, line)) = site {
-            clean.fingerprint.to_mut().push(format!("{file}:{line}").into());
+            clean
+                .fingerprint
+                .to_mut()
+                .push(format!("{file}:{line}").into());
         }
         clean.exception = vec![Exception {
             ty: "RustPanic".into(),
@@ -272,7 +292,9 @@ fn allowlisted_stacktrace(event: &Event<'_>) -> Option<Stacktrace> {
         .iter()
         .filter_map(|frame| {
             let filename = [frame.abs_path.as_deref(), frame.filename.as_deref()]
-                .into_iter().flatten().find_map(|path| source_file(path, None))?;
+                .into_iter()
+                .flatten()
+                .find_map(|path| source_file(path, None))?;
             Some(Frame {
                 filename: Some(filename.into()),
                 lineno: frame.lineno,
@@ -354,7 +376,14 @@ mod tests {
         .unwrap();
         let stack = allowlisted_stacktrace(&dirty);
         let site = Some(("executor/native/src/job_run.rs", 42));
-        let clean = allowlisted_event(dirty, "1.2.3", fault("assignment_failed"), true, stack, site);
+        let clean = allowlisted_event(
+            dirty,
+            "1.2.3",
+            fault("assignment_failed"),
+            true,
+            stack,
+            site,
+        );
         let serialized = serde_json::to_string(&clean).unwrap();
         for forbidden in [
             "alice", "nas", "share", "private", "Users", "S-1-5-21", "argv", "stdout", "stderr",
@@ -367,7 +396,10 @@ mod tests {
         assert_eq!(exception.ty, "RustPanic");
         let frames = &exception.stacktrace.as_ref().unwrap().frames;
         assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].filename.as_deref(), Some("executor/native/src/job_run.rs"));
+        assert_eq!(
+            frames[0].filename.as_deref(),
+            Some("executor/native/src/job_run.rs")
+        );
         assert_eq!(frames[0].lineno, Some(42));
     }
 
@@ -397,9 +429,21 @@ mod tests {
             assert_eq!(limiter.allow(code, now, RATE_LIMIT), index < RATE_LIMIT - 1);
         }
         let mut panics = Limiter::default();
-        assert!(panics.allow(Some(("executor/native/src/main.rs", 42)), now, PANIC_RATE_LIMIT));
-        assert!(panics.allow(Some(("executor/native/src/main.rs", 43)), now, PANIC_RATE_LIMIT));
-        assert!(!panics.allow(Some(("executor/native/src/main.rs", 42)), now, PANIC_RATE_LIMIT));
+        assert!(panics.allow(
+            Some(("executor/native/src/main.rs", 42)),
+            now,
+            PANIC_RATE_LIMIT
+        ));
+        assert!(panics.allow(
+            Some(("executor/native/src/main.rs", 43)),
+            now,
+            PANIC_RATE_LIMIT
+        ));
+        assert!(!panics.allow(
+            Some(("executor/native/src/main.rs", 42)),
+            now,
+            PANIC_RATE_LIMIT
+        ));
         assert!(limiter.allow("later", now + RATE_WINDOW, RATE_LIMIT));
         assert!(!limiter.allow("first", now + RATE_WINDOW, RATE_LIMIT));
         assert!(limiter.allow("first", now + DEDUPE_WINDOW, RATE_LIMIT));
