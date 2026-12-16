@@ -23,11 +23,16 @@ export const validateScopedCodingResult = (
     !== canonicalExecutorJson(executorCodingSessionResultScope(authority))) throw refused()
   // Only the fixed preflight refusal is useful for a scoped reselection. No provider detail crosses.
   if (raw.isError === true) {
+    const beforeSpawn = authority.operation === 'session_start' && typeof body.code === 'string'
+      && ['coding_session_quota_exceeded', 'coding_session_config_changed', 'coding_session_invalid_arguments',
+        'coding_session_connection_unavailable', 'coding_session_authority_unavailable',
+        'coding_session_action_unavailable', 'coding_session_unknown_tool'].includes(body.code)
     const modelRejected = authority.operation === 'session_start' && body.code === CODING_MODEL_UNAVAILABLE
     return { isError: true, content: [{ type: 'text', text: JSON.stringify({
       ...(ticketQuestionFailure(authority.operation, body.code) ?? (modelRejected
         ? { code: CODING_MODEL_UNAVAILABLE, message: CODING_MODEL_UNAVAILABLE_MESSAGE }
         : { code: 'coding_session_call_refused', message: 'The session operation was refused.' })),
+      ...(beforeSpawn ? { startPhase: 'refused_before_spawn' } : {}),
       resultScope: body.resultScope,
     }) }] }
   }

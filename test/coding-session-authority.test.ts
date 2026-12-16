@@ -239,3 +239,18 @@ test('ticket question result before write acknowledgement survives managed statu
   assert.equal(JSON.stringify(await read(authority)).includes(canary), false)
   await assert.rejects(read({ ...authority, originalOwnerGeneration: randomUUID() }))
 })
+
+test('a scoped refusal distinguishes pre-spawn failures from an unknown start outcome', () => {
+  const authority = { ...scope(), operation: 'session_start' as const, purpose: 'control' as const }
+  const resultScope = executorCodingSessionResultScope(authority)
+  for (const code of ['coding_session_quota_exceeded', 'coding_session_config_changed',
+    'coding_session_start_outcome_unknown', 'coding_session_call_refused']) {
+    const beforeSpawn = code === 'coding_session_quota_exceeded' || code === 'coding_session_config_changed'
+    const raw = { isError: true, content: [{ type: 'text', text: JSON.stringify({ code, resultScope }) }] }
+    const result = validateScopedCodingResult(raw, authority)
+    assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify({
+      code: 'coding_session_call_refused', message: 'The session operation was refused.',
+      ...(beforeSpawn ? { startPhase: 'refused_before_spawn' } : {}), resultScope,
+    }) }])
+  }
+})

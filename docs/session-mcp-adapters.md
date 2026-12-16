@@ -69,3 +69,8 @@ the existing review UI and protected native Settings, outside tool automation.
 projection fixtures to the existing gate. It is authored, unrun, and establishes
 no native possession, UOA authority, successful enrollment or retrospective
 provenance. No compiler/test/install or native job ran for this source checkpoint.
+
+For a scoped session start, the Computer passes a fixed `startPhase` of
+`refused_before_spawn` for known preflight rejections such as a changed configuration
+or exhausted quota. The caller can release the reservation. An unknown start outcome
+has no such marker and needs reconciliation against the original command.
