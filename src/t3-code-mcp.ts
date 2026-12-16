@@ -8,7 +8,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { ExecutorStandaloneT3AuthoritySchema, STANDALONE_T3_AUTHORITY_META } from '@nessie/executor-protocol'
 import { z } from 'zod'
 import { readLocalT3Sessions } from './t3-local-sessions.js'
-import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3LaunchObservation,
+import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3CheckoutProjects, t3LaunchObservation,
   unknownT3Observation, withT3Read, type WithT3Read } from './t3-code-catalog.js'
 import { launchT3Once, receiptHash, T3ReceiptError } from './t3-code-receipts.js'
 import { toolOnPath } from './dev-host-telemetry.js'
@@ -65,8 +65,8 @@ const tools = [
   },
   {
     name: 't3_project_checkout',
-    description: 'Check a local T3 Code project and resolve a Git base ref without creating a worktree.',
-    inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId', 't3ProjectId'],
+    description: 'Find checkouts for the approved repository, or check a specific T3 project and its Git base.',
+    inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId'],
       properties: { ...projectScopeFields, t3ProjectId: { type: 'string', minLength: 1, maxLength: 200 },
         baseRef: { type: 'string', minLength: 1, maxLength: 200 } } },
   },
@@ -305,7 +305,8 @@ export const callT3CodeMcpTool = async (input: {
 
 const scopedStart = z.object({
   project: z.string().min(1).max(200), message: z.string().trim().min(1).max(32000),
-  requestKey: z.string().uuid(), title: z.string().trim().min(1).max(200).optional(),
+  requestKey: z.string().uuid().transform(key => key.toLowerCase()),
+  title: z.string().trim().min(1).max(200).optional(),
   provider: z.string().min(1).max(80).optional(), model: z.string().min(1).max(120).optional(),
   effort: z.string().min(1).max(64).optional(), options: requestedT3Options.optional(),
   worktree: z.string().min(1).max(200).optional(),
@@ -335,6 +336,7 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
   try {
     return await read(cli, run, async call => {
       if (name === 'orchestrator_capabilities') return call('orchestrator_capabilities', {})
+      if (!start && args.t3ProjectId === undefined) return t3CheckoutProjects(base, call, authority)
       const project = start?.project ?? nonEmptyString(args.t3ProjectId, 200, 't3ProjectId')
       const checkout = await t3CheckoutObservation(project, base, call, authority)
       if (!start) return checkout
@@ -367,7 +369,8 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
           ...(start.provider ? ['--provider', start.provider] : []), ...(start.model ? ['--model', start.model] : []),
           ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
           '--', project, start.message]) })
-      return { ...receipt, configured, observed: unknownT3Observation }
+      return { threadId: receipt.threadId, runId: receipt.runId ?? null,
+        branch: receipt.branch, baseRef: base, configured, observed: unknownT3Observation }
     })
   } catch (error) {
     if (error instanceof T3CodeMcpError && (preflight && error.beforeSpawn || !preflight)) throw error

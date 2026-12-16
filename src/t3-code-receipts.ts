@@ -8,8 +8,9 @@ import type { ReadTool } from './t3-code-catalog.js'
 export const receiptHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 const identifier = z.string().min(1).max(200)
-const threadReceipt = z.object({ threadId: identifier, projectId: identifier.optional(), runId: identifier.nullish() })
-const stored = z.object({ intent: z.string(), receipt: threadReceipt.optional() })
+const threadReceipt = z.object({ threadId: identifier, projectId: identifier.optional(), runId: identifier.nullish(),
+  worktreePath: z.string().min(1).max(4096).nullish() })
+const stored = z.object({ intent: z.string(), receipt: threadReceipt.extend({ branch: identifier }).optional() })
 const listed = z.object({ threads: z.array(z.object({ threadId: identifier, title: z.string() })).max(100) })
 const read = z.object({ thread: z.object({ threadId: identifier, projectId: identifier,
   branch: identifier, worktreePath: z.string().min(1), latestRunId: identifier.nullish(),
@@ -65,12 +66,15 @@ export async function launchT3Once(input: {
     const id = matches[0]!.threadId
     const found = read.safeParse(await input.call('t3_thread_read', { threadId: id, view: 'activity', limit: 1 })).data?.thread
     if (found?.threadId === id && found.projectId === input.projectId && found.branch === branch) {
-      receipt = { threadId: id, projectId: found.projectId, runId: found.activeRunId ?? found.latestRunId ?? null }
+      receipt = { threadId: id, projectId: found.projectId, worktreePath: found.worktreePath,
+        runId: found.activeRunId ?? found.latestRunId ?? null }
     }
   }
   if (!receipt || receipt.projectId && receipt.projectId !== input.projectId) throw unconfirmed()
   const staging = path + '.' + randomUUID()
-  await writeFile(staging, JSON.stringify({ intent: input.intent, receipt }), { flag: 'wx', mode: 0o600, flush: true })
+  const confirmed = { ...receipt, branch }
+  await writeFile(staging, JSON.stringify({ intent: input.intent, receipt: confirmed }),
+    { flag: 'wx', mode: 0o600, flush: true })
   await rename(staging, path)
-  return receipt
+  return confirmed
 }

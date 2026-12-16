@@ -46,7 +46,8 @@ export function resolveT3Options(raw: unknown, instanceId: string, modelId: stri
 }
 
 type RunCli = (cli: string, args: string[]) => Promise<unknown>
-export type ReadTool = (name: 'orchestrator_capabilities' | 't3_project_read' | 't3_thread_read' | 't3_thread_list',
+export type ReadTool = (name: 'orchestrator_capabilities' | 't3_project_read' | 't3_project_list'
+  | 't3_thread_read' | 't3_thread_list',
   args: Record<string, unknown>) => Promise<unknown>
 export type WithT3Read = <T>(cli: string, run: RunCli, read: (call: ReadTool) => Promise<T>) => Promise<T>
 const sessionSchema = z.object({
@@ -81,13 +82,14 @@ export const withT3Read: WithT3Read = async (cli, run, read) => {
 }
 
 const t3Project = z.object({ id, workspaceRoot: z.string().max(4096).refine(isAbsolute) })
+const t3Projects = z.object({ projects: z.array(t3Project.nullable().catch(null)).max(100),
+  nextCursor: z.number().int().nonnegative().nullable() })
 const runGit = promisify(execFile)
 
-export async function t3CheckoutObservation(projectId: string, baseRef: string, call: ReadTool,
-  expected?: { host: string; repository: string }) {
-  const result = t3Project.safeParse(await call('t3_project_read', { projectId }))
-  if (!result.success || result.data.id !== projectId) return { projectId, repositoryCheckout: 'unknown' }
-  const options = { cwd: result.data.workspaceRoot, timeout: 5000, maxBuffer: 4096, windowsHide: true }
+type Repository = { host: string; repository: string }
+async function checkCheckout(project: z.infer<typeof t3Project>, baseRef: string, expected?: Repository) {
+  const { id: projectId, workspaceRoot: cwd } = project
+  const options = { cwd, timeout: 5000, maxBuffer: 4096, windowsHide: true }
   try {
     const { stdout } = await runGit('git', ['rev-parse', '--is-inside-work-tree'], options)
     if (stdout.trim() !== 'true') return { projectId, repositoryCheckout: 'checkout_required' }
@@ -114,6 +116,20 @@ export async function t3CheckoutObservation(projectId: string, baseRef: string, 
     return { projectId, baseRef, repositoryCheckout: (error as { code?: unknown }).code === 1
       ? 'base_unavailable' : 'unknown' }
   }
+}
+
+export async function t3CheckoutObservation(projectId: string, baseRef: string, call: ReadTool,
+  expected?: Repository) {
+  const result = t3Project.safeParse(await call('t3_project_read', { projectId }))
+  if (!result.success || result.data.id !== projectId) return { projectId, repositoryCheckout: 'unknown' }
+  return checkCheckout(result.data, baseRef, expected)
+}
+
+export async function t3CheckoutProjects(baseRef: string, call: ReadTool, expected: Repository) {
+  const list = t3Projects.parse(await call('t3_project_list', { cursor: 0, limit: 25 }))
+  const projects = await Promise.all(list.projects.flatMap(project => project ? [checkCheckout(project, baseRef, expected)] : []))
+  const matches = projects.filter(item => ['base_resolves', 'base_unavailable'].includes(item.repositoryCheckout))
+  return { projects: matches, projectsTruncated: list.nextCursor !== null, baseRef }
 }
 
 export const unknownT3Observation = { executedModel: 'unknown', effort: 'unknown' }

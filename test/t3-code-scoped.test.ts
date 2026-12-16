@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import type { WithT3Read } from '../src/t3-code-catalog.js'
 import { callScopedT3Tool } from '../src/t3-code-mcp.js'
+import { receiptHash } from '../src/t3-code-receipts.js'
 import { toolOnPath } from '../src/dev-host-telemetry.js'
 
 test('standalone T3 checks the approved repository, base and required executable before launch', async t => {
@@ -17,7 +18,13 @@ test('standalone T3 checks the approved repository, base and required executable
   const authority = { teamId, projectId, host: 'forge.example', repository: 'team/app', baseRef: 'origin/main' }
   const args = { projectId, project: 'local', t3ProjectId: 'local', message: 'Summarize the README',
     requestKey: randomUUID(), requires: ['dotnet'] }
-  const read: WithT3Read = (_cli, _run, handle) => handle(async () => ({ id: 'local', workspaceRoot: directory }))
+  const read: WithT3Read = (_cli, _run, handle) => handle(async name => {
+    const project = { id: 'local', workspaceRoot: directory }
+    if (name === 't3_project_list') return { projects: [project], nextCursor: null }
+    if (name === 'orchestrator_capabilities') return { providers: [{ providerInstanceId: 'codex', constraints: [],
+      models: [{ id: 'demo', options: [{ id: 'effort', values: ['high'] }] }] }] }
+    return project
+  })
   let launches = 0
   const toolDirectory = join(directory, 'tools')
   await mkdir(toolDirectory)
@@ -36,12 +43,24 @@ test('standalone T3 checks the approved repository, base and required executable
   git('update-ref', 'refs/remotes/origin/main', 'HEAD')
   await assert.rejects(callScopedT3Tool('t3_thread_start', args, authority, deps), { code: 't3_repository_mismatch' })
   git('remote', 'set-url', 'origin', 'git@forge.example:team/app.git')
+  const discovery = await callScopedT3Tool('t3_project_checkout', { projectId }, authority, deps)
+  assert.deepEqual(discovery, { projects: [{ projectId: 'local', repositoryCheckout: 'base_resolves',
+    baseRef: 'origin/main' }], projectsTruncated: false, baseRef: 'origin/main' })
   await assert.rejects(callScopedT3Tool('t3_thread_start', args, { ...authority, baseRef: 'origin/missing' }, deps),
     { code: 't3_base_unavailable' })
   await assert.rejects(callScopedT3Tool('t3_thread_start', args, authority, deps), { code: 't3_missing_dependency' })
   assert.equal(launches, 0)
   await writeFile(join(toolDirectory, process.platform === 'win32' ? 'dotnet.exe' : 'dotnet'), '', { mode: 0o700 })
-  assert.equal((await callScopedT3Tool('t3_thread_start', args, authority, deps) as { threadId: string }).threadId, 'local-thread')
+  const chosen = { ...args, provider: 'codex', model: 'demo' }
+  await assert.rejects(callScopedT3Tool('t3_thread_start', { ...chosen, effort: 'unknown' }, authority, deps),
+    { code: 'invalid_model_option' })
+  assert.equal(launches, 0)
+  assert.deepEqual(await callScopedT3Tool('t3_thread_start', { ...chosen, effort: 'high' }, authority, deps), {
+    threadId: 'local-thread', runId: null, branch: 'nessie/' + receiptHash([teamId, args.requestKey]).slice(0, 32),
+    baseRef: 'origin/main',
+    configured: { provider: 'codex', model: 'demo', options: { effort: 'high' } },
+    observed: { executedModel: 'unknown', effort: 'unknown' },
+  })
   assert.equal(launches, 1)
 })
 
