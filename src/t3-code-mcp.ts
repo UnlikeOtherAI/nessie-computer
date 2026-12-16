@@ -5,7 +5,8 @@ import { promisify } from 'node:util'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { ExecutorStandaloneT3AuthoritySchema, STANDALONE_T3_AUTHORITY_META } from '@nessie/executor-protocol'
+import { ExecutorStandaloneT3AuthoritySchema, STANDALONE_T3_AUTHORITY_META,
+  STANDALONE_T3_BRIDGE_VERSION } from '@nessie/executor-protocol'
 import { z } from 'zod'
 import { readLocalT3Sessions } from './t3-local-sessions.js'
 import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3CheckoutProjects, t3LaunchObservation,
@@ -382,7 +383,8 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
 }
 
 export const serveT3CodeMcp = async (): Promise<void> => {
-  const server = new Server({ name: 'nessie-t3-code', version: '1.0.0' }, { capabilities: { tools: {} } })
+  const server = new Server({ name: 'nessie-t3-code', version: STANDALONE_T3_BRIDGE_VERSION },
+    { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: tools.filter(tool =>
     ['t3_project_checkout', 't3_thread_start', 'orchestrator_capabilities'].includes(tool.name)) }))
   server.setRequestHandler(CallToolRequestSchema, async (request) => {

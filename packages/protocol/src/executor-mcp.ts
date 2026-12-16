@@ -112,6 +112,7 @@ export const ExecutorStandaloneT3AuthoritySchema = z.object({
   reconcileOnly: z.boolean().optional(),
 }).strict()
 export const STANDALONE_T3_AUTHORITY_META = 'nessie/standalone-t3-authority'
+export const STANDALONE_T3_BRIDGE_VERSION = '2.0.0'
 
 export const ExecutorMcpCallPayloadSchema = z
   .object({
