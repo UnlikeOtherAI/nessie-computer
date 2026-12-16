@@ -9,7 +9,7 @@ import { linkedPage } from '../src/t3-linked-sources.js'
 import { windowsOwnsPorts } from '../src/t3-local-source.js'
 import { resume } from '../src/t3-session-cursor.js'
 import { sessionPage, type Batch } from '../src/t3-session-page.js'
-import { fixture, item, link, type Page } from './t3-session-fixture.js'
+import { fails, fixture, item, link, type Page } from './t3-session-fixture.js'
 
 const query = { tool: 't3_list_sessions', section: 'all', environmentId: 'all' }
 const key = async () => Buffer.alloc(32)
@@ -448,4 +448,43 @@ test('deadline with pending coverage marks the unreported tail explicitly', asyn
   assert.equal(page.nextCursor, null)
   assert.ok(page.coverage.every(entry => entry.reason === 'deadline'))
   assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 10000)
+})
+
+test('late setup and discovery still give a healthy peer its first full slot', async t => {
+  const tick = fixtureClock(t)
+  const { f, reader } = fixture()
+  reader.call = async (name, args) => {
+    if (name === 't3_environment_links') await new Promise(resolve => setTimeout(resolve, 700))
+    if (name === 't3_project_list') await new Promise(resolve => setTimeout(resolve, 6100))
+    return f.call(name, args)
+  }
+  const page = await tick(callT3CodeMcpTool({
+    name: query.tool, args: { environmentId: 'one' }, cursorKey: key,
+    openReader: async () => {
+      await new Promise(resolve => setTimeout(resolve, 12900))
+      return reader
+    },
+  }), [12900, 700, 5900, 200])
+  assert.equal(page.rows.length, 3)
+  assert.equal(page.coverage[0]?.state, 'complete')
+  assert.equal(page.complete, true)
+  assert.equal(page.nextCursor, null)
+})
+
+test('late setup bounds discovery before it can consume the first source slot', async t => {
+  const tick = fixtureClock(t)
+  const { f, reader } = fixture()
+  reader.call = async (name, args) => {
+    if (name === 't3_environment_links') await new Promise(resolve => setTimeout(resolve, 1200))
+    return f.call(name, args)
+  }
+  const page = callT3CodeMcpTool({
+    name: query.tool, args: { environmentId: 'one' }, cursorKey: key,
+    openReader: async () => {
+      await new Promise(resolve => setTimeout(resolve, 13000))
+      return reader
+    },
+  })
+  await tick(assert.rejects(page, fails('t3_links_unavailable')), [13000, 1000, 200])
+  assert.ok(!f.calls.some(call => call.name === 't3_project_list'))
 })

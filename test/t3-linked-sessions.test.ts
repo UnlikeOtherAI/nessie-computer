@@ -7,7 +7,7 @@ import { cursorKey } from '../src/t3-session-cursor.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createT3CodeMcp, callT3CodeMcpTool } from '../src/t3-code-mcp.js'
-import { SourceError } from '../src/t3-read-client.js'
+import { ReaderSetupError, SourceError } from '../src/t3-read-client.js'
 import { type Row } from '../src/t3-session-model.js'
 
 import { fixture, fails, item, link, time, type Args, type Page } from './t3-session-fixture.js'
@@ -351,3 +351,32 @@ test('earlierPosition marks a short upstream window incomplete for linked and lo
     assert.ok(full.complete && !full.truncated)
   }
 })
+
+for (const stage of ['verify', 'issue', 'connect'] as const) {
+  test('linked show preserves only the safe setup stage ' + stage + ' in its read error', async () => {
+    const server = createT3CodeMcp({ openReader: async () => {
+      const error = new ReaderSetupError(stage)
+      error.message = 'private diagnostic /Users/person'
+      throw error
+    } })
+    const [outgoing, incoming] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'read-error-fixture', version: '1' })
+    try {
+      await server.connect(incoming)
+      await client.connect(outgoing)
+      for (const child of [false, true]) {
+        const result = await client.callTool({ name: 't3_thread_show',
+          arguments: { threadId: 't3:one:example' + (child ? '#child' : '') } })
+        assert.equal(result.isError, true)
+        const text = (result.content as { text: string }[])[0]!.text
+        assert.deepEqual(JSON.parse(text), {
+          code: child ? 't3_delegated_child_read_unavailable' : 't3_thread_read_unavailable',
+          message: 'The ' + (child ? 'delegated child' : 'standalone thread') + ' could not be read (' + stage + ').',
+        })
+      }
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+}

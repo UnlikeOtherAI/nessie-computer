@@ -1,6 +1,6 @@
 import { drainRequests } from './t3-loopback.js'
 import { z } from 'zod'
-import { SourceError, type Reader } from './t3-read-client.js'
+import { ReaderSetupError, SourceError, type Reader } from './t3-read-client.js'
 import { sourceLabel, environment, fromThread, maxLinkedSources, readResult, summary, T3CodeMcpError,
   type Query, type Source, type Target, type Unavailable } from './t3-session-model.js'
 import { anchorOf, boundaryOf, eligible, sessionPage, type Batch } from './t3-session-page.js'
@@ -22,7 +22,7 @@ const projects = z.object({
 })
 type Entry = { source: Source; blocked?: Unavailable }
 
-export type Deadline = { signal: AbortSignal; until: number }
+export type Deadline = { signal: AbortSignal; until: number; discoveryUntil?: number }
 class AllocationTimeout extends SourceError {
   constructor() { super('unreachable') }
 }
@@ -52,7 +52,9 @@ function within<T>(deadline: Deadline, timeout: number, work: (signal: AbortSign
 // Resolve on every page and every show, including a reference issued before
 // unlink. Never use an address, token, or diagnostic from an environment list.
 async function discover(reader: Reader, timeout: number, deadline: Deadline) {
-  const result = links.parse(await within(deadline, timeout, signal => reader.call('t3_environment_links', {}, signal)))
+  const discovery = { signal: deadline.signal, until: deadline.discoveryUntil ?? deadline.until }
+  const result = links.parse(await within(discovery, timeout, signal =>
+    reader.call('t3_environment_links', {}, signal)))
   if (result.environmentId !== reader.local.environmentId) throw new SourceError('restricted')
   const sources = new Map<string, Entry>([[result.environmentId, { source: reader.local }]])
   for (const { environmentId, label, status, expiresAt } of result.links) {
@@ -246,7 +248,8 @@ export async function linkedPage(reader: Reader, query: Query, scan: Resume,
 
 export function readFailure(target: Target, error: unknown): never {
   if (error instanceof T3CodeMcpError && ['t3_server_not_running', 't3_page_too_large'].includes(error.code)) throw error
-  const detail = error instanceof SourceError ? error.state : 'unavailable'
+  const detail = error instanceof ReaderSetupError ? error.stage
+    : error instanceof SourceError ? error.state : 'unavailable'
   throw new T3CodeMcpError(target.child ? 't3_delegated_child_read_unavailable' : 't3_thread_read_unavailable',
     `The ${target.child ? 'delegated child' : 'standalone thread'} could not be read (${detail}).`)
 }

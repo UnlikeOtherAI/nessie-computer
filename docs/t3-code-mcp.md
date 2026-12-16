@@ -161,10 +161,12 @@ Check the thread before retrying to avoid duplicating a write.
 The adapter checks up to three computers concurrently and allows 6.5 seconds
 per source. It reads up to five native thread pages, or seven when a saved
 boundary moved, plus a one-row head check. Within 25 seconds, the adapter
-reserves 3.5 seconds for cursor publication and 2 seconds for cleanup.
-Both ownership checks, session issuance and connection share a setup
-deadline of 13 seconds. A setup failure identifies the stage as `verify`,
-`issue` or `connect` without forwarding CLI output. The adapter limits
+reserves 2.5 seconds for cursor publication and 2 seconds for cleanup.
+Both ownership checks, session issuance and connection share a 13-second
+setup deadline. Link discovery gets one second plus unused setup time,
+up to 6.5 seconds. This leaves a full first source slot. Linked lists and
+reads identify a failed setup stage as `verify`, `issue` or `connect`
+without forwarding CLI output. The adapter limits
 JSON text to both 10,000 UTF-16 code units and 10,000 UTF-8 bytes to leave
 room for quoting in the 12,000-character worker presentation. The serialized
 MCP result stays below 48 KiB within the 65,536-byte allowance.

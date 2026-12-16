@@ -111,18 +111,21 @@ type Dependencies = {
 type Input = Dependencies & { name: string; args: Record<string, unknown> }
 
 async function withReader<T>(input: Input, cli: string, work: (reader: Reader, deadline: Deadline) => Promise<T>) {
-  // Of 25 s, leave 3.5 s after source work for cursor publication and
-  // 2 s for cleanup. Setup must leave at least one full source allocation.
-  const until = Date.now() + 19_500
+  // Work backwards from 25 s. Discovery can borrow unused setup time
+  // without spending the first source's full allocation.
+  const publishBy = Date.now() + 25_000 - 2000
+  const until = publishBy - 2500
+  const discoveryUntil = until - 6500
+  const setupUntil = discoveryUntil - 1000
   let reader: Reader | undefined
   try {
-    return await bounded(until + 3500 - Date.now(), async signal => {
-      reader = await (input.openReader ?? openT3Reader)(cli, signal, until - 6500)
+    return await bounded(publishBy - Date.now(), async signal => {
+      reader = await (input.openReader ?? openT3Reader)(cli, signal, setupUntil)
       if (signal.aborted) {
         await reader.close()
         signal.throwIfAborted()
       }
-      return work(reader, { signal, until })
+      return work(reader, { signal, until, discoveryUntil })
     }, input.signal)
   } finally { await reader?.close() }
 }
