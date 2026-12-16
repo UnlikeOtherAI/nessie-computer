@@ -208,7 +208,8 @@ export const serveExecutor = async (
             if (monitor.request(request)) cadence.wake(['heartbeat'])
           }, pause.report(live.current.connectionEpoch), imessage.heartbeat(),
           t3Connect(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
-            live.commandRules, localMcpPolicyOf(live.current)),
+            live.commandRules, localMcpPolicyOf(live.current),
+            (live.current.mcpServers ?? []).filter(server => server.source === undefined).map(server => server.name)),
         )
         if (!attempt.current()) return
         await reportConnecting(false)

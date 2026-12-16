@@ -8,6 +8,13 @@ export type T3ConnectHeartbeat = { host?: string; sessions?: T3SessionsReport
   serviceOnly?: true
   accepted: (enabled: boolean, request?: unknown, canReportSupport?: boolean) => void }
 
+const isT3App = (name: string) => name === 't3' || name === 't3-code'
+
+/** T3 Code is one of the team's local apps: every installed app under `installed`,
+ * or one the owner named under `listed` (what every older connection reads as). */
+const t3AppAllowed = (apps: LocalMcpPolicy, named: readonly string[]) =>
+  !apps.disabled.some(isT3App) && (apps.mode === 'installed' || named.some(isT3App))
+
 /** Start a sample only after this connection has negotiated support. Discovery
  * never holds up a heartbeat or survives a pause, loss of access or new claim. */
 export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () => void = () => undefined) {
@@ -28,7 +35,7 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
     sample = undefined
   }
   return (connectionEpoch: string | undefined, paused: boolean, rules: LocalCommandPolicy,
-    apps: LocalMcpPolicy): T3ConnectHeartbeat | undefined => {
+    apps: LocalMcpPolicy, named: readonly string[] = []): T3ConnectHeartbeat | undefined => {
     if (connectionEpoch !== epoch) {
       clear()
       epoch = connectionEpoch
@@ -41,9 +48,9 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
       serviceOnly: supportsStatus ? true : undefined,
       accepted: (_, _request, canReportSupport) => { supportsStatus = canReportSupport === true },
     }
-    const disabled = apps.disabled.some(name => name === 't3' || name === 't3-code')
+    const disabled = apps.disabled.some(isT3App)
     const mayList = !disabled && !localTerminalCommandRefusal(rules, ['t3', 'thread', 'list', '--json'])
-    const maySuggest = !disabled && apps.mode === 'installed'
+    const maySuggest = t3AppAllowed(apps, named)
       && !localTerminalCommandRefusal(rules, ['t3', 'status', '--json'])
     if (!mayList && !maySuggest) {
       clear()

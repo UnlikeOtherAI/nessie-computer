@@ -42,3 +42,20 @@ test('only an opted-in, permitted connection reports the host and pause invalida
   assert.equal(heartbeat('1', false, rules, apps)?.host, host)
   assert.equal(heartbeat('2', false, rules, apps)?.host, undefined)
 })
+
+test('a listed connection reports the host only when its owner named T3 Code', async () => {
+  let reads = 0
+  const listed = { mode: 'listed' as const, disabled: [] }
+  const heartbeat = createT3ConnectHeartbeat(async () => { reads++; return host })
+  heartbeat('1', false, rules, listed, ['kelpie'])?.accepted(true)
+  await tick()
+  assert.equal(reads, 0)
+  assert.equal(heartbeat('1', false, rules, listed, ['kelpie'])?.host, undefined)
+  heartbeat('1', false, rules, listed, ['kelpie', 't3-code'])?.accepted(true)
+  await tick()
+  assert.equal(reads, 1)
+  assert.equal(heartbeat('1', false, rules, listed, ['kelpie', 't3-code'])?.host, host)
+  // Removing it from the list withdraws the suggestion at once, as switching it off does.
+  assert.equal(heartbeat('1', false, rules, listed, ['kelpie'])?.host, undefined)
+  assert.equal(heartbeat('1', false, rules, { ...listed, disabled: ['t3-code'] }, ['t3-code']), undefined)
+})
