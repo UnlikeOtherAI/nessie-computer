@@ -368,16 +368,23 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
       const intent = receiptHash([authority.teamId, authority.projectId, authority.host, authority.repository, base,
         start.project, start.title ?? null, start.message, configured.provider, configured.model,
         Object.entries(selected).sort(), [...new Set(start.requires)].sort()])
+      let observation = unknownT3Observation
       const receipt = await launchT3Once({ key, intent, projectId: project, call, directory: deps.receiptDirectory,
         reconcileOnly: authority.reconcileOnly,
-        launch: async (branch, marker) => run(cli, ['thread', 'start', '--json', '--worktree', checkout.baseCommit!,
-          '--title', (start.title ?? 'Nessie development').slice(0, 110) + ' ' + marker, '--branch', branch,
-          ...(start.provider ? ['--provider', start.provider] : []), ...(start.model ? ['--model', start.model] : []),
-          ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
-          '--', project, start.message]) })
+        launch: async (branch, marker) => {
+          const raw = await run(cli, ['thread', 'start', '--json', '--worktree', checkout.baseCommit!,
+            '--title', (start.title ?? 'Nessie development').slice(0, 110) + ' ' + marker, '--branch', branch,
+            ...(start.provider ? ['--provider', start.provider] : []), ...(start.model ? ['--model', start.model] : []),
+            ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
+            '--', project, start.message])
+          // Observe only a fresh launch. Use evidence that arrives while its durable receipt is written.
+          void t3LaunchObservation(raw, call).then(value => { observation = value }, () => undefined)
+          return raw
+        } })
       return { threadId: receipt.threadId, runId: receipt.runId ?? null,
         branch: receipt.branch, baseRef: base, configured, observed: receipt.runId ? {
-          executedModel: receipt.executedModel ?? 'unknown', effort: receipt.executedEffort ?? 'unknown',
+          executedModel: receipt.executedModel ?? observation.executedModel,
+          effort: receipt.executedEffort ?? observation.effort,
         } : unknownT3Observation }
     })
   } catch (error) {

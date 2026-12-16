@@ -329,10 +329,13 @@ The pairing owner can use their agent's local-app access to start a T3 session
 on the Computer. Supply the approved Nessie project to `orchestrator_capabilities`
 and `t3_project_checkout`. Checkout discovery only returns projects whose live
 Git origin matches the approved repository, with their base availability.
+If the project has several verified repositories, supply `repository` as
+`owner/repo` or `host/owner/repo`.
 In `t3_thread_start`, give the matched local project, the provider and model
 for explicit options, and a launch key. The Computer validates the catalogue,
 checkout, base and requested executables before starting T3 in an isolated
 worktree. Reuse the original key on the same Computer when a receipt is lost.
 The reply separates configured options from executed model and effort. The
-launch receipt shows execution fields as unknown when T3 supplies no execution
-evidence. Personal T3 project and thread lists are unavailable to agents.
+launch receipt includes evidence T3 confirms for the original run by the time
+the receipt is written. Missing evidence stays unknown, including on a recovered
+receipt without the original run ID. Personal T3 projects and threads stay private.

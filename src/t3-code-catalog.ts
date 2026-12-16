@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
+import { t3RemoteMatches } from '@nessie/executor-protocol/t3-repository-identity'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { z } from 'zod'
@@ -101,12 +102,7 @@ async function checkCheckout(project: z.infer<typeof t3Project>, baseRef: string
   if (expected) {
     try {
       const { stdout } = await runGit('git', ['config', '--get', 'remote.origin.url'], options)
-      const remote = stdout.trim()
-      const scp = /^(?:[\w.-]+@)?([\w.-]+):([\w.][\w./-]*)$/u.exec(remote)
-      const url = scp ? new URL('ssh://' + scp[1] + '/' + scp[2]) : new URL(remote)
-      if (!['https:', 'ssh:'].includes(url.protocol) || url.search || url.hash
-        || url.host.toLowerCase() !== expected.host.toLowerCase()
-        || url.pathname.replace(/^\//u, '').replace(/\.git$/u, '') !== expected.repository) {
+      if (!t3RemoteMatches(stdout.trim(), expected.host, expected.repository)) {
         return { projectId, repositoryCheckout: 'repository_mismatch' }
       }
     } catch { return { projectId, repositoryCheckout: 'repository_mismatch' } }

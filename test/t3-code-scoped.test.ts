@@ -18,11 +18,21 @@ test('standalone T3 checks the approved repository, base and required executable
   const authority = { teamId, projectId, host: 'forge.example', repository: 'team/app', baseRef: 'origin/main' }
   const args = { projectId, project: 'local', t3ProjectId: 'local', message: 'Summarize the README',
     requestKey: randomUUID(), requires: ['dotnet'] }
-  const read: WithT3Read = (_cli, _run, handle) => handle(async name => {
+  let evidence: 'exact' | 'stalled' | 'failed' = 'exact', observationReads = 0
+  const read: WithT3Read = (_cli, _run, handle) => handle(async (name, input) => {
     const project = { id: 'local', workspaceRoot: directory }
     if (name === 't3_project_list') return { projects: [project], nextCursor: null }
     if (name === 'orchestrator_capabilities') return { providers: [{ providerInstanceId: 'codex', constraints: [],
       models: [{ id: 'demo', options: [{ id: 'effort', values: ['high'] }] }] }] }
+    if (name === 't3_thread_read') {
+      observationReads++
+      if (evidence === 'stalled') return new Promise(() => {})
+      if (evidence === 'failed') throw new Error('Observation disconnected')
+      return { thread: { threadId: input.threadId }, recentRuns: [
+        { runId: 'later', startedAt: new Date().toISOString(), executedModel: 'later-model', executedEffort: 'low' },
+        { runId: 'started', startedAt: new Date().toISOString(), executedModel: 'executed', executedEffort: 'medium' },
+      ] }
+    }
     return project
   })
   let launches = 0
@@ -44,7 +54,7 @@ test('standalone T3 checks the approved repository, base and required executable
   git('remote', 'add', 'origin', 'https://forge.example/elsewhere/app.git')
   git('update-ref', 'refs/remotes/origin/main', 'HEAD')
   await assert.rejects(callScopedT3Tool('t3_thread_start', args, authority, deps), { code: 't3_repository_mismatch' })
-  git('remote', 'set-url', 'origin', 'git@forge.example:team/app.git')
+  git('remote', 'set-url', 'origin', 'git@forge.example:Team/App.git')
   const discovery = await callScopedT3Tool('t3_project_checkout', { projectId }, authority, deps)
   assert.deepEqual(discovery, { projects: [{ projectId: 'local', repositoryCheckout: 'base_resolves',
     baseRef: 'origin/main', baseCommit: git('rev-parse', 'HEAD').toString().trim() }],
@@ -69,6 +79,19 @@ test('standalone T3 checks the approved repository, base and required executable
     authority, { ...deps, run: async () => ({ threadId: 'observed-thread', runId: 'observed-run',
       executedModel: 'provider-echoed-model', executedEffort: 'medium' }) })
   assert.deepEqual((observed as { observed: unknown }).observed, { executedModel: 'provider-echoed-model', effort: 'medium' })
+  const next = { ...chosen, requestKey: randomUUID() }
+  const withRun = { ...deps, run: async () => ({ threadId: 'active', runId: 'started' }) }
+  const launch = async (request: typeof next) => (await callScopedT3Tool('t3_thread_start', request,
+    authority, withRun) as { observed: unknown }).observed
+  assert.deepEqual(await launch(next), { executedModel: 'executed', effort: 'medium' })
+  const reads = observationReads
+  const unknown = { executedModel: 'unknown', effort: 'unknown' }
+  assert.deepEqual(await launch(next), unknown)
+  assert.equal(observationReads, reads)
+  evidence = 'failed'
+  assert.deepEqual(await launch({ ...next, requestKey: randomUUID() }), unknown)
+  evidence = 'stalled'
+  assert.deepEqual(await launch({ ...next, requestKey: randomUUID() }), unknown)
 })
 
 test('a lost T3 response reconciles the stored launch key with its original thread', async t => {
