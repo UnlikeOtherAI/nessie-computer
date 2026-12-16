@@ -272,7 +272,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     // Requests waiting with no host to read them (a host that died, or one that
     // exited in the instant a request landed) get a host, so the next read sees
     // them delivered. A host started under a changed config only stops things.
-    if (!authority && derived.inboxPending > 0 && !derived.hostLive && !derived.hostStarting) {
+    if (!authority && !meta.isolation && derived.inboxPending > 0 && !derived.hostLive && !derived.hostStarting) {
       await ensureHost(paths, meta.sessionId)
     }
     return composeCodingStatus({
@@ -389,6 +389,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         if (tool === 'session_list') {
           argumentsFor(args, authority ? ['provider', 'cursor', 'search', 'managedOnly'] : [])
           const listed = await listManagedSessions(loaded, rootSet, ownerKey, authority)
+          if (loaded.config.roots.some(root => root.isolationId)) return listed
           return { ...listed, modelCatalog: await modelCatalog(true) }
         }
         if (tool === 'session_start') {

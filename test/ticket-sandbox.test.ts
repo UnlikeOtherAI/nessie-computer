@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, rename, readdir, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { createServer, type AddressInfo, type Server } from 'node:net'
+import { createCodingBridge } from '../src/coding-session/managed-bridge.js'
+import { acceptSessionPairingSource } from '../src/coding-session/session-authority.js'
+import { codingSessionPaths } from '../src/coding-session/session-files.js'
+import { writeRequest } from '../src/coding-session/session-requests.js'
+import { readFileSync } from 'node:fs'
+import { withTicketMount } from '../src/coding-session/ticket-mount.js'
+import { ticketCredentialContext, validTicketCredential } from '../src/coding-session/ticket-credential.js'
+import { codingSessionsFacts } from '../src/coding-sessions-policy.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -13,8 +23,8 @@ import { codingPathsOverlap, normalizeCodingPath } from '../src/coding-session/r
 const linux = process.platform === 'linux'
 const revision = randomUUID()
 const config = normalizeCodingSessionsConfig({ codingSessions: {
-  agents: { codex: { command: ['codex'] } }, roots: [{ name: 'acme', path: join(tmpdir(), revision), isolationId: revision },
-    { name: 'dev', path: join(tmpdir(), 'dev') }],
+  agents: { codex: { command: ['codex'] } },
+  roots: [{ name: 'acme', path: join(tmpdir(), revision), isolationId: revision }],
 } })
 const loaded = { config, digest: codingSessionsConfigDigest(config), stateDir: tmpdir(), configPath: 'fixture' }
 const target = { revision, projectId: randomUUID(), machineId: randomUUID(), environmentId: randomUUID(),
@@ -25,10 +35,27 @@ const credential = 'example_client_a_value'
 const model = 'example_model_value'
 const route = { ...target, branch: 'nessie/' + randomUUID() + '/' + randomUUID(),
   box: sealAnswer(keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
-  'ticket-git-v1:' + JSON.stringify(target), { secret: JSON.stringify({ git: credential, model }) }) }
+  ticketCredentialContext(target), { secret: JSON.stringify({ git: credential, model }) }) }
 
 test('stock roots keep the original path. Isolated roots never downgrade', () => {
-  assert.equal(ticketIsolation(loaded, 'dev', 'relative', 'claude', undefined), undefined)
+  const dev = { name: 'dev', path: join(tmpdir(), 'dev') }
+  const plain = { ...loaded, config: { ...config, roots: [dev] } }
+  assert.equal(ticketIsolation(plain, 'dev', 'relative', 'claude', undefined), undefined)
+  const codex = { command: ['codex'] }
+  for (const patch of [{ roots: [...config.roots, dev] }, { agents: { codex, claude: codex } },
+    { agents: { codex, terminal: codex } }, { agents: { codex: { ...codex, discoverModels: true } } },
+    { agents: { codex: { ...codex, accountProfiles: [{ name: 'user', home: '/home/user' }] } } }]) {
+    assert.throws(() => normalizeCodingSessionsConfig({ codingSessions: {
+      roots: config.roots, agents: { codex }, ...patch,
+    } }, { storedFile: true }))
+  }
+  const facts = codingSessionsFacts(config, loaded.digest)
+  assert.deepEqual(facts.agents, ['codex'])
+  assert.equal(facts.terminalCommands, undefined)
+  assert.equal(facts.existingSessions, undefined)
+  assert.throws(() => ticketIsolation(loaded, 'terminal', '.', 'terminal', undefined))
+  assert.throws(() => ticketIsolation(loaded, 'dev', '.', 'codex', undefined))
+  assert.equal(ticketCredentialContext({ b: 1, a: 2 }), ticketCredentialContext({ a: 2, b: 1 }))
   assert.throws(() => ticketIsolation(loaded, 'acme', '.', 'codex', undefined))
   assert.throws(() => ticketIsolation(loaded, 'dev', '.', 'codex', route))
   assert.throws(() => ticketIsolation(loaded, 'acme', 'sub', 'codex', route))
@@ -54,6 +81,10 @@ test('envelope, reviewed configuration and canonical checkout are inseparable', 
     assert.equal(launch.env.GH_TOKEN, credential)
     await assert.rejects(openTicketSandbox(local, folder, { ...parsed, repository: 'other/client' }))
     await assert.rejects(checkTicketRoot(folder, parent + '/other/../' + revision, stateDir, revision))
+    const pem = join(stateDir, revision + '.pem')
+    await rename(pem, pem + '.original')
+    await symlink(pem + '.original', pem)
+    await assert.rejects(openTicketSandbox(local, folder, parsed))
     const alias = join(parent, 'link')
     await symlink(parent, alias)
     await assert.rejects(checkTicketRoot(join(alias, revision), join(alias, revision), stateDir, revision))
@@ -61,7 +92,7 @@ test('envelope, reviewed configuration and canonical checkout are inseparable', 
 })
 
 test('only this session receives its token or SSH key, never the host environment', { skip: !linux }, () => {
-  const { env, command } = sandboxLaunch('/checkout', route, credential, model)
+  const { env, command } = sandboxLaunch(route, credential, model)
   assert.equal(env.GH_TOKEN, credential)
   assert.equal(env.GIT_CONFIG_NOSYSTEM, '1')
   assert.equal(env.GIT_TERMINAL_PROMPT, '0')
@@ -73,30 +104,78 @@ test('only this session receives its token or SSH key, never the host environmen
   assert.equal(env.GIT_CONFIG_COUNT, undefined)
   assert.equal(env.FJ_TOKEN, undefined)
   assert.ok(!JSON.stringify(command).includes(credential))
-  const other = sandboxLaunch('/client-b', { ...route, kind: 'forgejo' }, 'other_client_value', model)
+  const other = sandboxLaunch({ ...route, kind: 'forgejo' }, 'other_client_value', model)
   assert.equal(other.env.FJ_TOKEN, 'other_client_value')
   assert.ok(!JSON.stringify(other).includes(credential))
-  const ssh = sandboxLaunch('/checkout', { ...route, kind: 'ssh' }, '-----BEGIN OPENSSH PRIVATE KEY-----\nfixture', model)
+  assert.ok(!validTicketCredential('ssh', credential, model))
+  assert.ok(!validTicketCredential('github', credential + '\n', model))
+})
+
+test('accept only a single unencrypted deploy key', { skip: !linux }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'deploy-'))
+  const path = join(dir, 'key')
+  let git: string
+  try {
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', path])
+    git = readFileSync(path, 'utf8')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+  assert.ok(!validTicketCredential('ssh', git + git, model))
+  const ssh = sandboxLaunch({ ...route, kind: 'ssh' }, git, model)
   assert.match(ssh.env.GIT_SSH_COMMAND!, /-i \/run\/deploy .*IdentitiesOnly=yes .*IdentityAgent=none/)
   assert.equal(ssh.env.GH_TOKEN, undefined)
   assert.equal(ssh.env.SSH_AUTH_SOCK, undefined)
 })
 
+test('status never restarts an isolated host with outstanding requests', { skip: !linux }, async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'status-'))
+  try {
+    const sessionId = randomUUID(), ownerKey = randomUUID()
+    const paths = codingSessionPaths(stateDir, sessionId)
+    const source = { kind: 'unbound_local' as const, executorId: randomUUID(),
+      acceptedPairing: { kind: 'code' as const, id: randomUUID() }, machinePublicKeyDigest: 'a'.repeat(64) }
+    await acceptSessionPairingSource(stateDir, source)
+    const bridge = await createCodingBridge({ ...loaded, stateDir, configPath: join(stateDir, 'config.json') })
+    await mkdir(paths.inbox, { recursive: true })
+    const at = new Date().toISOString()
+    await writeFile(paths.meta, JSON.stringify({ sessionId, ownerKey, version: 1, agent: 'codex', path: '.',
+      rootName: 'acme', title: 'client', createdAt: at, isolation: route }))
+    await writeRequest(paths, { id: randomUUID(), kind: 'start', text: 'hold', at })
+    const meta = { sessionPairingSource: source, ownerKey, daemonControl: false }
+    const listed = await bridge.call('session_list', {}, meta)
+    assert.equal(listed.modelCatalog, undefined)
+    await assert.rejects(bridge.call('session_start', { agent: 'terminal', command: ['pwd'] }, meta))
+    await bridge.call('session_status', { sessionId }, meta)
+    assert.deepEqual((await readdir(paths.dir)).sort(), ['inbox', 'meta.json'])
+  } finally { await rm(stateDir, { recursive: true, force: true }) }
+})
+
 // Exercise the actual namespace, Git config and mount restrictions on a capable Linux worker.
 // Replace only the immutable runtime image and the provider executable with test fixtures.
-test('kernel blocks the sibling, checkout, signing keys and symlink reads', { skip: !linux, timeout: 4900 }, async t => {
+test('kernel enforces the pinned mount and private network with explicit egress', {
+  skip: !linux, timeout: 4900,
+}, async t => {
   const probe = spawnSync('/usr/bin/bwrap', ['--unshare-user', '--ro-bind', '/', '/', '--', '/bin/true'])
   if (probe.status !== 0) {
     if (process.env.REQUIRE_TICKET_SANDBOX === '1') assert.fail('Linux user namespaces and bubblewrap required')
     return t.skip('Linux user namespaces or bubblewrap unavailable')
   }
   const parent = await mkdtemp(join(await realpath(tmpdir()), 'isolation-'))
+  const hosts: Server[] = []
+  const listen = async (where: string | number, reply: string) => {
+    const server = createServer(socket => { socket.on('error', () => {}).end(reply) })
+    hosts.push(server)
+    if (typeof where === 'string') server.listen(where)
+    else server.listen(where, '127.0.0.1')
+    await once(server, 'listening')
+    return server
+  }
   try {
     const folder = join(parent, revision)
-    await mkdir(join(folder, '.git'), { recursive: true })
-    await writeFile(join(folder, '.git/config'), '[remote "origin"]\nurl=https://github.com/acme/client.git\n')
-    await mkdir(join(folder, '.git/objects'))
+    await mkdir(join(folder, '.git/objects'), { recursive: true })
     await mkdir(join(folder, '.git/refs'))
+    await mkdir(join(folder, 'nested'))
+    await mkdir(join(parent, 'state'))
+    await writeFile(join(folder, '.git/config'), '[remote "origin"]\nurl=https://github.com/acme/client.git\n')
     await writeFile(join(folder, '.git/HEAD'), 'ref: refs/heads/' + route.branch + '\n')
     const forbidden = ['client-b', 'Nessie', '.config/unlikeotherai', '.ssh', '.config/gh']
     for (const dir of forbidden) {
@@ -104,9 +183,29 @@ test('kernel blocks the sibling, checkout, signing keys and symlink reads', { sk
       await writeFile(join(parent, dir, 'private'), 'private')
     }
     await symlink(join(parent, 'client-b/private'), join(folder, 'link'))
-    const { command, env } = sandboxLaunch(folder, route, credential, model)
+    const tcp = await listen(0, 'host')
+    const { port } = tcp.address() as AddressInfo
+    await listen('\0' + revision, 'host')
+    await listen(join(parent, 'forge.sock'), 'forge')
+    await listen(join(parent, 'model.sock'), 'model')
+    const mount = await checkTicketRoot(folder, folder, join(parent, 'state'), revision)
+    const { command, env } = sandboxLaunch(route, credential, model)
+    assert.ok(!command.includes('--share-net'))
     command.splice(command.indexOf('/var/lib/nessie/ticket-runtime'), 2, '/usr', '/usr',
       '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64')
+    for (const name of ['forge.sock', 'model.sock']) {
+      command[command.indexOf('/run/nessie/ticket-egress/' + revision + '/' + name)] = join(parent, name)
+    }
+    const network = [
+      'import socket, sys',
+      'for family, dest in [(socket.AF_INET, ("127.0.0.1", int(sys.argv[1]))), (socket.AF_UNIX, "\\0" + sys.argv[2])]:',
+      '    with socket.socket(family) as host:',
+      '        assert host.connect_ex(dest) != 0',
+      'for dest, reply in [("github.com", b"forge"), ("api.openai.com", b"model"), ("localhost", b"403 Forbidden")]:',
+      '    with socket.create_connection(("127.0.0.1", 18081), 1) as proxy:',
+      '        proxy.sendall(("CONNECT " + dest + ":443 HTTP/1.1\\r\\n\\r\\n").encode())',
+      '        assert reply in proxy.makefile("rb").read()',
+    ].join('\n')
     command.splice(-1, 1, '/bin/sh', '-ec', [
       'test "$(pwd)" = /work',
       'test -z "$(git config --get-all credential.helper)"',
@@ -115,19 +214,42 @@ test('kernel blocks the sibling, checkout, signing keys and symlink reads', { sk
       'test "$(printf "%s\\n" "$creds" | grep "^password=")" = "password=$GH_TOKEN"',
       'if printf "url=https://github.com/other/repo.git\\n\\n" | git credential fill >/dev/null 2>&1; then exit 1; fi',
       'test ! -r link',
+      'test -z "$NESSIE_MODEL_KEY" && test -r "$CODEX_HOME/auth.json"',
+      'python3 -I -S -c "$1" "$2" "$3"',
+      'shift 3',
       'for p do test ! -r "$p"; done',
       'test -n "$GH_TOKEN" && ! grep -Fq "$GH_TOKEN" "$GIT_CONFIG_GLOBAL"',
       'echo ok',
-    ].join('\n'), 'test', ...forbidden.map(dir => join(parent, dir, 'private')))
-    const result = spawnSync(command[0]!, command.slice(1), { env, encoding: 'utf8', timeout: 3000 })
-    assert.equal(result.status, 0)
-    assert.equal(result.stdout, 'ok\n')
-    for (const patch of [{ NESSIE_BRANCH: 'main' }, { NESSIE_REMOTE: 'https://github.com/other/repo.git' }]) {
-      const denied = spawnSync(command[0]!, command.slice(1), { env: { ...env, ...patch }, timeout: 1000 })
-      assert.equal(denied.status, 125)
+    ].join('\n'), 'test', network, String(port), revision, ...forbidden.map(dir => join(parent, dir, 'private')))
+    const run = async (patch = {}, extra: string[] = []) => {
+      const args = command.slice(1)
+      args.splice(args.indexOf('--chdir'), 0, ...extra)
+      const child = withTicketMount(mount, fd => spawn(command[0]!, args, {
+        env: { ...env, ...patch }, timeout: 1700, stdio: ['ignore', 'pipe', 'pipe', fd!],
+      }))
+      let stdout = '', stderr = ''
+      child.stdout!.on('data', data => { stdout += String(data) })
+      child.stderr!.on('data', data => { stderr += String(data) })
+      const [status] = await once(child, 'close')
+      if (status === 0) assert.equal(stdout, 'ok\n')
+      if (status !== 0 && status !== 125) assert.fail(stderr.replaceAll(credential, '').replaceAll(model, ''))
+      return status
     }
+    assert.equal(await run(), 0)
+    assert.equal(await run({ NESSIE_BRANCH: 'main' }), 125)
+    assert.equal(await run({ NESSIE_REMOTE: 'https://github.com/other/repo.git' }), 125)
+    assert.equal(await run({}, ['--tmpfs', '/work/nested']), 125)
+    await link(join(parent, 'client-b/private'), join(folder, 'hard'))
+    assert.equal(await run(), 125)
+    await rm(join(folder, 'hard'))
     await writeFile(join(folder, '.git/config'), '[remote "origin"]\nurl=' + env.NESSIE_REMOTE +
       '\n[credential]\nhelper=store\n')
-    assert.equal(spawnSync(command[0]!, command.slice(1), { env, timeout: 1000 }).status, 125)
-  } finally { await rm(parent, { recursive: true, force: true }) }
+    assert.equal(await run(), 125)
+    await rename(folder, folder + '-old')
+    await mkdir(folder)
+    assert.throws(() => withTicketMount(mount, () => assert.fail('replacement accepted')), /refused/)
+  } finally {
+    for (const host of hosts) host.close()
+    await rm(parent, { recursive: true, force: true })
+  }
 })

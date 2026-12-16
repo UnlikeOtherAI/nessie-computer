@@ -16,8 +16,8 @@ import { planCodexRequest } from './codex-requests.js'
 import { CODING_EVENT_LIMITS } from './projection.js'
 import type { FileChange } from './request-drafts.js'
 import { AGENT_SESSION_ID_PATTERN } from './types.js'
-import { runCommand } from './agent-env.js'
-import { codexCodingPrincipal } from './profile-identity.js'
+import { shutdownCodex } from './codex-shutdown.js'
+import { codexIdentity } from './codex-identity.js'
 
 /** Told to Codex beside its own instructions: who drives, and how to ask for a secret. */
 export const CODEX_DEVELOPER_INSTRUCTIONS = [
@@ -27,11 +27,8 @@ export const CODEX_DEVELOPER_INSTRUCTIONS = [
   'you name; never ask for one in chat.',
 ].join(' ')
 
-const CLOSE_GRACE_MS = 2_000
 /** How long a secret request may wait on its owner before Codex gives up on the tool call. */
 const SECRET_TOOL_TIMEOUT_SEC = 24 * 60 * 60
-
-const delay = (ms: number): Promise<void> => new Promise((settle) => { setTimeout(settle, ms).unref() })
 
 const record = (value: unknown): value is Record<string, unknown> => (
   !!value && typeof value === 'object' && !Array.isArray(value)
@@ -40,17 +37,6 @@ const record = (value: unknown): value is Record<string, unknown> => (
 const TURN_SIGN_IN_REQUIRED = Symbol('turn sign-in required')
 type TurnEnd = NonNullable<CodexSignals['turnEnded']>
 type TurnStart = { acknowledgedId?: string; earlyEnd?: TurnEnd }
-
-/** Git author and committer identities are local, reviewed workspace metadata. */
-const redactGitIdentities = async (context: AgentDriverContext): Promise<void> => {
-  const identities = await Promise.all(['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].map(name =>
-    runCommand('git', ['var', name], { cwd: context.folder, env: context.env, timeoutMs: 1_000, maxBytes: 8_192 })))
-  for (const identity of identities) {
-    if (identity.code !== 0) continue
-    const fields = /^([^<\r\n]+) <([^<>\r\n]+)> \d+ [+-]\d{4}$/u.exec(identity.stdout.trim())
-    if (fields) context.projector.redact([fields[1]?.trim(), fields[2]])
-  }
-}
 
 /**
  * One `codex app-server` per live host, holding the session's thread: the
@@ -91,22 +77,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
   /** Codex's request id â†’ the owner's request id, while it waits. */
   const asked = new Map<string | number, string>()
 
-  const checkPrincipal = (identity: unknown): string | undefined => {
-    const principal = codexCodingPrincipal(identity)
-    if (context.profileIdentity) {
-      if (!principal) throw new AgentStartError('agent_connection_unverified')
-      if (principal !== context.profileIdentity) throw new AgentStartError('agent_connection_changed')
-    }
-    return principal
-  }
-
-  const readIdentity = (connection: CodexAppConnection, effect?: SessionEffectAuthority) =>
-    connection.request('account/read', { refreshToken: false }, effect, context.profileIdentity ? 3_000 : 1_000)
-      .catch((error: unknown) => {
-        if (error instanceof CodexRequestFailed) return undefined
-        throw error
-      })
-
+  const { identify, checkPrincipal, readIdentity } = codexIdentity(context)
   const sendInterrupt = async (): Promise<void> => {
     if (!interrupt || interrupt.sent || !rpc || !threadId || !turnId) return
     const pending = interrupt
@@ -322,14 +293,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       await effect?.consume()
       effect?.assertLive()
       await connection.notify('initialized', undefined, effect)
-      const identity = await readIdentity(connection, effect)
-      const principal = checkPrincipal(identity)
-      // Account metadata can be absent for a working login. Only a provider
-      // refusal during a real operation establishes a sign-in failure.
-      if (record(identity) && record(identity.account) && identity.account.type === 'chatgpt') {
-        context.projector.redact([identity.account.email, identity.account.workspaceName])
-      }
-      if (!context.isolated) await redactGitIdentities(context).catch(() => undefined)
+      const principal = await identify(connection, effect)
       const secret = context.secretServer
       const params = {
         cwd: context.isolated ? '/work' : context.folder, sandbox: policy.sandbox, approvalPolicy: policy.approvalPolicy,
@@ -469,20 +433,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     if (!identity) { if (stopDebt) throw stopDebt; return }
     ending = true
     try {
-      const snapshot = await context.control.descendants(identity)
-      await effect?.consume()
-      effect?.assertLive()
-      if (current?.alive()) {
-        // The app-server leaves when its input ends; anything it leaves behind is stopped below.
-        try {
-          await current.endInput(effect)
-          await Promise.race([current.exited, delay(CLOSE_GRACE_MS)])
-        } catch { context.log('Graceful provider shutdown was not acknowledged; stopping the recorded tree.') }
-      }
-      await effect?.consume()
-      effect?.assertLive()
-      await context.control.killTree(identity, snapshot, effect)
-      if (current?.alive()) throw new AgentProcessStopUnproved(identity)
+      await shutdownCodex(context, current, identity, effect)
       // Join this process's observer before another turn can replace its state.
       await onExit
       stopDebt = undefined

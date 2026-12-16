@@ -93,7 +93,7 @@ export const codingSessionsFacts = (
   const prompting = agents.some((agent) => agent !== 'terminal')
   return ExecutorCodingSessionsFactsSchema.parse({
     serverName: EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
-    existingSessions: true,
+    ...(agents.includes('terminal') ? { existingSessions: true, terminalCommands: 'commandRules' } : {}),
     ...(config.ticketQuestions && prompting && ownerAnswers ? { ticketQuestions: true } : {}),
     agents,
     permissionMode: Object.fromEntries(agents.map((agent) => [
@@ -109,7 +109,6 @@ export const codingSessionsFacts = (
     mergeCommands: claudeMergeCommands(config.agents.claude),
     // Standing machine access needs its author's "run any command" tick for `any`.
     unaskedCommands: claudeUnaskedCommands(config.agents.claude),
-    terminalCommands: 'commandRules',
     // The coding agents' own prompts go to the owner; a terminal has none.
     ...(ownerAnswers && prompting ? { ownerAnswers: true } : {}),
     // What a start may choose, per agent, defaults included: the review shows what the bridge accepts.

@@ -348,7 +348,11 @@ const rootList = (value: unknown, allowEmpty = false): CodingSessionsConfig['roo
 }
 
 /** The agents a session may start: the configured Claude Code and Codex, and the built-in terminal. */
-export const offeredCodingAgents = (config: CodingSessionsConfig): CodingAgentName[] => [
+export const hasIsolatedRoots = (config: Pick<CodingSessionsConfig, 'roots'>) =>
+  config.roots.some(root => root.isolationId !== undefined)
+
+export const offeredCodingAgents = (config: CodingSessionsConfig): CodingAgentName[] => hasIsolatedRoots(config)
+  ? ['codex'] : [
   ...STRUCTURED_CODING_AGENT_NAMES.filter((name) => config.agents[name] !== undefined), 'terminal',
 ]
 
@@ -389,10 +393,15 @@ export const normalizeCodingSessionsConfig = (
     if (value.agents[name] !== undefined) agents[name] = agentConfig(name, value.agents[name])
   }
   const structured = STRUCTURED_CODING_AGENT_NAMES.some((name) => agents[name] !== undefined)
+  const roots = rootList(value.roots, value.existingSessions === true || !structured)
+  if (hasIsolatedRoots({ roots }) && (roots.some(root => !root.isolationId)
+    || new Set(roots.map(root => root.isolationId)).size !== roots.length
+    || agents.terminal || agents.claude || !agents.codex || agents.codex.accountProfiles
+    || agents.codex.discoverModels || value.existingSessions)) return refuse('Invalid coding root isolation policy.')
   const maxBudgetUsd = boundedNumber(value.maxBudgetUsd, 'codingSessions.maxBudgetUsd', undefined, { min: 0, max: 1_000 })
   return {
     // Claude Code and Codex work in a named root; a terminal starts in any folder.
-    roots: rootList(value.roots, value.existingSessions === true || !structured),
+    roots,
     ...(value.ticketQuestions === true ? { ticketQuestions: true as const } : {}),
     ...(value.existingSessions === true ? { existingSessions: true as const } : {}),
     agents,

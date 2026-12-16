@@ -208,6 +208,9 @@ export const createCodingModelCatalog = (loaded: LoadedCodingSessionsConfig) => 
     if (pending) return pending
     if (!refresh && recent && Date.now() - Date.parse(recent.checkedAt) < 60_000) return Promise.resolve(recent)
     const checkedAt = new Date().toISOString()
+    if (loaded.config.roots.some(root => root.isolationId)) {
+      return Promise.resolve({ configDigest: loaded.digest, checkedAt, providers: {} })
+    }
     pending = (async () => {
       const env = await buildAgentEnvironment({ config: loaded.config.agentEnv }).catch(() => undefined)
       const entries = await Promise.all(STRUCTURED_CODING_AGENT_NAMES.flatMap(agent => {

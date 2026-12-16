@@ -57,7 +57,7 @@ export type CodingProcessControl = {
   /** Set when this host cannot contain an agent; starting one fails with this reason. */
   refusal?: string
   spawnAgent: (command: string, args: string[], options: {
-    cwd: string; env: NodeJS.ProcessEnv; sessionEffect?: SessionEffectAuthority
+    cwd: string; env: NodeJS.ProcessEnv; ticketFd?: number; sessionEffect?: SessionEffectAuthority
   }) => ChildProcess
   identify: (pid: number) => Promise<CodingProcessIdentity | undefined>
   /**
@@ -277,7 +277,8 @@ const posixControl = (
     },
     // Its own process group, so the group can be killed without the host.
     spawnAgent: (command, args, options) => spawn(command, args, {
-      cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false, detached: true,
+      cwd: options.cwd, env: options.env, windowsHide: true, shell: false, detached: true,
+      stdio: ['pipe', 'pipe', 'pipe', ...(options.ticketFd === undefined ? [] : [options.ticketFd])],
     }),
     identify: async (pid) => {
       const started = await startTimeOfLive(pid, startedAt)

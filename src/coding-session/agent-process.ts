@@ -1,3 +1,4 @@
+import { withTicketMount, type TicketMount } from './ticket-mount.js'
 import { effectTransport } from './effect-transport.js'
 import { createAgentProcessInput } from './agent-process-input.js'
 import type { SessionEffectAuthority } from './session-effect-authority.js'
@@ -29,6 +30,7 @@ import { agentSpawnFailure } from './folder-access.js'
 
 export type AgentDriverContext = {
   isolated?: boolean
+  ticketMount?: TicketMount
   agent: CodingAgentLaunch
   /** An expected login reported by the provider in this process. Owner-local only. */
   profileIdentity?: string
@@ -121,7 +123,7 @@ export const agentFailureReason = (lines: readonly string[]): string => {
 }
 
 export type AgentProcessContext = Pick<AgentDriverContext,
-  'control' | 'env' | 'folder' | 'paths' | 'log' | 'isolated'>
+  'control' | 'env' | 'folder' | 'paths' | 'log' | 'isolated' | 'ticketMount'>
 
 export const startAgentProcess = async (
   context: AgentProcessContext,
@@ -169,8 +171,12 @@ const startOwnedAgentProcess = async (
   await rotateLogIfLarge(context.paths.agentStderr, STDERR_LOG_BYTES)
   await effect?.consume()
   effect?.assertLive()
-  const child: ChildProcess = context.control.spawnAgent(argv[0]!, argv.slice(1), {
-    cwd: context.folder, env: context.env, ...(effect ? { sessionEffect: effect } : {}) })
+  if (context.isolated && !context.ticketMount) throw new AgentStartError('cwd_unavailable')
+  const child: ChildProcess = withTicketMount(context.ticketMount, ticketFd =>
+    context.control.spawnAgent(argv[0]!, argv.slice(1), {
+      cwd: context.isolated ? '/' : context.folder, env: context.env,
+      ...(ticketFd === undefined ? {} : { ticketFd }), ...(effect ? { sessionEffect: effect } : {}),
+    }))
   let guardRefusal: { code?: string } | undefined
   const captureGuardRefusal = (message: unknown) => {
     const report = message as { kind?: unknown; code?: unknown } | null
