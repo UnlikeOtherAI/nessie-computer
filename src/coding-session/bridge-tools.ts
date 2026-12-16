@@ -79,6 +79,8 @@ export const codingBridgeTools = (loaded: LoadedCodingSessionsConfig) => {
         properties: {
           agent: { type: 'string', enum: agents },
           root: { type: 'string', enum: roots },
+          ...(loaded.config.roots.some(root => root.isolationId)
+            ? { ticketIsolation: { type: 'object' } } : {}),
           path: { type: 'string', maxLength: 1_000, description: 'A folder inside the root; the root itself when absent.' },
           prompt: { type: 'string', maxLength: 32_000 },
           command: {

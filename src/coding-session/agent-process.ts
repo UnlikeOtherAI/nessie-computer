@@ -28,6 +28,7 @@ import { agentSpawnFailure } from './folder-access.js'
  */
 
 export type AgentDriverContext = {
+  isolated?: boolean
   agent: CodingAgentLaunch
   /** An expected login reported by the provider in this process. Owner-local only. */
   profileIdentity?: string
@@ -120,7 +121,7 @@ export const agentFailureReason = (lines: readonly string[]): string => {
 }
 
 export type AgentProcessContext = Pick<AgentDriverContext,
-  'control' | 'env' | 'folder' | 'paths' | 'log'>
+  'control' | 'env' | 'folder' | 'paths' | 'log' | 'isolated'>
 
 export const startAgentProcess = async (
   context: AgentProcessContext,
@@ -207,7 +208,8 @@ const startOwnedAgentProcess = async (
     })
   })
   const tail: string[] = []
-  if (onLine) {
+  if (onLine && context.isolated) child.stderr?.resume()
+  if (onLine && !context.isolated) {
     const log = createWriteStream(context.paths.agentStderr, { flags: 'a', mode: 0o600 })
     let logged = 0
     log.on('error', () => undefined)

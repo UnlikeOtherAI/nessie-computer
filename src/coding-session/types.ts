@@ -50,6 +50,7 @@ export type CodingSessionMeta = {
   ownerKey: string
   agent: CodingAgentName
   /** A terminal session's is `terminal`: it runs in `cwd`, which no root need contain. */
+  isolation?: import('./ticket-sandbox.js').TicketIsolation
   rootName: string
   /** Root-relative and normalised; `.` is the root itself. */
   path: string

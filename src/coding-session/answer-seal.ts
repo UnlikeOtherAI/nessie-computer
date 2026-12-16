@@ -38,8 +38,10 @@ export type AnswerKey = {
   open: (sealed: unknown, requestId: string) => SealedContent | undefined
 }
 
-export const createAnswerKey = (): AnswerKey => {
-  const pair = generateKeyPairSync('x25519')
+export const createAnswerKey = (): AnswerKey => answerKeyFromPair(generateKeyPairSync('x25519'))
+
+/** A machine-managed recipient can also open envelopes sealed for a reviewed coding root. */
+export const answerKeyFromPair = (pair: { privateKey: KeyObject; publicKey: KeyObject }): AnswerKey => {
   const recipient = spki(pair.publicKey)
   return {
     publicKey: recipient.toString('base64'),

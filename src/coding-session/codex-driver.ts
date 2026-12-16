@@ -161,7 +161,7 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
     const connection = rpc
     if (!connection) return
     const plan = planCodexRequest(request, {
-      projector: context.projector, folder: context.folder, roots: context.roots,
+      projector: context.projector, folder: context.isolated ? '/work' : context.folder, roots: context.roots,
       fileChanges: (itemId) => fileChanges.get(itemId) ?? [],
     })
     if (plan.kind === 'reply') { await connection.respond(request.id, plan.result); return }
@@ -329,10 +329,10 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
       if (record(identity) && record(identity.account) && identity.account.type === 'chatgpt') {
         context.projector.redact([identity.account.email, identity.account.workspaceName])
       }
-      await redactGitIdentities(context).catch(() => undefined)
+      if (!context.isolated) await redactGitIdentities(context).catch(() => undefined)
       const secret = context.secretServer
       const params = {
-        cwd: context.folder, sandbox: policy.sandbox, approvalPolicy: policy.approvalPolicy,
+        cwd: context.isolated ? '/work' : context.folder, sandbox: policy.sandbox, approvalPolicy: policy.approvalPolicy,
         ...(policy.approvalsReviewer ? { approvalsReviewer: policy.approvalsReviewer } : {}),
         ...(context.agent.model === undefined ? {} : { model: context.agent.model }),
         developerInstructions: CODEX_DEVELOPER_INSTRUCTIONS,

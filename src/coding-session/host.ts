@@ -1,38 +1,27 @@
+import { prepareHostDriver } from './host-driver.js'
 import { claimHostEffect, recordHostEffectAccepted } from './host-effect-intent.js'
 import { SessionEffectRefused, type SessionEffectAuthority } from './session-effect-authority.js'
 import { requestEffectAuthority } from './session-effect-authority.js'
 import { dirname } from 'node:path'
 import { reportExecutorFault } from '../error-reporting.js'
 import { randomUUID } from 'node:crypto'
-import { stat, unlink } from 'node:fs/promises'
+import { unlink } from 'node:fs/promises'
 
-import { buildAgentEnvironment } from './agent-env.js'
 import { createHostProcessControl } from './agent-guard.js'
 import { AgentStartError, type AgentDriver } from './agent-process.js'
-import { createClaudeDriver } from './claude-driver.js'
-import { createCodexDriver } from './codex-driver.js'
 import {
   codingSessionsDigestMatches,
   loadCodingSessionsConfig,
-  type CodingAgentConfig,
-  type CodingAgentLaunch,
   type LoadedCodingSessionsConfig,
 } from './config.js'
-import { launchChoice } from './session-choice.js'
-import { hostCodingProfile } from './host-profile.js'
 import { ensureCodingSessionHost, executorRuntimeDigest, resolveExecutorEntry } from './host-spawn.js'
 import { stopOwnUserUnit } from './host-unit.js'
 import type { CodingProcessControl } from './process-control.js'
-import { resolveProgramLaunch } from './program-launch.js'
-import { createProjector, SECRET_NAME, type Projector } from './projection.js'
-import { gitStartSnapshot } from './review.js'
-import { CodingRootError, findCodingRoot, resolveCodingFolder, resolveCodingRoots } from './roots.js'
-import { runCodingSelfCheck, runsUnderWindowsService } from './self-check.js'
-import { createTerminalDriver } from './terminal-driver.js'
+import { createProjector, type Projector } from './projection.js'
+import { findCodingRoot, resolveCodingFolder, resolveCodingRoots } from './roots.js'
 import { openEventLog } from './session-events.js'
 import { openHostTranscript } from './host-transcript.js'
 import {
-  codingAgentHelpCache,
   codingSessionPaths,
   createDebouncedJsonWriter,
   readJson,
@@ -49,7 +38,6 @@ import { restoreSecretRedactions, unsealHostAnswer } from './secret-redactions.j
 import { SessionRequestBook } from './session-request-book.js'
 import { readSessionRequests, writeSessionRequests } from './session-request-file.js'
 import { createSecretAskWatcher } from './session-secret-asks.js'
-import { sessionSecretServer } from './session-secret-server.js'
 import {
   AGENT_SESSION_ID_PATTERN,
   initialCodingSessionState,
@@ -88,7 +76,7 @@ const INTERRUPT_GRACE_MS = 30_000
  */
 const RECOVERY_FIELDS = ['ticketQuestions', 'inputReceipts', 'agentIdentity', 'agentSessionId', 'agentSessionStarted'] as const
 
-type HostContext = {
+export type HostContext = {
   control: CodingProcessControl
   loaded: LoadedCodingSessionsConfig
   meta: CodingSessionMeta
@@ -100,16 +88,6 @@ type HostContext = {
 }
 
 class HostSuperseded extends Error {}
-
-/** A terminal runs the command its start recorded, which the command rules permitted, in its own folder. */
-const terminalAgentOf = (meta: CodingSessionMeta): CodingAgentConfig | undefined => (
-  meta.command?.length ? { command: meta.command, args: [], allowedTools: [], disallowedTools: [] } : undefined
-)
-
-const terminalFolderOf = async (meta: CodingSessionMeta): Promise<string> => {
-  if (meta.cwd && await stat(meta.cwd).then((info) => info.isDirectory(), () => false)) return meta.cwd
-  throw new AgentStartError('cwd_unavailable')
-}
 
 const delay = (ms: number): Promise<void> => new Promise((settle) => { setTimeout(settle, ms) })
 
@@ -241,7 +219,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     return true
   }
   // Values the owner supplied earlier stay `<secret>` in whatever this host's agent says.
-  if (meta.agent !== 'terminal' && context.mayRunAgent) {
+  if (!meta.isolation && meta.agent !== 'terminal' && context.mayRunAgent) {
     const folder = await resolveCodingFolder(findCodingRoot(context.roots, meta.rootName), meta.path)
       .catch(() => undefined)
     if (folder) await restoreSecretRedactions(paths, folder, context.projector, log)
@@ -276,77 +254,9 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   const prepare = async (): Promise<AgentDriver> => {
     if (driver) return driver
     if (!await lock.stillOurs()) throw new AgentStartError('host_superseded')
-    const terminal = meta.agent === 'terminal'
-    // A terminal has no CLI to probe, but meets the supervisor refusal the coding agents' self-check starts with.
-    if (terminal && await runsUnderWindowsService()) throw new AgentStartError('unsupported_supervisor')
-    // An older build's configured terminal program is never run: a terminal runs what its start recorded.
-    const configured = terminal ? terminalAgentOf(meta) : loaded.config.agents[meta.agent]
-    if (!configured) throw new AgentStartError(terminal ? 'terminal_command_missing' : 'agent_unavailable')
-    const folder = terminal ? await terminalFolderOf(meta)
-      : await resolveCodingFolder(findCodingRoot(context.roots, meta.rootName), meta.path)
-        .catch((error: unknown) => {
-          if (error instanceof CodingRootError) throw new AgentStartError(error.code, error.detail)
-          throw error
-        })
-    let env = await buildAgentEnvironment({ config: loaded.config.agentEnv })
-    const command = await resolveProgramLaunch(configured.command, env)
-    if (command === undefined) throw new AgentStartError('agent_missing')
-    const route = meta.agent === 'terminal' ? undefined : await hostCodingProfile(meta.agent, configured, command,
-      env, folder, meta.profilePin, state.originalProfile, originalProfile => update({ originalProfile }))
-    if (route) env = route.env
-    if (route?.directory) context.projector.redactSecrets([route.directory])
-    verifyOrganization = route?.verifyOrganization
-    // What the host hands the agent as a credential never comes back out in its events.
-    context.projector.redactSecrets([
-      ...Object.values(loaded.config.agentEnv.set),
-      ...Object.entries(env).filter(([name]) => SECRET_NAME.test(name)).map(([, value]) => value),
-    ])
-    // Once, from the absolute PATH entries only: every probe, the help cache and every agent start run this
-    // path, never a program of the same name in the session's folder (`program-path.ts`).
-    // The model and effort the start chose, while the reviewed configuration still allows them.
-    const choice = terminal ? {} : launchChoice(configured, meta)
-    if (choice === undefined) throw new AgentStartError('agent_choice_withdrawn')
-    const agent: CodingAgentLaunch = { ...configured, command, ...choice }
-    const check = terminal || process.platform === 'darwin' ? { ok: true as const } : await runCodingSelfCheck({
-      agent: meta.agent, config: agent, cwd: folder, env, helpCacheFile: codingAgentHelpCache(loaded.stateDir),
-    })
-    if (!check.ok) {
-      const named = check.missing?.slice(0, 10).join(', ')
-      if (named) log(check.reason === 'agent_help_unreadable' ? `the agent's help did not answer: ${named}` : `the agent's --help does not offer ${named}`)
-      throw new AgentStartError(check.reason)
-    }
-    if (check.unverified) log(`the agent's --help lists no choices this host can read for ${check.unverified.join(', ')}; not checked`)
-    if (check.agentVersion) update({ agentVersion: context.projector.line(check.agentVersion, 80) })
-    // A review baseline is for the coding agents; a terminal has no review.
-    if (!terminal && state.baseCommit === undefined && state.worktreesAtStart === undefined) {
-      update(await gitStartSnapshot(folder))
-    }
-    transcript?.identify(folder, env)
-    const driverContext = {
-      noteQuestion: (requestId: string, native: string | number) => {
-        const id = String(native)
-        const question = book.get(requestId)
-        if (!loaded.config.ticketQuestions || !/^[a-zA-Z0-9_-]{1,128}$/u.test(id)
-          || context.projector.line(id, 128) !== id || !question?.questions?.length
-          || question.questions.some(q => q.secret || !/^[a-zA-Z0-9_-]{1,160}$/u.test(q.id)
-            || context.projector.line(q.id, 160) !== q.id)
-          || question.questions.some(q => new Set(q.options.map(o => o.label)).size !== q.options.length)
-          || new Set(question.questions.map(q => q.question)).size !== question.questions.length
-          || new Set(question.questions.map(q => q.id)).size !== question.questions.length) return
-        update({ ticketQuestions: [...(state.ticketQuestions ?? []),
-          { requestId, providerRequestId: id, turn: state.turn }].slice(-16) })
-      },
-      get profileIdentity() { return route?.currentPrincipal },
-      observeProfileIdentity: route?.observe,
-      verifyProfileOrganization: route?.verifyOrganization,
-      requests: book, secretServer: sessionSecretServer(paths),
-      roots: context.roots.roots.flatMap((root) => [root.declared, ...(root.canonical ? [root.canonical] : [])]),
-      personalAuthority: meta.personalAuthority,
-      agent, control, env, folder, paths, projector: context.projector, log, emit, update, state: () => state,
-      stillOwner: lock.stillOurs,
-    }
-    driver = terminal ? createTerminalDriver(driverContext)
-      : meta.agent === 'claude' ? createClaudeDriver(driverContext) : createCodexDriver(driverContext)
+    const prepared = await prepareHostDriver(context, lock, state, book, update, emit, transcript)
+    driver = prepared.driver
+    verifyOrganization = prepared.verifyOrganization
     return driver
   }
 
@@ -445,7 +355,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   }
 
   // `request_secret` calls the agent made, turned into requests for the owner.
-  const secretAsks = meta.agent === 'terminal' ? undefined : createSecretAskWatcher({
+  const secretAsks = meta.isolation || meta.agent === 'terminal' ? undefined : createSecretAskWatcher({
     paths, requests: book, projector: context.projector, log,
     interrupt: () => { void driver?.interrupt() },
   })

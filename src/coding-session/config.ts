@@ -78,7 +78,7 @@ export const LEGACY_CODING_SESSION_LIMITS = { maxLiveSessionsPerOwner: 3, maxTur
 export type CodingSessionsConfig = {
   ticketQuestions?: true
   existingSessions?: true
-  roots: { name: string; path: string }[]
+  roots: { name: string; path: string; isolationId?: string }[]
   /**
    * `terminal` appears only in a file an older build wrote, when a terminal
    * ran one configured program. It is read so that file keeps its reviewed
@@ -329,14 +329,19 @@ const rootList = (value: unknown, allowEmpty = false): CodingSessionsConfig['roo
   }
   const roots = value.map((entry: unknown, index) => {
     if (!record(entry)) return refuse(`codingSessions.roots[${index}] must be an object.`)
-    onlyKeys(entry, ['name', 'path'], `codingSessions.roots[${index}]`)
+    onlyKeys(entry, ['name', 'path', 'isolationId'], `codingSessions.roots[${index}]`)
     if (typeof entry.name !== 'string' || !executorWorkspaceFolderNameIsLegal(entry.name)) {
       refuse(`codingSessions.roots[${index}].name is 1 to 40 lowercase letters, digits and interior hyphens.`)
     }
     if (typeof entry.path !== 'string' || !isAbsolute(entry.path) || entry.path.includes('\0')) {
       refuse(`codingSessions.roots[${index}].path must be an absolute directory.`)
     }
-    return { name: entry.name as string, path: entry.path as string }
+    const isolationId = entry.isolationId
+    if (isolationId !== undefined && (typeof isolationId !== 'string'
+      || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(isolationId))) {
+      return refuse('Invalid coding root isolation ID.')
+    }
+    return { name: entry.name as string, path: entry.path as string, ...(isolationId ? { isolationId } : {}) }
   })
   if (new Set(roots.map((root) => root.name)).size !== roots.length) refuse('codingSessions.roots names must be unique.')
   return roots
