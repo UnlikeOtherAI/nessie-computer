@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { callT3CodeMcpTool } from '../src/t3-code-mcp.js'
 import { linkedPage } from '../src/t3-linked-sources.js'
@@ -27,7 +27,8 @@ test('a native offset deletion cannot hide the only pinned match at row 101', as
   }
   const result = await page({ section: 'pinned' })
   assert.deepEqual(result.rows.map(row => row.id), ['unseen-pinned'])
-  assert.equal(result.complete, true)
+  assert.equal(result.complete, false)
+  assert.equal(result.reason, 'changed_during_scan')
   assert.deepEqual(f.calls.filter(c => c.name === 't3_thread_list' && c.args.environmentId === 'one')
     .map(c => c.args.cursor), [0, 99, 0])
 })
@@ -85,15 +86,28 @@ test('a repeated prefix with no usable anchor ends partial and releases a health
   assert.equal(second.nextCursor, null)
 })
 
-test('late sources missing the deadline rotate before nine hung peers and finish', async () => {
+// Advance one virtual wave at a time. The real immediate drains pending
+// promises between timer ticks, independent of CPU and test concurrency.
+function fixtureClock(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  return async (task: Promise<unknown>, waves: number[]) => {
+    for (const ms of waves) {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      t.mock.timers.tick(ms)
+    }
+    return await task as Page
+  }
+}
+
+test('late sources missing the deadline rotate before nine hung peers and finish', async t => {
+  const tick = fixtureClock(t)
   const { f, reader } = fixture()
   f.links = [...Array.from({ length: 9 }, (_, i) => link('hung-' + i)), link('healthy')]
   f.sources.set('healthy', [item('other', 5)])
   const calls: string[] = []
-  reader.call = async (name, args, signal) => {
+  reader.call = async (name, args) => {
     if (name === 't3_project_list') calls.push(String(args.environmentId))
-    if (String(args.environmentId).startsWith('hung-')) await delay(400, undefined, { signal })
-    if (args.environmentId === 'healthy') await delay(10, undefined, { signal })
+    if (String(args.environmentId).startsWith('hung-')) return new Promise<never>(() => {})
     return f.call(name, args)
   }
   let cursor: string | null = null
@@ -101,9 +115,13 @@ test('late sources missing the deadline rotate before nine hung peers and finish
   for (let i = 0; i < 7; i++) {
     const scan = await resume(query, cursor ?? undefined, key)
     calls.length = 0
-    const page = await linkedPage(reader, query, scan, 1,
-      { signal: new AbortController().signal, until: Date.now() + 125 }, 50) as Page
-    if (i === 1) assert.ok(calls.slice(0, 4).includes('healthy'))
+    const page = await tick(linkedPage(reader, query, scan, 1,
+      { signal: new AbortController().signal, until: Date.now() + 125 }, 50), [50, 50, 25])
+    if (i === 1) {
+      const healthy = calls.indexOf('healthy')
+      assert.ok(healthy >= 0)
+      for (const [index, id] of calls.entries()) if (scan.at(id).attempted) assert.ok(index > healthy)
+    }
     ids.push(...page.rows.map(row => row.id))
     cursor = page.nextCursor
     if (!cursor) break
@@ -112,28 +130,31 @@ test('late sources missing the deadline rotate before nine hung peers and finish
   assert.deepEqual(ids.sort(), ['local2', 'local3', 'other', 'same'])
 })
 
-test('a healthy source behind 13 hung peers stays deferred through repeated short slots', async () => {
+test('a healthy source behind 13 hung peers stays deferred through repeated short slots', async t => {
+  const tick = fixtureClock(t)
   const { f, reader } = fixture()
   f.sources.set('local', [])
   f.links = [...Array.from({ length: 13 }, (_, i) => link('hung-' + i)), link('healthy')]
   f.sources.set('healthy', [item('reachable', 5)])
-  reader.call = async (name, args, signal) => {
-    if (String(args.environmentId).startsWith('hung-')) await delay(1000, undefined, { signal })
-    if (args.environmentId === 'healthy' && name === 't3_project_list') await delay(65, undefined, { signal })
+  reader.call = async (name, args) => {
+    if (String(args.environmentId).startsWith('hung-')) return new Promise<never>(() => {})
+    if (args.environmentId === 'healthy' && name === 't3_project_list') {
+      await new Promise(resolve => setTimeout(resolve, 65))
+    }
     return f.call(name, args)
   }
   const ids: string[] = []
   let scan = await resume(query, undefined, key)
   for (let i = 0; i < 6; i++) {
-    const page = await linkedPage(reader, query, scan, 1,
-      { signal: new AbortController().signal, until: Date.now() + 235 }, 100) as Page
+    const page = await tick(linkedPage(reader, query, scan, 1,
+      { signal: new AbortController().signal, until: Date.now() + 235 }, 100), [65, 35, 65, 35, 35])
     ids.push(...page.rows.map(row => row.id))
     if (!ids.length) assert.ok(page.nextCursor, 'healthy peer never got a full slot')
     if (!page.nextCursor) break
     scan = await resume(query, page.nextCursor, key)
     if (!ids.length) {
-      assert.equal(scan.at('healthy').deferred, true)
-      assert.equal(scan.at('healthy').attempted, false)
+      assert.ok(scan.at('healthy').deferred || scan.at('healthy').waiting)
+      assert.ok(!scan.at('healthy').attempted)
     }
   }
   assert.deepEqual(ids, ['reachable'])
@@ -178,7 +199,7 @@ for (const unlink of [false, true]) {
         if (unlink) f.links.pop()
         f.links.reverse()
       }
-      if (unlink && ids.includes(removed)) {
+      if (unlink && page.coverage.some(entry => entry.environmentId === removed)) {
         assert.deepEqual(page.coverage.find(entry => entry.environmentId === removed),
           { environmentId: removed, label: 'Unavailable', state: 'restricted' })
       }
@@ -246,4 +267,125 @@ test('cancellation before page construction never derives a cursor key', async (
   await assert.rejects(linkedPage(reader, query, scan, 1,
     { signal: cancel.signal, until: Date.now() + 5000 }), { name: 'AbortError' })
   assert.equal(keys, 0)
+})
+
+test('seven shortened rounds rotate slow peers and stop after three without progress', async t => {
+  const tick = fixtureClock(t)
+  const { f, reader } = fixture()
+  const peers = ['slow-0', 'slow-1', 'slow-2']
+  f.links = [...peers.map(id => link(id)), link('healthy')]
+  f.sources.set('local', [])
+  f.sources.set('healthy', [item('healthy-match', 5)])
+  const calls: string[] = []
+  reader.call = async (name, args) => {
+    if (name === 't3_environment_links') await new Promise(resolve => setTimeout(resolve, 64))
+    if (name === 't3_project_list') calls.push(String(args.environmentId))
+    if (peers.includes(String(args.environmentId))) return new Promise<never>(() => {})
+    // Two 38ms RPCs cannot both fit the 46ms left after discovery.
+    if (args.environmentId === 'healthy') await new Promise(resolve => setTimeout(resolve, 38))
+    return f.call(name, args)
+  }
+  let cursor: string | undefined
+  for (let i = 0; i < 7; i++) {
+    const scan = await resume(query, cursor, key)
+    const page = await tick(linkedPage(reader, query, scan, 1,
+      { signal: new AbortController().signal, until: Date.now() + 110 }, 75), [64, 38, 8])
+    assert.equal(page.rows.length, 0)
+    if (i === 0) assert.ok(!calls.includes('healthy'))
+    if (i === 1) assert.ok(calls.includes('healthy'))
+    if (!page.nextCursor) {
+      assert.equal(i, 2)
+      assert.equal(page.complete, false)
+      assert.equal(page.reason, 'deadline')
+      for (const source of page.coverage.slice(1)) {
+        assert.equal(source.state, 'partial')
+        assert.equal(source.reason, 'deadline')
+      }
+      return
+    }
+    cursor = page.nextCursor
+  }
+  assert.fail('empty scan did not terminate')
+})
+
+test('a healthy peer gets the next shortened slot ahead of three previous timeouts', async t => {
+  const tick = fixtureClock(t)
+  const { f, reader } = fixture()
+  f.links = ['slow1', 'slow2', 'slow3', 'healthy'].map(id => link(id))
+  f.sources.set('local', [])
+  f.sources.set('healthy', [item('healthy-match', 5)])
+  reader.call = async (name, args) => {
+    if (String(args.environmentId).startsWith('slow')) return new Promise<never>(() => {})
+    return f.call(name, args)
+  }
+  const run = async (cursor?: string) => tick(linkedPage(reader, query, await resume(query, cursor, key), 1,
+    { signal: new AbortController().signal, until: Date.now() + 45 }, 75), [45])
+  const first = await run()
+  assert.ok(first.nextCursor)
+  assert.deepEqual(first.rows, [])
+  const next = await run(first.nextCursor)
+  assert.deepEqual(next.rows.map(r => r.id), ['healthy-match'])
+})
+
+test('a fast failure in a shortened slot is unreachable without deferral', async () => {
+  const { f, reader } = fixture()
+  f.links = []
+  reader.call = async (name, args) => {
+    if (name === 't3_project_list') throw new Error('offline')
+    return f.call(name, args)
+  }
+  const page = await linkedPage(reader, query, await resume(query, undefined, key), 1,
+    { signal: new AbortController().signal, until: Date.now() + 200 }, 500) as Page
+  assert.equal(page.nextCursor, null)
+  assert.equal(page.coverage[0]?.state, 'unreachable')
+})
+
+test('128-link churn retires reported removals and ends with explicit bounded coverage', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 't3-churn-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { f, deps } = fixture()
+  let cursor: string | undefined
+  for (let round = 0; round < 32; round++) {
+    f.links = Array.from({ length: 128 }, (_, i) => link([round, i, ''].join('-').padEnd(128, 'x')))
+    f.sources.clear()
+    for (const id of ['local', ...f.links.map(peer => peer.environmentId)]) f.sources.set(id, [])
+    f.calls.length = 0
+    const result = await callT3CodeMcpTool({ ...deps, cursorDirectory: dir, name: query.tool,
+      args: { environmentId: 'all', cursor } }) as Page
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 10000)
+    assert.equal(result.complete, false)
+    if (!result.nextCursor) {
+      assert.equal(result.reason, 'coverage_limit')
+      return
+    }
+    cursor = result.nextCursor
+    const scan = await resume(query, cursor, key, dir)
+    assert.ok(scan.positions.size <= 257)
+    if (round) {
+      const removed = result.coverage.filter(entry => entry.state === 'restricted')
+      assert.ok(removed.length)
+      for (const entry of removed) {
+        assert.equal(scan.positions.has(entry.environmentId), false)
+        assert.equal(scan.covered.has(entry.environmentId), false)
+      }
+    }
+  }
+  assert.fail('directory churn did not terminate')
+})
+
+test('a relink after retirement cannot replay already emitted source-qualified rows', async () => {
+  const { f, page } = fixture()
+  f.links = [link('one')]
+  const first = await page({ limit: 1 })
+  assert.equal(first.rows[0]?.environmentId, 'one')
+  f.links = []
+  const second = await page({ limit: 1, cursor: first.nextCursor })
+  assert.ok(second.nextCursor)
+  assert.equal(second.coverage.find(c => c.environmentId === 'one')?.state, 'restricted')
+  assert.equal((await resume(query, second.nextCursor, key)).positions.has('one'), false)
+  f.links = [link('one')]
+  const last = await page({ cursor: second.nextCursor })
+  const refs = [...first.rows, ...second.rows, ...last.rows].map(r => r.ref)
+  assert.equal(refs.length, 6)
+  assert.equal(new Set(refs).size, 6)
 })

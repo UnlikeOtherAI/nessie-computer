@@ -174,3 +174,74 @@ test('the authenticated one-hour expiry applies to the entire pagination chain',
   t.mock.method(Date, 'now', () => start + 3600_000)
   await assert.rejects(page({ cursor: second.nextCursor }), fails('invalid_arguments'))
 })
+
+test('one-row-late anchor cannot hide an older pinned thread below the watermark', async () => {
+  const { f, page } = fixture()
+  f.links = []
+  const source = Array.from({ length: 600 }, (_, i) => ({ ...item('t' + i, 600 - i), pinned: i === 0 || i === 550 }))
+  f.sources.set('local', source)
+  const first = await page({ section: 'pinned' })
+  assert.deepEqual(first.rows.map(row => row.id), ['t0'])
+  assert.ok(first.nextCursor)
+  const pin = source.splice(550, 1)[0]!
+  source.splice(1, 0, { ...pin, updatedAt: new Date(Date.parse(source[0]!.updatedAt) - 30000).toISOString() })
+  const second = await page({ section: 'pinned', cursor: first.nextCursor })
+  assert.deepEqual(second.rows.map(r => r.id), ['t550'])
+  assert.equal(second.complete, false)
+  assert.equal(second.coverage[0]?.reason, 'changed_during_scan')
+  assert.equal(second.reason, 'changed_during_scan')
+  const last = await page({ section: 'pinned', cursor: second.nextCursor })
+  assert.equal(last.complete, false)
+  assert.equal(last.nextCursor, null)
+  assert.equal(last.reason, 'changed_during_scan')
+})
+
+for (const change of ['head identity', 'head timestamp', 'total']) {
+  test('multi-page source detects changed ' + change + ' with an intact overlap', async () => {
+    const { f, page, reader } = fixture()
+    f.links = []
+    const source = Array.from({ length: 210 }, (_, i) => ({ ...item('t' + i, 210 - i), pinned: i === 100 }))
+    f.sources.set('local', source)
+    reader.call = async (name, args) => {
+      const result = await f.call(name, args)
+      if (name === 't3_thread_list' && args.cursor === 0 && args.limit === 100) {
+        if (change === 'head identity') {
+          const pinned = source.splice(100, 1)[0]!
+          const head = source.shift()!
+          source.unshift({ ...pinned, updatedAt: head.updatedAt })
+          source.push({ ...item('replacement', 0), pinned: false })
+        } else if (change === 'head timestamp') {
+          source[0] = { ...source[0]!, updatedAt: item('new', 400).updatedAt }
+        } else source.pop()
+      }
+      return result
+    }
+    const result = await page({ section: 'pinned' })
+    assert.equal(result.complete, false)
+    assert.equal(result.reason, 'changed_during_scan')
+    assert.equal(result.coverage[0]?.state, 'partial')
+    assert.equal(result.coverage[0]?.reason, 'changed_during_scan')
+  })
+}
+
+test('an equal-width catalog replacement is detected at the end of a multi-page project filter', async () => {
+  const { f, reader, call } = fixture()
+  f.links = []
+  const projects = Array.from({ length: 205 }, (_, i) => ({ id: 'p' + i, title: 'p' + i }))
+  let changed = false
+  reader.call = async (name, args) => {
+    if (name !== 't3_project_list') return f.call(name, args)
+    const cursor = Number(args.cursor)
+    const result = { projects: projects.slice(cursor, cursor + 100),
+      nextCursor: cursor + 100 < projects.length ? cursor + 100 : null }
+    if (!changed) {
+      projects[0] = { id: 'desired', title: 'new project' }
+      changed = true
+    }
+    return result
+  }
+  const result = await call('t3_thread_list', { environmentId: 'all', project: 'desired' }) as Page
+  assert.equal(result.complete, false)
+  assert.equal(result.coverage[0]?.state, 'partial')
+  assert.equal(result.reason, 'changed_during_scan')
+})

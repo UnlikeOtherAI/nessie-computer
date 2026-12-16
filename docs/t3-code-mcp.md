@@ -49,7 +49,8 @@ time limit. The sidebar supplies project names.
 
 ## Coverage and continuation
 
-Each coverage entry contains only the environment ID, label and state.
+Each coverage entry contains the environment ID, label and state. A
+`partial` entry can include a `reason`.
 
 | State | Meaning |
 | --- | --- |
@@ -74,18 +75,34 @@ Keep the latest state for each ID. A previously reported computer appears
 again if its state changes, including `restricted` after unlinking. Follow
 every non-null cursor, including on empty pages. A computer that ran out
 of time before it got a full slot keeps priority over earlier timeouts.
+The adapter rotates these computers on subsequent pages. A fast failure
+is `unreachable`. After three consecutive rounds without progress, the
+adapter ends the scan with a null cursor and marks computers still waiting
+for a full slot `partial` with `reason: "deadline"`. Retry those computers
+separately.
 
 The cursor remembers emitted IDs by fingerprint. Each native thread or
-project page overlaps the previous one by a row to detect shifted offsets.
-The adapter retries a shifted thread scan once within its deadline. An
-unverified boundary leaves that computer `partial`. A returning computer
-resumes behind its previous boundary. This
-is a live list. Start a fresh list to pick up newer activity. The adapter
-checks current links on each page and skips further data requests to
-computers whose matches have already been returned.
-If a changing prefix prevents a scan from advancing, that computer stays
-`partial` and the other computers can finish. Retry the affected computer
-separately once its activity settles.
+project page must overlap at the exact saved offset. Before completing a
+multi-page list, the adapter rechecks the thread count, first thread ID
+and update time. For project filters it rechecks the first catalog page.
+T3 Code v0.1.16 exposes live offsets without a snapshot or list revision.
+For a live scan, **complete means no change was detected**. Compensating
+changes between native pages can leave the same count, head and boundary
+rows while moving a match past an offset.
+
+The adapter retries a shifted thread scan once within its deadline. A
+detected change leaves that computer `partial` with
+`reason: "changed_during_scan"`, even if the retry returns matches. Start
+a fresh list once activity settles. The adapter checks current links on
+each page and skips further data requests to exhausted computers.
+
+After reporting a removed computer as restricted, the adapter discards its
+position. Opaque row fingerprints prevent duplicates if it gets linked
+again. That scan stays incomplete. A fresh list verifies current coverage.
+If link churn leaves more than two directories of undelivered coverage
+or the continuation cannot fit even after trimming history, the adapter
+ends with `complete: false`, `reason: "coverage_limit"` and a null cursor.
+Retry with one environment ID or restart after the directory settles.
 
 Continuations expire one hour after the first request. Changed filters,
 expired or modified cursors return `invalid_arguments`. Ordinary cursors
@@ -135,8 +152,9 @@ boolean `read` when present. If T3 exited successfully but its receipt
 could not be parsed, the result includes `ok: true` and `receiptUnparsed: true`.
 Check the thread before retrying to avoid duplicating a write.
 
-The adapter checks up to three computers concurrently, allows 6.5 seconds
-and up to five thread pages per source, and reserves cleanup time within a
+The adapter checks up to three computers concurrently and allows 6.5 seconds
+per source. It reads up to five native thread pages, or seven when a saved
+boundary moved, plus a one-row head check. It reserves cleanup time within a
 25-second call budget. It limits JSON text to both 10,000 UTF-16 code units
 and 10,000 UTF-8 bytes to leave room for quoting in the 12,000-character
 worker presentation. The serialized MCP result stays below 48 KiB within

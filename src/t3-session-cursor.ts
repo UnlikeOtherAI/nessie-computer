@@ -24,7 +24,11 @@ async function publish(path: string, data: Buffer, signal?: AbortSignal, evict: 
     // Commit the prepared directory changes in one event-loop turn. No
     // cancellation can interleave an eviction and the new hard link.
     signal?.throwIfAborted()
-    for (const file of evict) unlinkSync(file)
+    for (const file of evict) {
+      try { unlinkSync(file) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
     try { linkSync(temporary, path) } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
     }
@@ -52,11 +56,13 @@ export async function cursorKey(directory = stateDirectory()) {
 
 export type Position = {
   offset?: number; anchor?: string; after?: [number, string]; seen?: Set<string>; done?: boolean
-  stalled?: boolean; deferred?: boolean; attempted?: boolean
+  stalled?: boolean; deferred?: boolean; attempted?: boolean; waiting?: boolean; turn?: number
+  head?: string; changed?: boolean
 }
+type Progress = { idle?: number; round?: number; retired?: string[]; omitted?: boolean }
 type Entry = [string, Omit<Position, 'seen'> & { seen?: string[] }]
-type Report = [string, Coverage['state']]
-type Payload = [number, string, Report[] | string[] | number, Entry[], string[]?]
+type Report = [string, Coverage['state'] | NonNullable<Coverage['reason']>]
+type Payload = [number, string, Report[] | string[] | number, Entry[], string[]?, Progress?]
 const prefix = 'nessie_'
 const handle = 'nessie_page_'
 export const maxCursorLength = 8000
@@ -152,7 +158,8 @@ export async function resume(query: Query, cursor: unknown, getKey?: () => Promi
   let key: Buffer | undefined
   let local: string | undefined
   let issued = Date.now()
-  const covered = new Map<string, Coverage['state']>()
+  let progress: Progress = {}
+  const covered = new Map<string, Report[1]>()
   let limited = new Set<string>()
   let positions = new Map<string, Position>()
   if (cursor !== undefined) {
@@ -165,10 +172,11 @@ export async function resume(query: Query, cursor: unknown, getKey?: () => Promi
       decoder.setAAD(binding)
       decoder.setAuthTag(bytes.subarray(-16))
       const plain = Buffer.concat([decoder.update(bytes.subarray(12, -16)), decoder.final()])
-      const [iat, id, reported, entries, history] = JSON.parse(plain.toString('utf8')) as Payload
+      const [iat, id, reported, entries, history, saved] = JSON.parse(plain.toString('utf8')) as Payload
       if (!Number.isSafeInteger(iat) || iat > issued || issued - iat >= lifetime) invalid('cursor')
       issued = iat
       local = id
+      progress = saved ?? {}
       // Earlier cursors recorded only an index or IDs. Re-emit their
       // coverage once since the last reported state cannot be inferred.
       if (Array.isArray(reported)) {
@@ -179,17 +187,18 @@ export async function resume(query: Query, cursor: unknown, getKey?: () => Promi
     } catch { invalid('cursor') }
   }
   return {
-    local, positions, covered, limited,
+    local, positions, covered, limited, idle: progress.idle ?? 0, round: progress.round ?? 0,
+    retired: new Set(progress.retired), omitted: progress.omitted,
     at: (id: string): Position => positions.get(id) ?? {},
-    async encode(id: string, next: Map<string, Position>, reported = covered) {
+    async encode(id: string, next: Map<string, Position>, reported = covered, counters = progress) {
       const nonce = randomBytes(12)
       const cipher = createCipheriv('aes-256-gcm', key ??= await load(), nonce)
       cipher.setAAD(binding)
-      const history = new Set(limited)
+      const history = new Set([...limited].filter(id => next.has(id)))
       const entries: Entry[] = [...next].map(([source, pos]) =>
         [source, { ...pos, seen: pos.seen?.size ? [...pos.seen] : undefined }])
       const serialize = () => JSON.stringify(
-        [issued, id, reported.size ? [...reported] : 0, entries, [...history]] satisfies Payload)
+        [issued, id, reported.size ? [...reported] : 0, entries, [...history], counters] satisfies Payload)
       let plain = serialize()
       // Keep every ordering boundary. A very long live scan can outgrow its
       // exact replay history. Continue with a recent window and explicitly
@@ -204,6 +213,7 @@ export async function resume(query: Query, cursor: unknown, getKey?: () => Promi
       }
       const bytes = Buffer.concat([nonce, cipher.update(plain), cipher.final(), cipher.getAuthTag()])
       return {
+        overflow: bytes.length > stateLimit,
         limited: history,
         inline: prefix + bytes.toString('base64url'),
         handle: handle + digest(bytes),

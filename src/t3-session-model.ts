@@ -23,11 +23,15 @@ export const count = (value: unknown, fallback: number, max: number, field: stri
 }
 
 export const environment = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u).refine(id => id !== 'all')
+export const maxLinkedSources = 128
 const thread = z.string().max(512).regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.:%-]*$/u)
 export const sections = ['all', 'pinned', 'active', 'working', 'snoozed', 'settled'] as const
 export type Source = { environmentId: string; label: string }
 export type Unavailable = 'restricted' | 'expired' | 'unreachable'
-export type Coverage = Source & { state: 'complete' | 'partial' | Unavailable }
+export type Coverage = Source & {
+  state: 'complete' | 'partial' | Unavailable
+  reason?: 'changed_during_scan' | 'deadline' | 'coverage_limit'
+}
 export type Query = { tool: string; section: string; project?: string; environmentId?: string }
 export type Target = { threadId: string; environmentId?: string; child: boolean }
 

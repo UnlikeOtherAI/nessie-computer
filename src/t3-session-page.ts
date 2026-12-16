@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { maxCursorLength, type Position, type Resume } from './t3-session-cursor.js'
-import { fits, invalid, T3CodeMcpError, type Coverage, type Query, type Row, type Source } from './t3-session-model.js'
+import { fits, invalid, maxLinkedSources, T3CodeMcpError,
+  type Coverage, type Query, type Row, type Source } from './t3-session-model.js'
 
 export type Batch = {
   source: Source
@@ -11,6 +12,10 @@ export type Batch = {
   stalled?: boolean
   deferred?: boolean
   attempted?: boolean
+  waiting?: boolean
+  removed?: boolean
+  head?: string
+  changed?: boolean
 }
 
 // Match T3 v0.1.16's listProjectThreads ordering, including a tie that
@@ -20,9 +25,10 @@ const byActivity = (a: Row, b: Row) =>
   Date.parse(b.activityAt) - Date.parse(a.activityAt)
   || compare(a.id, b.id) || compare(a.environmentId, b.environmentId)
 
-export function eligible(query: Query, position: Position, row: Row) {
+export function eligible(query: Query, position: Position, row: Row, retired?: ReadonlySet<string>) {
   if (query.section !== 'all' && query.section !== row.section) return false
   if (position.seen?.has(anchorOf(row.id))) return false
+  if (retired?.size && retired.has(retiredKey(row.environmentId, anchorOf(row.id)))) return false
   if (!position.after) return true
   const [time, id] = position.after
   const when = Date.parse(row.activityAt)
@@ -30,28 +36,36 @@ export function eligible(query: Query, position: Position, row: Row) {
 }
 
 export const anchorOf = (id: string) => createHash('sha256').update(id).digest('base64url').slice(0, 16)
+export const boundaryOf = (id: string, time: string) => anchorOf(JSON.stringify([id, time]))
+const retiredKey = (id: string, fingerprint: string) => anchorOf(JSON.stringify([id, fingerprint]))
 
-function advance(batch: Batch, before: Position, query: Query, emitted: Row[], pending: boolean): Position {
+function advance(batch: Batch, scan: Resume, query: Query, emitted: Row[], pending: boolean): Position {
   const { state, rows, start } = batch
+  const before = scan.at(batch.source.environmentId)
+  const changed = before.changed || batch.changed
   // Don't carry offsets, labels, totals, errors or response data from a blocked
   // source. Keep its previous boundary for a fresh scan after reconnection.
-  if (before.done || (state === 'complete' && batch.next === undefined && !pending)) return { done: true }
-  if (batch.stalled || before.stalled) return { stalled: true }
+  if (before.done) return before
+  if (batch.stalled || before.stalled) return { stalled: true, changed, seen: before.seen }
   if (state !== 'complete' && state !== 'partial') return {
-    after: before.after, seen: before.seen, deferred: batch.deferred, attempted: batch.attempted,
+    after: before.after, seen: before.seen, head: before.head, deferred: batch.deferred, attempted: batch.attempted,
+    waiting: batch.waiting, turn: batch.deferred ? scan.round + 1 : before.turn, changed,
   }
   const last = emitted.at(-1)
   const seen = new Set(before.seen)
   for (const row of emitted) seen.add(anchorOf(row.id))
-  const pos: Position = { after: last ? [Date.parse(last.activityAt), last.id] : before.after, seen }
+  if (state === 'complete' && batch.next === undefined && !pending) return { done: true, seen, changed }
+  const pos: Position = { after: last ? [Date.parse(last.activityAt), last.id] : before.after, seen,
+    head: batch.head, changed }
   if (start === undefined) return pos
   // A byte-trimmed row must be fetched again. Only pass rows actually emitted,
   // rows already covered by the watermark, and rows outside this filter.
-  const first = rows.findIndex(row => eligible(query, pos, row))
+  const first = rows.findIndex(row => eligible(query, pos, row, scan.retired))
   const consumed = first < 0 ? rows.length : first
   if (consumed) {
     pos.offset = start + consumed
-    pos.anchor = anchorOf(rows[consumed - 1]!.id)
+    const boundary = rows[consumed - 1]!
+    pos.anchor = boundaryOf(boundary.id, boundary.updatedAt)
   }
   return pos
 }
@@ -64,12 +78,11 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
   for (const { source, rows } of batches) {
     const position = scan.at(source.environmentId)
     for (const row of rows) {
-      if (eligible(query, position, row)) candidates.set(source.environmentId + ':' + row.id, row)
+      if (eligible(query, position, row, scan.retired)) candidates.set(source.environmentId + ':' + row.id, row)
     }
   }
   const sorted = [...candidates.values()].sort(byActivity)
-  // Even a second shortened slot cannot establish that a peer timed out.
-  const rotate = batches.some(b => b.deferred)
+  const rotate = batches.some(b => b.deferred || b.waiting)
   // Once a source's fetched rows run out its next unseen match could
   // precede any other source's head. Stop the merge there. An empty filtered
   // batch still advances its native scan without skipping another source's row.
@@ -83,19 +96,34 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
   const render = async (size: number) => {
     const rows = sorted.slice(0, size)
     const pending = new Set(sorted.slice(size).map(row => row.environmentId))
-    const all: Coverage[] = batches.map(({ source, state, next }) => ({
-      ...source, state: state === 'complete' && (next !== undefined || pending.has(source.environmentId)
-        || scan.limited.has(source.environmentId))
-        ? 'partial' : state,
-    }))
+    const advanced = batches.some(b => {
+      const id = b.source.environmentId
+      const before = scan.at(id)
+      // An unconsumed matching head holds the offset back even when the
+      // upstream fetch returned many more rows.
+      return (!pending.has(id) && b.next !== undefined && b.next > (before.offset ?? 0))
+        || (b.attempted && !before.attempted)
+    })
+    const idle = rotate && !size && !advanced ? scan.idle + 1 : 0
+    const deadline = idle >= 3
+    const all: Coverage[] = batches.map(({ source, state, next, changed, deferred, waiting }) => {
+      if (deadline && (deferred || waiting)) return { ...source, state: 'partial', reason: 'deadline' }
+      if ((state === 'complete' || state === 'partial') && (changed || scan.at(source.environmentId).changed)) {
+        return { ...source, state: 'partial', reason: 'changed_during_scan' }
+      }
+      return { ...source, state: state === 'complete' && (next !== undefined || pending.has(source.environmentId)
+        || scan.limited.has(source.environmentId)) ? 'partial' : state }
+    })
     const more = rotate || pending.size > 0 || batches.some(batch => batch.next !== undefined)
-    const complete = all.every(item => item.state === 'complete')
+    const complete = !scan.omitted && all.every(item => item.state === 'complete')
+    const reason = deadline ? 'deadline' : all.some(c => c.reason === 'changed_during_scan')
+      ? 'changed_during_scan' : scan.limited.size ? 'history_limit' : undefined
     const sidebar = query.tool === 't3_list_sessions'
     const total = sidebar && !query.environmentId && batches.every(b => b.state === 'complete')
       ? new Set(batches.flatMap(b => b.rows.map(row => row.id))).size : undefined
     const result = {
       complete, coverage: all, nextCursor: null as string | null,
-      ...(scan.limited.size ? { reason: 'history_limit' } : {}),
+      ...(reason ? { reason } : {}),
       environmentId: query.environmentId ?? local, ...(total === undefined ? {} : { total }),
       ...(sidebar ? { rows } : { threads: rows }),
     }
@@ -104,30 +132,50 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
     const covered = new Map(scan.covered)
     let continues = false
     if (covered.size || !fits({ ...result, nextCursor: more ? 'x'.repeat(80) : null,
-      reason: more ? 'history_limit' : result.reason })) {
+      reason: more ? 'changed_during_scan' : result.reason })) {
       if (size > 1) return undefined
       result.coverage = []
       for (const entry of all) {
-        if (covered.get(entry.environmentId) === entry.state) continue
+        const report = entry.reason ?? entry.state
+        if (covered.get(entry.environmentId) === report) continue
         result.coverage.push(entry)
-        if (!fits({ ...result, nextCursor: 'x'.repeat(80), coverageContinues: true, reason: 'history_limit' })) {
+        if (!fits({ ...result, nextCursor: 'x'.repeat(80), coverageContinues: true, reason: 'changed_during_scan' })) {
           result.coverage.pop()
           continues = true
           break
         }
-        covered.set(entry.environmentId, entry.state)
+        covered.set(entry.environmentId, report)
       }
     }
-    if (!more && !continues) return { result }
+    if (deadline || (!more && !continues)) return { result }
     result.complete = false
-    if (continues) Object.assign(result, { coverageContinues: true })
     const positions = new Map<string, Position>()
+    const retired = new Set(scan.retired)
+    let omitted = scan.omitted
     for (const batch of batches) {
       const id = batch.source.environmentId
+      if (batch.removed && (covered.get(id) === 'restricted' ||
+        result.coverage.some(entry => entry.environmentId === id && entry.state === 'restricted'))) {
+        // Drop the computer after reporting its removal. Keep only opaque
+        // fingerprints of emitted rows so a relink cannot replay them.
+        covered.delete(id)
+        omitted = true
+        for (const fingerprint of scan.at(id).seen ?? []) retired.add(retiredKey(id, fingerprint))
+        continue
+      }
       const emitted = rows.filter(row => row.environmentId === id)
-      positions.set(id, advance(batch, scan.at(id), query, emitted, pending.has(id)))
+      positions.set(id, advance(batch, scan, query, emitted, pending.has(id)))
     }
-    const token = await scan.encode(local, positions, covered)
+    const token = await scan.encode(local, positions, covered, {
+      idle, round: scan.round + 1, retired: [...retired], omitted,
+    })
+    // One current directory plus a full prior directory is the maximum
+    // backlog. Faster churn cannot be represented faithfully in this scan.
+    if (positions.size > 1 + 2 * maxLinkedSources || token.overflow) {
+      result.reason = 'coverage_limit'
+      return { result }
+    }
+    if (continues) Object.assign(result, { coverageContinues: true })
     if (token.limited.size) {
       result.reason = 'history_limit'
       for (const entry of result.coverage) {

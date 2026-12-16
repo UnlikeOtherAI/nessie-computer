@@ -12,7 +12,9 @@ export const link = (environmentId: string, status = 'reachable') => ({
   environmentId, label: environmentId.toUpperCase(), status, lastError: 'private diagnostic',
   expiresAt: '2099-01-01T00:00:00Z',
 })
-export type Page = { rows: Row[]; threads: Row[]; coverage: Coverage[]; complete: boolean; nextCursor: string | null }
+export type Page = {
+  rows: Row[]; threads: Row[]; coverage: Coverage[]; complete: boolean; nextCursor: string | null; reason?: string
+}
 export type Args = Record<string, unknown>
 export const fixture = () => {
   const sources = new Map([

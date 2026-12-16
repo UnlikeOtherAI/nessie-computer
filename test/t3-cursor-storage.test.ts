@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { unlinkSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { chmod, lstat, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -294,4 +295,17 @@ test('cancelling after staging a page preserves expired files and removes only t
   await assert.rejects((await token()).save(ctrl.signal), { name: 'AbortError' })
   assert.ok(ctrl.signal.aborted)
   assert.deepEqual((await readdir(dir)).sort(), before)
+})
+
+test('eviction tolerates an expired draft disappearing before publication', async t => {
+  const { dir, save, load } = await storage(t)
+  const draft = join(dir, 'pages.lock.' + 'a'.repeat(32))
+  const old = file(dir, await save())
+  await writeFile(draft, '')
+  for (const path of [draft, old]) await utimes(path, 0, 0)
+  interceptWrites(t, path => { if (path.includes('.page.')) unlinkSync(draft) })
+  const handle = await save()
+  assert.equal((await load(handle)).local, 'local')
+  assert.deepEqual((await pages(dir)).length, 1)
+  await assert.rejects(lstat(draft), { code: 'ENOENT' })
 })
