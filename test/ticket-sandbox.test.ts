@@ -11,7 +11,9 @@ import { writeRequest } from '../src/coding-session/session-requests.js'
 import { readFileSync } from 'node:fs'
 import { withTicketMount } from '../src/coding-session/ticket-mount.js'
 import { ticketCredentialContext, validTicketCredential } from '../src/coding-session/ticket-credential.js'
-import { codingSessionsFacts } from '../src/coding-sessions-policy.js'
+import type { ExecutorLocalState } from '../src/state-store.js'
+import { enableLocalSessionBridge } from '../src/local-session-bridge.js'
+import { codingSessionsFacts, codingSessionsConfigPath } from '../src/coding-sessions-policy.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -63,6 +65,17 @@ test('stock roots keep the original path. Isolated roots never downgrade', () =>
   assert.throws(() => normalizeCodingPath('../other'))
   assert.ok(codingPathsOverlap('/ClientA', '/clienta/repo', 'win32'))
   if (!linux) assert.throws(() => ticketIsolation(loaded, 'acme', '.', 'codex', route))
+})
+
+test('daemon startup never upgrades an isolated pairing to terminals or reissues its revision', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pairing-'))
+  try {
+    const state = { descriptor: { codingSessions: codingSessionsFacts(config, loaded.digest) } } as ExecutorLocalState
+    await writeFile(codingSessionsConfigPath(dir), JSON.stringify({ codingSessions: {
+      agents: { codex: { command: ['codex'] } }, roots: config.roots,
+    } }))
+    assert.equal(await enableLocalSessionBridge(dir, state), state)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('envelope, reviewed configuration and canonical checkout are inseparable', { skip: !linux }, async () => {
