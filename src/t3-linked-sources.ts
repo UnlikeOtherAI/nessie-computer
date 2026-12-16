@@ -90,12 +90,12 @@ async function listSource(reader: Reader, source: Source, query: Query, position
   let cursor = start
   let matches = 0
   const rows: Batch['rows'] = []
-  // Recheck the previous boundary. Native cursors are offsets, so an insert
-  // or removal before it (including after a reconnect) requires a fresh scan.
+  // An insert can push the saved row further into this page. If the
+  // boundary vanished (e.g. after deletions), rescan to avoid skipping rows.
   for (let attempt = 0; attempt < 5; attempt++) {
     const args = { ...params, cursor }
     const page = threads.parse(await reader.call('t3_thread_list', args, signal))
-    if (attempt === 0 && start > 0 && anchorOf(page.threads[0]?.threadId ?? '') !== position.anchor) {
+    if (attempt === 0 && start > 0 && !page.threads.some(row => anchorOf(row.threadId) === position.anchor)) {
       start = cursor = 0
       continue
     }
@@ -110,6 +110,9 @@ async function listSource(reader: Reader, source: Source, query: Query, position
     cursor = page.nextCursor
     if (matches > limit) break
   }
+  // Rewinding into a continuously changing prefix must not withhold the
+  // other sources forever. Only an advancing scan can block the merge.
+  if (!matches && cursor <= (position.offset ?? 0)) return { source, rows: [], state: 'partial', stalled: true }
   return { source, rows, start, next: cursor, state: 'complete' }
 }
 
@@ -124,11 +127,15 @@ export async function linkedPage(reader: Reader, query: Query, scan: Resume,
     throw new T3CodeMcpError('t3_links_unavailable', 'T3 Code could not verify linked computers.')
   }
   const ids = requested === 'all' ? [...new Set([...sources.keys(), ...scan.positions.keys()])] : [requested]
+  // Keep coverage order independent of scheduling. Computers that lost
+  // their time slot run first. Previously timed-out computers run last.
+  const priority = (id: string) => scan.at(id).deferred ? 0 : scan.at(id).attempted ? 2 : 1
+  const order = ids.map((_, index) => index).sort((a, b) => priority(ids[a]!) - priority(ids[b]!))
   const batches: Batch[] = []
   let index = 0
   const worker = async () => {
     while (index < ids.length) {
-      const slot = index++
+      const slot = order[index++]!
       const id = ids[slot]!
       const entry = sources.get(id)
       const source = entry?.source ?? { environmentId: id, label: 'Unavailable' }
@@ -141,13 +148,26 @@ export async function linkedPage(reader: Reader, query: Query, scan: Resume,
         batches[slot] = { source, state: 'complete', rows: [] }
         continue
       }
+      if (position.stalled) {
+        batches[slot] = { source, state: 'partial', rows: [], stalled: true }
+        continue
+      }
+      const remaining = deadline.until - Date.now()
       try {
         batches[slot] = await within(deadline, timeout, signal =>
           listSource(reader, source, query, position, limit, signal))
-      } catch (error) { batches[slot] = unavailable(source, error) }
+      } catch (error) {
+        const batch = unavailable(source, error)
+        if (batch.state === 'unreachable') {
+          batch.deferred = !position.attempted && (remaining <= 0 || (!position.deferred && remaining < timeout))
+          batch.attempted = !batch.deferred
+        }
+        batches[slot] = batch
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(ids.length, 3) }, worker))
+  deadline.signal.throwIfAborted()
   return sessionPage(query, scan, local, batches, limit)
 }
 

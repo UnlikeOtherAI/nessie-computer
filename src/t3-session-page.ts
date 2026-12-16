@@ -8,6 +8,9 @@ export type Batch = {
   rows: Row[]
   start?: number
   next?: number
+  stalled?: boolean
+  deferred?: boolean
+  attempted?: boolean
 }
 
 // Match T3 v0.1.16's listProjectThreads ordering, including a tie that
@@ -33,7 +36,10 @@ function advance(batch: Batch, before: Position, query: Query, emitted: Row[], p
   // Don't carry offsets, labels, totals, errors or response data from a blocked
   // source. Keep its previous boundary for a fresh scan after reconnection.
   if (before.done || (state === 'complete' && batch.next === undefined && !pending)) return { done: true }
-  if (state !== 'complete' && state !== 'partial') return { after: before.after, seen: before.seen }
+  if (batch.stalled || before.stalled) return { stalled: true }
+  if (state !== 'complete' && state !== 'partial') return {
+    after: before.after, seen: before.seen, deferred: batch.deferred, attempted: batch.attempted,
+  }
   const last = emitted.at(-1)
   const seen = new Set(before.seen)
   for (const row of emitted) seen.add(anchorOf(row.id))
@@ -60,6 +66,12 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
     }
   }
   const sorted = [...candidates.values()].sort(byActivity)
+  // If discovery used the whole deadline, end with incomplete coverage.
+  // Only defer when this round actually gave another source a turn.
+  const rotate = batches.some(b => b.deferred) && batches.some(b => {
+    const before = scan.at(b.source.environmentId)
+    return (!before.done && b.state === 'complete') || (b.attempted && !before.attempted)
+  })
   // Once a source's fetched rows run out its next unseen match could
   // precede any other source's head. Stop the merge there. An empty filtered
   // batch still advances its native scan without skipping another source's row.
@@ -74,45 +86,56 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
     const rows = sorted.slice(0, size)
     const pending = new Set(sorted.slice(size).map(row => row.environmentId))
     const all: Coverage[] = batches.map(({ source, state, next }) => ({
-      ...source, state: state === 'complete' && (next !== undefined || pending.has(source.environmentId))
+      ...source, state: state === 'complete' && (next !== undefined || pending.has(source.environmentId)
+        || scan.limited.has(source.environmentId))
         ? 'partial' : state,
     }))
-    const more = pending.size > 0 || batches.some(batch => batch.next !== undefined)
+    const more = rotate || pending.size > 0 || batches.some(batch => batch.next !== undefined)
     const complete = all.every(item => item.state === 'complete')
     const sidebar = query.tool === 't3_list_sessions'
-    const total = complete && sidebar && !query.environmentId
+    const total = sidebar && !query.environmentId && batches.every(b => b.state === 'complete')
       ? new Set(batches.flatMap(b => b.rows.map(row => row.id))).size : undefined
     const result = {
       complete, coverage: all, nextCursor: null as string | null,
+      ...(scan.limited.size ? { reason: 'history_limit' } : {}),
       environmentId: query.environmentId ?? local, ...(total === undefined ? {} : { total }),
       ...(sidebar ? { rows } : { threads: rows }),
     }
     // Try the full directory first. If necessary paginate coverage, leaving
     // enough space for at least one compact row and the continuation handle.
-    let offset = 0
-    if (scan.coverageOffset || !fits({ ...result, nextCursor: more ? 'x'.repeat(80) : null })) {
+    const covered = new Set(scan.covered)
+    let continues = false
+    if (covered.size || !fits({ ...result, nextCursor: more ? 'x'.repeat(80) : null,
+      reason: more ? 'history_limit' : result.reason })) {
       if (size > 1) return undefined
-      const start = Math.min(scan.coverageOffset, all.length)
       result.coverage = []
-      for (const entry of all.slice(start)) {
+      for (const entry of all) {
+        if (covered.has(entry.environmentId)) continue
         result.coverage.push(entry)
-        if (!fits({ ...result, nextCursor: 'x'.repeat(80), coverageContinues: true })) {
+        if (!fits({ ...result, nextCursor: 'x'.repeat(80), coverageContinues: true, reason: 'history_limit' })) {
           result.coverage.pop()
-          offset = start + result.coverage.length
+          continues = true
           break
         }
+        covered.add(entry.environmentId)
       }
     }
-    if (!more && !offset) return { result }
+    if (!more && !continues) return { result }
     result.complete = false
-    if (offset) Object.assign(result, { coverageContinues: true })
+    if (continues) Object.assign(result, { coverageContinues: true })
     const positions = new Map<string, Position>()
     for (const batch of batches) {
       const id = batch.source.environmentId
       const emitted = rows.filter(row => row.environmentId === id)
       positions.set(id, advance(batch, scan.at(id), query, emitted, pending.has(id)))
     }
-    const token = await scan.encode(local, positions, offset)
+    const token = await scan.encode(local, positions, continues ? covered : 0)
+    if (token.limited.size) {
+      result.reason = 'history_limit'
+      for (const entry of result.coverage) {
+        if (entry.state === 'complete' && token.limited.has(entry.environmentId)) entry.state = 'partial'
+      }
+    }
     result.nextCursor = token.inline
     if (token.inline.length <= maxCursorLength && fits(result)) return { result }
     // Keep ordinary continuations self-contained. Move large encrypted

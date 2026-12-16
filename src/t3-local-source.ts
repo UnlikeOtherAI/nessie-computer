@@ -36,7 +36,7 @@ const ownedPaths = async (directory: string) => {
   return paths
 }
 
-const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[], bearer: boolean) => {
+export const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[], bearer: boolean, execute = run) => {
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const literals = paths.map(path => "'" + path.replaceAll("'", "''") + "'").join(',')
   const script = [
@@ -54,11 +54,12 @@ const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[], bearer:
     '  exit',
     '}',
     bearer ? '$addresses = @("127.0.0.1")' : '$addresses = @("127.0.0.1","0.0.0.0","::","::ffff:127.0.0.1")',
-    '$listener = Get-NetTCPConnection -State Listen -OwningProcess ' + pid + ' -LocalPort ' + port
-      + ' | Where-Object { $_.LocalAddress -in $addresses }',
-    'if ($listener) { Write-Output yes }',
+    'Get-NetTCPConnection -State Listen -LocalPort ' + port
+      + ' | Where-Object { $_.LocalAddress -in $addresses } | ForEach-Object { $_.OwningProcess }',
   ].join('\n')
-  return await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script]) === 'yes'
+  const output = await execute(powershell, ['-NoProfile', '-NonInteractive', '-Command', script])
+  const owners = output.trim().split(/\s+/u)
+  return owners.includes(String(pid)) && (!bearer || owners.every(owner => owner === String(pid)))
 }
 
 const linuxOwnsPorts = async ({ pid, port }: Runtime, bearer: boolean) => {

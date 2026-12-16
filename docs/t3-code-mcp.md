@@ -15,7 +15,9 @@ sessions** list in Nessie remains local and contains no messages.
    (a project ID). Omit the project for all projects on the selected sources.
 3. Check `complete` and `coverage`. Read `rows` from `t3_list_sessions` or
    `threads` from `t3_thread_list`. Both return a page object with
-   `nextCursor`. Only a complete local sidebar list includes `total`.
+   `nextCursor`. A complete local sidebar snapshot includes its filtered
+   `total` even when the page holds fewer rows. Partial snapshots and
+   cross-computer lists omit counts.
    Pass the next cursor back as
    `cursor` on the same tool with the same filters until it is null.
 4. Pass a row's `ref` unchanged as `threadId` to `t3_thread_show`, for example
@@ -52,7 +54,7 @@ Each coverage entry contains only the environment ID, label and state.
 | State | Meaning |
 | --- | --- |
 | `complete` | This source's matching list has been exhausted. |
-| `partial` | More matches or pages remain, or the local snapshot hit a limit. |
+| `partial` | More pages remain, or the snapshot, scan or history hit a limit. |
 | `unreachable` | The source timed out, was offline or returned an unusable response. |
 | `restricted` | T3 denied access or the requested link no longer exists. |
 | `expired` | T3 reported an expired link or its expiry time has passed. |
@@ -67,13 +69,19 @@ environment IDs. Set `limit` from 1 to 200 (default 50). Fewer rows can fit
 once the adapter includes coverage and continuation data. A filtered page
 can be empty while the adapter looks for a computer's first matching row.
 If `coverageContinues` is true, further coverage entries follow on the next
-page. Follow every non-null cursor in both cases.
+page. Coverage follows computer IDs even when the directory changes order.
+An unlinked computer awaiting coverage appears as `restricted`. Follow
+every non-null cursor, including on empty pages. The adapter gives the
+next time slots to computers that missed the previous deadline.
 
 The cursor remembers emitted IDs by fingerprint and checks for shifted
 offsets. A returning computer resumes behind its previous boundary. This
 is a live list. Start a fresh list to pick up newer activity. The adapter
 checks current links on each page and skips further data requests to
 computers whose matches have already been returned.
+If a changing prefix prevents a scan from advancing, that computer stays
+`partial` and the other computers can finish. Retry the affected computer
+separately once its activity settles.
 
 Continuations expire one hour after the first request. Changed filters,
 expired or modified cursors return `invalid_arguments`. Ordinary cursors
@@ -81,15 +89,27 @@ contain their own encrypted positions. If the history cannot fit, a short
 handle points to encrypted positions and fingerprints stored alongside
 `~/.local/state/nessie-t3-reader/cursor.key` in an owner-private directory.
 The adapter keeps up to 128 such files of up to 512 KiB each, pruning
-expired and older files when writing another. It stores no messages,
-titles or credentials there. Removing the key invalidates existing cursors.
+expired and older files when writing another. A local SQLite writer lock
+serializes pruning and publication across processes. It stores no session
+data. The continuation files contain no messages, titles or credentials.
+An evicted handle returns `invalid_arguments`. A corrupt key or inaccessible
+directory returns `t3_cursor_storage_unavailable`. Removing the key
+invalidates existing cursors.
+
+If the exact history exceeds 512 KiB, the page reports
+`reason: "history_limit"` and affected sources stay `partial`. Continue
+with `nextCursor` from the last ordering boundary. The adapter keeps the
+latest 64 fingerprints per affected source at that boundary. If a previously
+returned thread moves to an older position, it can reappear after this
+limit. Deduplicate by `ref` when collecting such a long live list.
 
 `t3_thread_show` returns the latest messages in chronological order
 (`messages` from 1 to 100, default 10). Its `complete` flag applies to that
 window. A short reply with older messages still available, dropped messages
 or shortened text sets `truncated: true`. Shortened bodies end in
 `… [truncated]`. Plain local reads retain safe thread state and the CLI's
-redacted `error` field. Failed reads distinguish delegated children from
+redacted `error` field, including bounded `thread.linkedPullRequest` details
+when available. Failed reads distinguish delegated children from
 standalone threads. A stopped server or oversized response has its own error.
 
 ## Access and limits
@@ -104,7 +124,8 @@ T3 forwards `t3_project_list`, `t3_thread_list` and `t3_thread_read` for the
 selected environment using its own link credentials. A reachable link,
 reference or cursor grants no access. A failed peer read never falls back
 to a local thread. Start and send stay local and send rejects references.
-They return compact receipts. If T3 exited successfully but its receipt
+They return compact receipts. Send preserves the CLI's `link` and optional
+boolean `read` when present. If T3 exited successfully but its receipt
 could not be parsed, the result includes `ok: true` and `receiptUnparsed: true`.
 Check the thread before retrying to avoid duplicating a write.
 
@@ -116,3 +137,9 @@ worker presentation. The serialized MCP result stays below 48 KiB within
 the 65,536-byte allowance. A cancelled request closes its own HTTP connection
 before another source can use its slot. On shutdown the adapter allows 1.5
 seconds to revoke its temporary sessions. T3's expiry covers a failed cleanup.
+
+**Known worker limitation.** The Nessie worker scans serialized tool
+output for secrets. A URL and an email address in separate fields or on
+separate lines can make that scanner remove JSON punctuation. Even an
+intact response within the size limit can then appear malformed in chat.
+Treat that result as incomplete.

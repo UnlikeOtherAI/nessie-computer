@@ -154,7 +154,7 @@ const message = z.object({
   role: z.enum(['user', 'assistant', 'system']), text: z.string(), runId: compact(512).nullish(), truncated: z.boolean().optional(),
 })
 // Preserve safe CLI state for unqualified reads, including nulls. Workspace
-// roots, upstream URLs, raw provider records and nested tasks stay local.
+// roots, raw provider records and nested tasks stay local.
 const localRead = z.object({
   thread: summary.extend({
     activeRunId: compact(256).nullish(), latestRunId: compact(256).nullish(), branch: compact(160).nullish(),
@@ -163,6 +163,9 @@ const localRead = z.object({
     archived: z.boolean().optional(), readOnly: z.boolean().optional(), blockedOnThreadWait: z.boolean().optional(),
     itemCount: z.number().int().optional(), runCount: z.number().int().optional(),
     pendingRequestCount: z.number().int().optional(), settledAt: stamp.nullish(), snoozedUntil: stamp.nullish(),
+    linkedPullRequest: z.object({
+      projectId: compact(256), repository: compact(256), number: z.number().int().positive(), url: compact(768),
+    }).nullish(),
   }),
   messages: z.array(message), error: compact(768).nullish(),
 })
@@ -222,6 +225,7 @@ const launch = z.object({ threadId: thread, projectId: thread, runId: thread.nul
 const delivery = z.discriminatedUnion('delivery', [
   z.object({ threadId: thread, delivery: z.literal('answered'), requestId: thread }),
   z.object({ threadId: thread, delivery: z.enum(['started', 'queued', 'steered', 'restarted']),
+    link: compact(1024).optional(), read: z.boolean().optional(),
     runId: thread, messageId: thread.optional(), taskId: thread.optional(), status: compact(64).optional() }),
 ])
 
