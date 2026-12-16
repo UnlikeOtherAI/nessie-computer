@@ -35,6 +35,8 @@ test('standalone T3 checks the approved repository, base and required executable
     return { threadId: 'local-thread', runId: null }
   } }
   await assert.rejects(callScopedT3Tool('t3_thread_start', args, undefined, deps), { code: 't3_project_access_required' })
+  await assert.rejects(callScopedT3Tool('t3_thread_start', args, authority, { ...deps,
+    toolAvailable: async () => 'missing' }), { code: 't3_missing_dependency', message: 'The Computer could not confirm Git.' })
   assert.equal((await callScopedT3Tool('t3_project_checkout', args, authority, deps) as {
     repositoryCheckout: string }).repositoryCheckout, 'checkout_required')
   git('init', '-b', 'main')

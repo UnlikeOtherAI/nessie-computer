@@ -337,6 +337,11 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
   try {
     return await read(cli, run, async call => {
       if (name === 'orchestrator_capabilities') return call('orchestrator_capabilities', {})
+      const available = deps.toolAvailable ?? toolOnPath
+      const git = await available('git')
+      if (git !== 'available') {
+        throw new T3CodeMcpError('t3_' + git + '_dependency', 'The Computer could not confirm Git.', true)
+      }
       if (!start && args.t3ProjectId === undefined) return t3CheckoutProjects(base, call, authority)
       const project = start?.project ?? nonEmptyString(args.t3ProjectId, 200, 't3ProjectId')
       const checkout = await t3CheckoutObservation(project, base, call, authority)
@@ -352,8 +357,8 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
       const selected = explicit ? resolveT3Options(await call('orchestrator_capabilities', {}),
         start.provider!, start.model!, modelOptions, start.effort) : {}
       if (!selected) throw new T3CodeMcpError('invalid_model_option', 'The provider or model did not advertise those options.', true)
-      const required = await Promise.all([...new Set(['git', ...(start.requires ?? [])])].map(async name =>
-        ({ name, availability: await (deps.toolAvailable ?? toolOnPath)(name) })))
+      const required = await Promise.all([...new Set(start.requires)].filter(name => name !== 'git').map(async name =>
+        ({ name, availability: await available(name) })))
       const missing = required.find(tool => tool.availability !== 'available')
       if (missing) throw new T3CodeMcpError('t3_' + missing.availability + '_dependency',
         `The Computer could not confirm the required executable ${missing.name}.`, true)
