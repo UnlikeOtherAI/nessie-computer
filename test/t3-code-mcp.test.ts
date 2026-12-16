@@ -31,7 +31,7 @@ test('t3_thread_show, t3_thread_start and t3_thread_send invoke t3 CLI with safe
   await callT3CodeMcpTool({ name: 't3_thread_show', args: { threadId: 't-1', messages: 10 }, cliPath: '/bin/t3', runCli })
   await callT3CodeMcpTool({
     name: 't3_thread_start',
-    args: { project: 'proj-1', message: 'Fix tests', title: 'Test fix', branch: 'fix/tests' },
+    args: { project: 'proj-1', message: 'Fix tests', title: 'Test fix', provider: 'codex', branch: 'fix/tests' },
     cliPath: '/bin/t3',
     runCli,
   })
@@ -39,7 +39,8 @@ test('t3_thread_show, t3_thread_start and t3_thread_send invoke t3 CLI with safe
 
   assert.deepEqual(calls, [
     { cli: '/bin/t3', args: ['thread', 'show', '--json', '--messages', '10', '--', 't-1'] },
-    { cli: '/bin/t3', args: ['thread', 'start', '--json', '--title', 'Test fix', '--branch', 'fix/tests', '--', 'proj-1', 'Fix tests'] },
+    { cli: '/bin/t3', args: ['thread', 'start', '--json', '--title', 'Test fix', '--provider', 'codex',
+      '--branch', 'fix/tests', '--', 'proj-1', 'Fix tests'] },
     { cli: '/bin/t3', args: ['thread', 'send', '--json', '--', 't-1', 'Continue'] },
   ])
 })

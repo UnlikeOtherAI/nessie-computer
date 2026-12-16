@@ -251,18 +251,22 @@ export const callT3CodeMcpTool = async (input: {
     if (input.args.branch !== undefined) args.push('--branch', nonEmptyString(input.args.branch, 200, 'branch'))
     const effort = input.args.effort === undefined ? undefined : nonEmptyString(input.args.effort, 64, 'effort')
     const options = requestedT3Options.safeParse(input.args.options === undefined ? {} : input.args.options)
-    if (!options.success || (!!provider !== !!model) || (effort !== undefined || Object.keys(options.data).length)
-      && (!provider || !model)) {
+    if (!options.success) throw new T3CodeMcpError('invalid_arguments', 'Invalid model options.')
+    const hasExplicitOptions = effort !== undefined || Object.keys(options.data).length > 0
+    if (hasExplicitOptions && (!provider || !model)) {
       throw new T3CodeMcpError('invalid_arguments', 'Model options require an explicit provider and model.')
     }
     const launch = (selected: Record<string, string | boolean>) => run(cli, [...args,
       ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
       '--', project, message])
-    if (effort === undefined && !Object.keys(options.data).length) {
+    if (!hasExplicitOptions) {
       const result = await launch({})
+      const observed = result && typeof result === 'object' && 'runId' in result && typeof result.runId === 'string'
+        ? await read(cli, run, call => t3LaunchObservation(result, call)).catch(() => unknownT3Observation)
+        : unknownT3Observation
       return { ...(result && typeof result === 'object' ? result : {}),
         configured: { provider: provider ?? 'unknown', model: model ?? 'unknown', options: 'unknown' },
-        observed: unknownT3Observation }
+        observed }
     }
     let readingCatalogue = true
     try {
