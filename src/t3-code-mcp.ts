@@ -340,7 +340,7 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
       const project = start?.project ?? nonEmptyString(args.t3ProjectId, 200, 't3ProjectId')
       const checkout = await t3CheckoutObservation(project, base, call, authority)
       if (!start) return checkout
-      if (checkout.repositoryCheckout !== 'base_resolves') {
+      if (checkout.repositoryCheckout !== 'base_resolves' || !checkout.baseCommit) {
         throw new T3CodeMcpError('t3_' + checkout.repositoryCheckout, 'Check the approved repository and base on this Computer.', true)
       }
       const modelOptions = start.options ?? {}
@@ -364,7 +364,7 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
         Object.entries(selected).sort(), [...new Set(start.requires)].sort()])
       const receipt = await launchT3Once({ key, intent, projectId: project, call, directory: deps.receiptDirectory,
         reconcileOnly: authority.reconcileOnly,
-        launch: async (branch, marker) => run(cli, ['thread', 'start', '--json', '--worktree', base,
+        launch: async (branch, marker) => run(cli, ['thread', 'start', '--json', '--worktree', checkout.baseCommit!,
           '--title', (start.title ?? 'Nessie development').slice(0, 110) + ' ' + marker, '--branch', branch,
           ...(start.provider ? ['--provider', start.provider] : []), ...(start.model ? ['--model', start.model] : []),
           ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),

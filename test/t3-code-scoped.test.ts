@@ -45,7 +45,8 @@ test('standalone T3 checks the approved repository, base and required executable
   git('remote', 'set-url', 'origin', 'git@forge.example:team/app.git')
   const discovery = await callScopedT3Tool('t3_project_checkout', { projectId }, authority, deps)
   assert.deepEqual(discovery, { projects: [{ projectId: 'local', repositoryCheckout: 'base_resolves',
-    baseRef: 'origin/main' }], projectsTruncated: false, baseRef: 'origin/main' })
+    baseRef: 'origin/main', baseCommit: git('rev-parse', 'HEAD').toString().trim() }],
+  projectsTruncated: false, baseRef: 'origin/main' })
   await assert.rejects(callScopedT3Tool('t3_thread_start', args, { ...authority, baseRef: 'origin/missing' }, deps),
     { code: 't3_base_unavailable' })
   await assert.rejects(callScopedT3Tool('t3_thread_start', args, authority, deps), { code: 't3_missing_dependency' })

@@ -81,7 +81,8 @@ export const withT3Read: WithT3Read = async (cli, run, read) => {
   }
 }
 
-const t3Project = z.object({ id, workspaceRoot: z.string().max(4096).refine(isAbsolute) })
+const t3Project = z.object({ id, workspaceRoot: z.string().max(4096).refine(isAbsolute),
+  archivedAt: z.string().nullish(), deletedAt: z.string().nullish() })
 const t3Projects = z.object({ projects: z.array(t3Project.nullable().catch(null)).max(100),
   nextCursor: z.number().int().nonnegative().nullable() })
 const runGit = promisify(execFile)
@@ -89,6 +90,7 @@ const runGit = promisify(execFile)
 type Repository = { host: string; repository: string }
 async function checkCheckout(project: z.infer<typeof t3Project>, baseRef: string, expected?: Repository) {
   const { id: projectId, workspaceRoot: cwd } = project
+  if (project.archivedAt || project.deletedAt) return { projectId, repositoryCheckout: 'unknown' }
   const options = { cwd, timeout: 5000, maxBuffer: 4096, windowsHide: true }
   try {
     const { stdout } = await runGit('git', ['rev-parse', '--is-inside-work-tree'], options)
@@ -110,8 +112,12 @@ async function checkCheckout(project: z.infer<typeof t3Project>, baseRef: string
     } catch { return { projectId, repositoryCheckout: 'repository_mismatch' } }
   }
   try {
-    await runGit('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseRef + '^{commit}'], options)
-    return { projectId, repositoryCheckout: 'base_resolves', baseRef }
+    const approvedRef = expected ? 'refs/remotes/' + baseRef : baseRef
+    const { stdout } = await runGit('git', ['rev-parse', '--verify', '--quiet', '--end-of-options',
+      approvedRef + '^{commit}'], options)
+    const baseCommit = stdout.trim()
+    if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(baseCommit)) return { projectId, repositoryCheckout: 'unknown' }
+    return { projectId, repositoryCheckout: 'base_resolves', baseRef, baseCommit }
   } catch (error) {
     return { projectId, baseRef, repositoryCheckout: (error as { code?: unknown }).code === 1
       ? 'base_unavailable' : 'unknown' }
@@ -127,7 +133,8 @@ export async function t3CheckoutObservation(projectId: string, baseRef: string, 
 
 export async function t3CheckoutProjects(baseRef: string, call: ReadTool, expected: Repository) {
   const list = t3Projects.parse(await call('t3_project_list', { cursor: 0, limit: 25 }))
-  const projects = await Promise.all(list.projects.flatMap(project => project ? [checkCheckout(project, baseRef, expected)] : []))
+  const projects = await Promise.all(list.projects.flatMap(project =>
+    project ? [checkCheckout(project, baseRef, expected)] : []))
   const matches = projects.filter(item => ['base_resolves', 'base_unavailable'].includes(item.repositoryCheckout))
   return { projects: matches, projectsTruncated: list.nextCursor !== null, baseRef }
 }
