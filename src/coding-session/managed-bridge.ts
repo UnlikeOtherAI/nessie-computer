@@ -363,6 +363,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
           daemonOnly(meta)
           requireReviewedConfig()
           argumentsFor(args, [])
+          if (loaded.config.roots.some(root => root.isolationId)) return {}
           return { modelCatalog: await modelCatalog() }
         }
         const system = meta.daemonControl && ['session_close_all', 'session_list_all', 'session_inventory'].includes(tool)

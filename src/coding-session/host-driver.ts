@@ -34,6 +34,8 @@ export const prepareHostDriver = async (context: HostContext, lock: HeldHostLock
   state: CodingSessionState, book: AgentDriverContext['requests'], update: AgentDriverContext['update'],
   emit: AgentDriverContext['emit'], transcript: Awaited<ReturnType<typeof openHostTranscript>>) => {
   const { meta, loaded, control, log, paths } = context
+  // Reject stale ordinary sessions before accessing their recorded cwd, including terminals.
+  const isolation = ticketIsolation(loaded, meta.rootName, meta.path, meta.agent, meta.isolation)
   const terminal = meta.agent === 'terminal'
   // A terminal has no CLI to probe, but meets the supervisor refusal the coding agents' self-check starts with.
   if (terminal && await runsUnderWindowsService()) throw new AgentStartError('unsupported_supervisor')
@@ -46,7 +48,6 @@ export const prepareHostDriver = async (context: HostContext, lock: HeldHostLock
         if (error instanceof CodingRootError) throw new AgentStartError(error.code, error.detail)
         throw error
       })
-  const isolation = ticketIsolation(loaded, meta.rootName, meta.path, meta.agent, meta.isolation)
   const sandbox = isolation && await openTicketSandbox(loaded, folder, isolation)
   let env = sandbox?.env ?? await buildAgentEnvironment({ config: loaded.config.agentEnv })
   const command = sandbox?.command ?? await resolveProgramLaunch(configured.command, env)

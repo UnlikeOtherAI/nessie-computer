@@ -4,7 +4,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { link, rename, readdir, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { createServer, type AddressInfo, type Server } from 'node:net'
-import { createCodingBridge } from '../src/coding-session/managed-bridge.js'
+import { createCodingBridge } from '../src/coding-session/bridge.js'
 import { acceptSessionPairingSource } from '../src/coding-session/session-authority.js'
 import { codingSessionPaths } from '../src/coding-session/session-files.js'
 import { writeRequest } from '../src/coding-session/session-requests.js'
@@ -145,6 +145,11 @@ test('status never restarts an isolated host with outstanding requests', { skip:
     const meta = { sessionPairingSource: source, ownerKey, daemonControl: false }
     const listed = await bridge.call('session_list', {}, meta)
     assert.equal(listed.modelCatalog, undefined)
+    assert.deepEqual(await bridge.call('session_model_catalog', {}, { daemonControl: true }), {})
+    for (const tool of ['session_queue', 'session_push', 'session_steer']) {
+      await assert.rejects(bridge.call(tool, { sessionId, message: 'no' }, { ...meta, commandId: randomUUID() }),
+        { code: 'coding_session_unknown_tool' })
+    }
     await assert.rejects(bridge.call('session_start', { agent: 'terminal', command: ['pwd'] }, meta))
     await bridge.call('session_status', { sessionId }, meta)
     assert.deepEqual((await readdir(paths.dir)).sort(), ['inbox', 'meta.json'])
