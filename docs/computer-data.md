@@ -170,3 +170,14 @@ these tests. Browser checks stay local and headless in Nessie's test:e2e:dev.
 
 Reference behavior: pingdotgg/t3code at 6577c6b6185167c0e502fa01f9e8e8f2dee6ff25
 (MIT, T3 Tools Inc.); see the third-party notice. This does not bundle the T3 app.
+
+### Dev machine checks
+
+A Dev capacity check takes a short lease on the existing signed monitor
+heartbeat. When the server advertises support, the Computer can send the
+number of active T3 runs and availability of a fixed set of executables. The
+count comes from the running user's local T3 projection and includes active
+child threads. It sends no T3 titles, project paths, executable paths, process
+arguments or credentials in these fields. A stopped, inaccessible or unfamiliar
+local T3 projection leaves the count unknown. Each reading has its own capture
+time.

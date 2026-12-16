@@ -6,6 +6,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { readLocalT3Sessions } from './t3-local-sessions.js'
+import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3LaunchObservation, unknownT3Observation, withT3Read,
+  type WithT3Read } from './t3-code-catalog.js'
 
 const execFileAsync = promisify(execFile)
 const MAX_OUTPUT_BYTES = 256 * 1024
@@ -51,6 +53,17 @@ const tools = [
     },
   },
   {
+    name: 'orchestrator_capabilities',
+    description: 'Read this computer’s current T3 Code provider, model and option catalogue.',
+    inputSchema: { type: 'object' as const, additionalProperties: false, properties: {} },
+  },
+  {
+    name: 't3_project_checkout',
+    description: 'Check whether T3 Code detects a Git checkout for this local project ID.',
+    inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId'],
+      properties: { projectId: { type: 'string', minLength: 1, maxLength: 200 } } },
+  },
+  {
     name: 't3_thread_start',
     description: 'Start a new T3 Code thread in a project with an initial message.',
     inputSchema: {
@@ -63,8 +76,14 @@ const tools = [
         title: { type: 'string', minLength: 1, maxLength: 200 },
         provider: { type: 'string', minLength: 1, maxLength: 80 },
         model: { type: 'string', minLength: 1, maxLength: 120 },
+        effort: { type: 'string', minLength: 1, maxLength: 64, description: 'An advertised reasoning effort for the chosen model.' },
+        options: { type: 'object', maxProperties: 32,
+          additionalProperties: { type: ['string', 'boolean'] },
+          description: 'Exact option IDs and values advertised for the chosen model.' },
         worktree: { type: 'string', minLength: 1, maxLength: 200 },
         branch: { type: 'string', minLength: 1, maxLength: 200 },
+        requires: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[a-z][a-z0-9.-]{0,39}$' },
+          description: 'Required tool names to check in Dev machine capacity before launch.' },
       },
     },
   },
@@ -153,9 +172,8 @@ const runT3Cli = async (cliPath: string, args: string[]): Promise<unknown> => {
     } catch {
       return { text: trimmed }
     }
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.slice(0, 400) : 'T3 CLI failed.'
-    throw new T3CodeMcpError('t3_cli_failed', detail)
+  } catch {
+    throw new T3CodeMcpError('t3_cli_failed', 'T3 CLI rejected the request or did not answer.')
   }
 }
 
@@ -164,10 +182,22 @@ export const callT3CodeMcpTool = async (input: {
   args: Record<string, unknown>
   cliPath?: string
   readSessions?: typeof readLocalT3Sessions
+  withRead?: WithT3Read
   runCli?: (cliPath: string, args: string[]) => Promise<unknown>
 }): Promise<unknown> => {
   const cli = input.cliPath ?? process.env.T3_CLI_PATH ?? 't3'
   const run = input.runCli ?? runT3Cli
+  const read = input.withRead ?? withT3Read
+  if (input.name === 'orchestrator_capabilities' || input.name === 't3_project_checkout') {
+    const projectId = input.name === 't3_project_checkout'
+      ? nonEmptyString(input.args.projectId, 200, 'projectId') : null
+    try {
+      return await read(cli, run, call => projectId
+        ? t3CheckoutObservation(projectId, call) : call('orchestrator_capabilities', {}))
+    } catch {
+      throw new T3CodeMcpError('t3_catalog_unavailable', 'T3 Code did not provide live setup data. Check or update T3 Code.')
+    }
+  }
 
   if (input.name === 't3_list_sessions') {
     const section = input.args.section === undefined ? 'all' : nonEmptyString(input.args.section, 32, 'section')
@@ -211,12 +241,44 @@ export const callT3CodeMcpTool = async (input: {
     const message = nonEmptyString(input.args.message, 32_000, 'message')
     const args = ['thread', 'start', '--json']
     if (input.args.title !== undefined) args.push('--title', nonEmptyString(input.args.title, 200, 'title'))
-    if (input.args.provider !== undefined) args.push('--provider', nonEmptyString(input.args.provider, 80, 'provider'))
-    if (input.args.model !== undefined) args.push('--model', nonEmptyString(input.args.model, 120, 'model'))
+    const provider = input.args.provider === undefined ? undefined : nonEmptyString(input.args.provider, 80, 'provider')
+    const model = input.args.model === undefined ? undefined : nonEmptyString(input.args.model, 120, 'model')
+    if (provider) args.push('--provider', provider)
+    if (model) args.push('--model', model)
     if (input.args.worktree !== undefined) args.push('--worktree', nonEmptyString(input.args.worktree, 200, 'worktree'))
     if (input.args.branch !== undefined) args.push('--branch', nonEmptyString(input.args.branch, 200, 'branch'))
-    args.push('--', project, message)
-    return run(cli, args)
+    const effort = input.args.effort === undefined ? undefined : nonEmptyString(input.args.effort, 64, 'effort')
+    const options = requestedT3Options.safeParse(input.args.options === undefined ? {} : input.args.options)
+    if (!options.success || (!!provider !== !!model) || (effort !== undefined || Object.keys(options.data).length)
+      && (!provider || !model)) {
+      throw new T3CodeMcpError('invalid_arguments', 'Model options require an explicit provider and model.')
+    }
+    const launch = (selected: Record<string, string | boolean>) => run(cli, [...args,
+      ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
+      '--', project, message])
+    if (effort === undefined && !Object.keys(options.data).length) {
+      const result = await launch({})
+      return { ...(result && typeof result === 'object' ? result : {}),
+        configured: { provider: provider ?? 'unknown', model: model ?? 'unknown', options: 'unknown' },
+        observed: unknownT3Observation }
+    }
+    let readingCatalogue = true
+    try {
+      return await read(cli, run, async call => {
+        const selected = resolveT3Options(await call('orchestrator_capabilities', {}), provider!, model!, options.data, effort)
+        if (!selected) throw new T3CodeMcpError('invalid_model_option', 'The provider or model did not advertise those options.')
+        readingCatalogue = false
+        const result = await launch(selected)
+        const observed = await t3LaunchObservation(result, call)
+        return { ...(result && typeof result === 'object' ? result : {}),
+          configured: { provider, model, options: selected }, observed }
+      })
+    } catch (error) {
+      if (error instanceof T3CodeMcpError) throw error
+      throw new T3CodeMcpError(readingCatalogue ? 't3_catalog_unavailable' : 't3_launch_unconfirmed',
+        readingCatalogue ? 'T3 Code did not provide a live provider catalogue. Check or update T3 Code.'
+          : 'T3 Code did not confirm the launch. Check for the original thread before retrying.')
+    }
   }
 
   if (input.name === 't3_thread_send') {

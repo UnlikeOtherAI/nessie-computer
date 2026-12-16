@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads'
 import type { T3LocalSnapshot } from '@nessie/executor-protocol'
 
-type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'>
+type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'> & { activeT3Sessions?: number }
 export type T3SessionRead = Sample | 'busy' | undefined
 
 // Keep synchronous SQLite off the daemon's event loop. The program is embedded
@@ -54,13 +54,21 @@ const parseIcon = raw => {
   return null
 }
 try {
-  const db = new DatabaseSync(workerData, { readOnly: true, allowExtension: false })
+  const db = new DatabaseSync(workerData.file, { readOnly: true, allowExtension: false })
   try {
     db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=200')
     const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
     const tableCols = name => {
       if (!hasTable(name)) return new Set()
       return new Set(db.prepare("PRAGMA table_info(" + name + ")").all().map(c => String(c.name)))
+    }
+    if (workerData.capacityOnly) {
+      const result = db.prepare(
+        "SELECT COUNT(DISTINCT thread_id) AS count FROM orchestration_v2_projection_runs" +
+        " WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')"
+      ).get()
+      parentPort.postMessage({ activeT3Sessions: result.count, rows: [], more: false })
+      return
     }
     const tCols = tableCols('orchestration_v2_projection_threads')
     const pCols = tableCols('projection_projects')
@@ -195,8 +203,8 @@ try {
 }
 `
 
-export const readT3SessionDatabase = async (file: string): Promise<T3SessionRead> => {
-  const worker = new Worker(program, { eval: true, execArgv: [], workerData: file })
+export const readT3SessionDatabase = async (file: string, capacityOnly = false): Promise<T3SessionRead> => {
+  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly } })
   const result = await new Promise<T3SessionRead>(resolve => {
     const done = (sample: T3SessionRead) => { clearTimeout(timeout); resolve(sample) }
     const timeout = setTimeout(() => done('busy'), 5000)

@@ -92,7 +92,7 @@ export const heartbeatExecutor = async (
   updates?: { status: ExecutorSoftwareStatus | undefined;
     onRequest: (request: ExecutorSoftwareUpdateRequest) => Promise<void> | void },
   monitor?: ExecutorMonitorSnapshot,
-  onMonitorRequest?: (request: ExecutorMonitorRequest | null) => void,
+  onMonitorRequest?: (request: ExecutorMonitorRequest | null, devSupported: boolean) => void,
   ownerPause?: OwnerPauseReport,
   imessage?: IMessageHeartbeat,
   t3?: T3ConnectHeartbeat,
@@ -146,7 +146,7 @@ const sendHeartbeat = async (
   updates: { status: ExecutorSoftwareStatus | undefined;
     onRequest: (request: ExecutorSoftwareUpdateRequest) => Promise<void> | void } | undefined,
   monitor: ExecutorMonitorSnapshot | undefined,
-  onMonitorRequest: ((request: ExecutorMonitorRequest | null) => void) | undefined,
+  onMonitorRequest: ((request: ExecutorMonitorRequest | null, devSupported: boolean) => void) | undefined,
   imessage: IMessageHeartbeat | undefined,
   t3: T3ConnectHeartbeat | undefined,
 ): Promise<unknown> => {
@@ -185,7 +185,7 @@ const sendHeartbeat = async (
   imessage?.onOutbox(response.imessageOutbox)
   if (onMonitorRequest) {
     const request = ExecutorMonitorRequestSchema.safeParse(response.monitorRequest)
-    onMonitorRequest(request.success ? request.data : null)
+    onMonitorRequest(request.success ? request.data : null, response.devMonitorSupported === true)
   }
   if (response.softwareUpdateRequest && updates) {
     const request = ExecutorSoftwareUpdateRequestSchema.safeParse(response.softwareUpdateRequest)

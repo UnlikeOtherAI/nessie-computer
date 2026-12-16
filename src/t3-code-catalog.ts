@@ -1,0 +1,102 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { z } from 'zod'
+import { readT3Runtime, t3DataDir } from './t3-connect-discovery.js'
+import { verifyT3LocalSource } from './t3-local-source.js'
+
+const id = z.string().min(1).max(200)
+const wireId = z.string().min(1).max(8192)
+const value = z.union([wireId, z.boolean()])
+export const requestedT3Options = z.record(id.regex(/^[A-Za-z][\w.-]*$/u), value)
+  .refine(options => Object.keys(options).length <= 32)
+const option = z.object({ id: wireId, values: z.array(value).max(1024) })
+const model = z.object({ id: wireId, options: z.array(option.nullable().catch(null)).max(256).optional() })
+const provider = z.object({ providerInstanceId: wireId, constraints: z.array(z.string()).max(128),
+  models: z.array(model.nullable().catch(null)).max(4096) })
+const catalog = z.object({ providers: z.array(provider.nullable().catch(null)).max(512) })
+
+const effortIds = new Set(['effort', 'reasoning_effort', 'reasoningEffort', 'thought_level', 'reasoning'])
+
+export function resolveT3Options(raw: unknown, instanceId: string, modelId: string,
+  requested: Record<string, string | boolean>, effort?: string) {
+  const parsed = catalog.safeParse(raw)
+  if (!parsed.success) return null
+  const [instance, duplicate] = parsed.data.providers.filter(item => item?.providerInstanceId === instanceId)
+  if (!instance || duplicate || instance.constraints.some(text => text !== 'No V2 provider adapter is registered.')) {
+    return null
+  }
+  const [advertised, duplicateModel] = instance.models.filter(item => item?.id === modelId)
+  if (!advertised || duplicateModel) return null
+  const options = { ...requested }
+  if (effort !== undefined) {
+    const [entry, other] = advertised.options?.filter(item => item && effortIds.has(item.id)) ?? []
+    if (!entry || other || Object.hasOwn(options, entry.id)) return null
+    options[entry.id] = effort
+  }
+  for (const [key, selected] of Object.entries(options)) {
+    const [entry, other] = advertised.options?.filter(item => item?.id === key) ?? []
+    // The CLI encodes the literal strings "true" and "false" as booleans.
+    if (!entry || other || !entry.values.includes(selected) || selected === 'true' || selected === 'false'
+      || (typeof selected === 'string' && (selected !== selected.trim() || selected.includes('\0')))) return null
+  }
+  return options
+}
+
+type RunCli = (cli: string, args: string[]) => Promise<unknown>
+type ReadTool = (name: 'orchestrator_capabilities' | 't3_project_read' | 't3_thread_read', args: Record<string, unknown>) => Promise<unknown>
+export type WithT3Read = <T>(cli: string, run: RunCli, read: (call: ReadTool) => Promise<T>) => Promise<T>
+const sessionSchema = z.object({ token: z.string().min(1).max(4096), sessionId: id })
+
+export const withT3Read: WithT3Read = async (cli, run, read) => {
+  const directory = t3DataDir()
+  const runtime = await readT3Runtime(directory)
+  if (!runtime || !await verifyT3LocalSource(directory, runtime)) throw new Error('T3 catalogue is unavailable.')
+  // T3 accepts MCP client bearer sessions for /mcp. Mint a short read-only session
+  // from the local owner's CLI. The credential never leaves loopback or this process.
+  const { token, sessionId } = sessionSchema.parse(await run(cli, ['auth', 'session', 'issue',
+    '--subject', 'mcp-client', '--scope', 'orchestration:read', '--ttl', '2m',
+    '--label', 'Nessie Computer T3 read', '--json']))
+  const transport = new StreamableHTTPClientTransport(new URL('/mcp', runtime.origin), {
+    requestInit: { redirect: 'error', headers: { Authorization: 'Bearer ' + token } },
+  })
+  const client = new Client({ name: 'nessie-computer-t3-read', version: '1.0.0' })
+  try {
+    await client.connect(transport, { timeout: 5000 })
+    return await read(async (name, args) => {
+      const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 5000 })
+      if (result.isError) throw new Error('T3 catalogue or run evidence is unavailable.')
+      return result.structuredContent
+    })
+  } finally {
+    await client.close().catch(() => undefined)
+    await run(cli, ['auth', 'session', 'revoke', '--', sessionId]).catch(() => undefined)
+  }
+}
+
+const t3Project = z.object({ id, repositoryIdentity: z.object({
+  locator: z.object({ source: z.literal('git-remote') }),
+}).nullish() })
+
+export async function t3CheckoutObservation(projectId: string, call: ReadTool) {
+  const result = t3Project.safeParse(await call('t3_project_read', { projectId }))
+  return { projectId, repositoryCheckout: result.success && result.data.id === projectId
+    && result.data.repositoryIdentity ? 'git_detected' : 'unknown' }
+}
+
+export const unknownT3Observation = { executedModel: 'unknown', effort: 'unknown' }
+const receipt = z.object({ threadId: id, runId: id.nullish() })
+const observedRuns = z.object({ thread: z.object({ threadId: id }), recentRuns: z.array(z.object({
+  runId: id, startedAt: z.string().datetime().nullish(), executedModel: id.nullish(),
+  executedEffort: id.nullish(),
+})).max(50).optional() })
+
+export async function t3LaunchObservation(raw: unknown, call: ReadTool) {
+  const launched = receipt.safeParse(raw)
+  if (!launched.success || !launched.data.runId) return unknownT3Observation
+  const result = observedRuns.safeParse(await call('t3_thread_read', {
+    threadId: launched.data.threadId, view: 'activity', runLimit: 1, limit: 1,
+  }).catch(() => null))
+  if (!result.success || result.data.thread.threadId !== launched.data.threadId) return unknownT3Observation
+  const run = result.data.recentRuns?.find(item => item.runId === launched.data.runId && item.startedAt)
+  return { executedModel: run?.executedModel ?? 'unknown', effort: run?.executedEffort ?? 'unknown' }
+}

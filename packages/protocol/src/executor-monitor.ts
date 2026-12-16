@@ -52,6 +52,14 @@ export const ExecutorMonitorCiSchema = z.object({
   }).strict()).max(30),
 }).strict()
 
+export const ExecutorDevTelemetrySchema = z.object({
+  capturedAt: time,
+  activeT3Sessions: z.number().int().nonnegative().nullable(),
+  toolchain: z.record(z.string().regex(/^[a-z][a-z0-9.-]{0,39}$/u),
+    z.enum(['available', 'missing', 'unknown'])),
+}).strict()
+export type ExecutorDevTelemetry = z.infer<typeof ExecutorDevTelemetrySchema>
+
 export const ExecutorMonitorSnapshotSchema = z.object({
   capturedAt: time,
   os: z.enum(['windows', 'macos', 'linux']),
@@ -77,6 +85,7 @@ export const ExecutorMonitorSnapshotSchema = z.object({
   subscriptions: z.array(ExecutorSubscriptionSchema).max(64),
   subscriptionsIncomplete: z.boolean().optional(),
   ci: ExecutorMonitorCiSchema.optional(),
+  dev: ExecutorDevTelemetrySchema.optional(),
 }).strict()
 
 export const ExecutorMonitorViewSchema = z.object({
