@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 
 type Runtime = { pid: number; port: number }
 const database = 'statev2.sqlite'
+const serverProgram = /^(?:t3|t3code|t3-code|node|nodejs|bun|T3 Code(?: Helper)?)$/iu
 const files = ['server-runtime.json', 'environment-id', database, database + '-wal', database + '-shm']
 const run = async (program: string, args: string[]) => (await promisify(execFile)(program, args, {
   windowsHide: true, timeout: 4000, maxBuffer: 128 * 1024, encoding: 'utf8',
@@ -85,11 +86,18 @@ export const verifyT3LocalSource = async (directory: string, runtime: Runtime) =
   if (!paths) return false
   if (process.platform === 'win32') return windowsOwnsPorts(runtime, paths)
   if (!process.getuid || (process.platform !== 'linux' && process.platform !== 'darwin')) return false
+  if (process.platform === 'linux') {
+    const proc = '/proc/' + runtime.pid
+    const identity = await lstat(proc)
+    // Node can name its main thread MainThread. Use the kernel's executable
+    // link, together with the process owner and the same listening socket.
+    return identity.uid === process.getuid() && serverProgram.test(basename(await readlink(join(proc, 'exe'))))
+      && linuxOwnsPorts(runtime)
+  }
   const processInfo = await run('/bin/ps', ['-p', String(runtime.pid), '-o', 'uid=', '-o', 'comm='])
   const match = /^(\d+)\s+(.+)$/u.exec(processInfo)
   if (!match || Number(match[1]) !== process.getuid()
-    || !/^(?:t3|t3code|t3-code|node|nodejs|bun|T3 Code(?: Helper)?)$/iu.test(basename(match[2]!))) return false
-  if (process.platform === 'linux') return linuxOwnsPorts(runtime)
+    || !serverProgram.test(basename(match[2]!))) return false
   const sockets = await run('/usr/sbin/lsof',
     ['-nP', '-a', '-p', String(runtime.pid), '-iTCP:' + runtime.port, '-sTCP:LISTEN', '-Fn'])
   return sockets.split('\n').some(line =>
