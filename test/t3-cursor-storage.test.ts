@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import fs from 'node:fs/promises'
 import { chmod, lstat, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { callT3CodeMcpTool } from '../src/t3-code-mcp.js'
 import { cursorKey, resume, type Position } from '../src/t3-session-cursor.js'
 import { anchorOf, sessionPage } from '../src/t3-session-page.js'
 import { sessionRow } from '../src/t3-session-model.js'
-import { fails, item, time } from './t3-session-fixture.js'
+import { fails, fixture, item, link, time } from './t3-session-fixture.js'
 
 const query = { tool: 't3_list_sessions', section: 'all', environmentId: 'all' }
 const key = async () => Buffer.alloc(32)
@@ -193,7 +196,7 @@ test('simultaneous processes publishing after 127 stored pages cannot exceed the
   for (const [handle] of handles) assert.equal((await resume(query, handle, undefined, dir)).local, 'local')
 })
 
-test('a killed process releases the publication lock without a stale timeout', async t => {
+test('a SIGKILL releases the publication lock without a stale timeout', async t => {
   const { dir, save, load } = await storage(t)
   await save()
   const holder = child(t, dir, `
@@ -202,13 +205,93 @@ test('a killed process releases the publication lock without a stale timeout', a
     const db = new DatabaseSync(join(process.argv[1], 'pages.lock'))
     db.exec('BEGIN IMMEDIATE')
     process.send('locked')
-    process.on('message', () => process.exit(0))
+    setInterval(() => {}, 1000)
   `)
   await holder.ready
   let done = false
   const pending = save().then(handle => { done = true; return handle })
   await delay(100)
   assert.equal(done, false)
-  holder.proc.send('exit')
+  const exit = once(holder.proc, 'exit')
+  assert.ok(holder.proc.kill('SIGKILL'))
+  assert.equal((await exit)[1], 'SIGKILL')
   assert.equal((await load(await pending)).local, 'local')
+})
+
+// Observe real filesystem writes, including drafts that are immediately removed.
+function interceptWrites(t: TestContext, recorded: (path: string) => void) {
+  const write = fs.writeFile
+  const spy = t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof write>) => {
+    await write(...args)
+    recorded(String(args[0]))
+  })
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+}
+
+for (const invalid of ['symlink', '0644']) {
+  test('pages.lock refuses a ' + invalid + ' file before attempting publication', posix, async t => {
+    const { dir, save } = await storage(t)
+    await save()
+    const lock = join(dir, 'pages.lock')
+    if (invalid === 'symlink') {
+      await rename(lock, lock + '.target')
+      await symlink(lock + '.target', lock)
+    } else await chmod(lock, 0o644)
+    const drafts: string[] = []
+    interceptWrites(t, path => drafts.push(path))
+    await assert.rejects(save(), fails('t3_cursor_storage_unavailable'))
+    assert.deepEqual(drafts, [])
+    assert.equal((await pages(dir)).length, 1)
+  })
+}
+
+test('aborting an MCP list waiting for pages.lock cannot publish or evict after release', async t => {
+  const { dir, token } = await storage(t)
+  const seen = new Set(Array.from({ length: 3000 }, (_, i) => anchorOf('r' + i)))
+  const cursor = await (await token({ seen })).save()
+  await seedFiles(dir, 127)
+  const before = (await pages(dir)).sort()
+  const busy = new DatabaseSync(join(dir, 'pages.lock'))
+  const ctrl = new AbortController()
+  const { f, deps, reader } = fixture()
+  f.links = [link('one')]
+  reader.call = async (name, args) => {
+    if (name === 't3_thread_list' && args.environmentId === 'one') setTimeout(() => ctrl.abort(), 120)
+    return f.call(name, args)
+  }
+  busy.exec('BEGIN IMMEDIATE')
+  try {
+    await assert.rejects(callT3CodeMcpTool({ ...deps, cursorDirectory: dir, name: query.tool,
+      args: { environmentId: 'all', limit: 1, cursor }, signal: ctrl.signal }))
+    assert.ok(ctrl.signal.aborted)
+  } finally { busy.close() }
+  await delay(250)
+  assert.deepEqual((await pages(dir)).sort(), before)
+})
+
+test('cancelling the lock wait interrupts retries while the owner still holds it', async t => {
+  const { dir, save, token } = await storage(t)
+  await save()
+  const busy = new DatabaseSync(join(dir, 'pages.lock'))
+  busy.exec('BEGIN IMMEDIATE')
+  try {
+    const ctrl = new AbortController()
+    const storing = (await token()).save(ctrl.signal)
+    setTimeout(() => ctrl.abort(), 75)
+    const start = performance.now()
+    await assert.rejects(storing, { name: 'AbortError' })
+    assert.ok(performance.now() - start < 1000)
+  } finally { busy.close() }
+})
+
+test('cancelling after staging a page preserves expired files and removes only the draft', async t => {
+  const { dir, save, token } = await storage(t)
+  await utimes(file(dir, await save()), 0, 0)
+  const before = (await readdir(dir)).sort()
+  const ctrl = new AbortController()
+  interceptWrites(t, path => { if (path.includes('.page.')) ctrl.abort() })
+  await assert.rejects((await token()).save(ctrl.signal), { name: 'AbortError' })
+  assert.ok(ctrl.signal.aborted)
+  assert.deepEqual((await readdir(dir)).sort(), before)
 })

@@ -10,8 +10,8 @@ import { fixture, fails, item, link, type Page } from './t3-session-fixture.js'
 test('filtered merge waits for an unknown head beyond the five-page scan', async () => {
   const { f, page } = fixture()
   const pinned = (id: string, minute: number) => ({ ...item(id, minute), pinned: true })
-  f.pageSize = 2
-  f.sources.set('one', [...Array.from({ length: 10 }, (_, n) => item('skip' + n, 20 - n)), pinned('newer', 8)])
+  f.pageSize = 3 // five native pages with one-row overlap cover eleven distinct rows
+  f.sources.set('one', [...Array.from({ length: 11 }, (_, n) => item('skip' + n, 20 - n)), pinned('newer', 8)])
   f.sources.set('local', [pinned('older', 3)])
   f.sources.set('two', [])
   const first = await page({ section: 'pinned' })
@@ -25,7 +25,7 @@ test('filtered merge waits for an unknown head beyond the five-page scan', async
 
 test('merge stops at the final known head before an unseen native page', async () => {
   const { f, page } = fixture()
-  f.pageSize = 1
+  f.pageSize = 2
   f.sources.set('one', Array.from({ length: 7 }, (_, n) => item('r' + n, 20 - n)))
   f.sources.set('local', [item('older', 1)])
   f.sources.set('two', [])
@@ -68,15 +68,29 @@ test('a project filter finds a later catalog match and treats an exhausted peer 
   const { f, reader, call } = fixture()
   reader.call = async (name, args) => {
     if (name !== 't3_project_list') return f.call(name, args)
-    if (args.cursor === 0) return { projects: [{ id: 'q', title: 'First' }], nextCursor: 1 }
+    const boundary = { id: 'r', title: 'Boundary' }
+    if (args.cursor === 0) return { projects: [{ id: 'q', title: 'First' }, boundary], nextCursor: 2 }
     assert.equal(args.cursor, 1)
-    return { projects: [{ id: args.environmentId === 'one' ? 'other' : 'p', title: 'Later' }], nextCursor: null }
+    return { projects: [boundary, { id: args.environmentId === 'one' ? 'other' : 'p', title: 'Later' }], nextCursor: null }
   }
   const result = await call('t3_thread_list', { environmentId: 'all', project: 'p' }) as Page
   assert.ok(result.complete)
   assert.equal(result.threads.length, 6)
   assert.ok(result.threads.every(row => row.environmentId !== 'one' && row.projectTitle === 'Later'))
   assert.ok(!f.calls.some(c => c.name === 't3_thread_list' && c.args.environmentId === 'one'))
+})
+
+test('a shifted project catalog boundary cannot report a missing project as complete', async () => {
+  const { reader, call } = fixture()
+  reader.call = async (_, args) => {
+    if (!args.environmentId) return { environmentId: 'local', links: [link('one')] }
+    if (args.cursor === 0) return { projects: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }], nextCursor: 2 }
+    return { projects: [], nextCursor: null }
+  }
+  const result = await call('t3_thread_list', { environmentId: 'one', project: 'p' }) as Page
+  assert.equal(result.complete, false)
+  assert.equal(result.coverage[0]?.state, 'partial')
+  assert.deepEqual(result.threads, [])
 })
 
 test('exhausted sources skip data calls while every page checks live links', async () => {

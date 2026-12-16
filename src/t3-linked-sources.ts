@@ -62,6 +62,14 @@ const unavailable = (source: Source, error: unknown): Batch => ({
   source, state: error instanceof SourceError ? error.state : 'unreachable', rows: [],
 })
 
+const stalled = (source: Source): Batch => ({ source, rows: [], state: 'partial', stalled: true })
+
+// T3's native cursor is an offset. Reserve the last row to verify that
+// offsets have not shifted between calls. Reject gaps and non-progress.
+function overlap(cursor: number, count: number, next: number) {
+  return count >= 2 && next === cursor + count ? next - 1 : undefined
+}
+
 async function listSource(reader: Reader, source: Source, query: Query, position: Position,
   limit: number, signal: AbortSignal): Promise<Batch> {
   const { environmentId } = source
@@ -70,17 +78,21 @@ async function listSource(reader: Reader, source: Source, query: Query, position
   // until it matches or ends, within the same per-source deadline. T3
   // returns invalid_request if we ask for threads in an unknown project.
   let projectCursor = 0
+  let projectBoundary: string | undefined
   for (;;) {
     signal.throwIfAborted()
     const catalog = projects.parse(await reader.call('t3_project_list',
       { environmentId, limit: 100, cursor: projectCursor }, signal))
+    if (projectBoundary !== undefined && catalog.projects[0]?.id !== projectBoundary) return stalled(source)
     for (const project of catalog.projects) {
       if (!query.project || project.id === query.project) titles.set(project.id, project.title)
     }
     if (!query.project || titles.has(query.project)) break
     if (catalog.nextCursor === null) return { source, rows: [], state: 'complete' }
-    if (catalog.nextCursor <= projectCursor || !catalog.projects.length) throw new SourceError('unreachable')
-    projectCursor = catalog.nextCursor
+    const next = overlap(projectCursor, catalog.projects.length, catalog.nextCursor)
+    if (next === undefined) return stalled(source)
+    projectCursor = next
+    projectBoundary = catalog.projects.at(-1)!.id
   }
   const params = {
     environmentId, includeSubagents: true, limit: 100,
@@ -89,31 +101,41 @@ async function listSource(reader: Reader, source: Source, query: Query, position
   let start = position.offset ? position.offset - 1 : 0
   let cursor = start
   let matches = 0
+  let restarted = false
   const rows: Batch['rows'] = []
-  // An insert can push the saved row further into this page. If the
-  // boundary vanished (e.g. after deletions), rescan to avoid skipping rows.
+  // A saved anchor may have moved down after head inserts. Within this
+  // batch each offset must overlap the exact last row of the preceding
+  // response. Even an empty final response has to pass that check.
   for (let attempt = 0; attempt < 5; attempt++) {
+    signal.throwIfAborted()
+    const boundary = rows.at(-1)
     const args = { ...params, cursor }
     const page = threads.parse(await reader.call('t3_thread_list', args, signal))
-    if (attempt === 0 && start > 0 && !page.threads.some(row => anchorOf(row.threadId) === position.anchor)) {
-      start = cursor = 0
+    if (boundary ? page.threads[0]?.threadId !== boundary.id
+      : start > 0 && !page.threads.some(row => anchorOf(row.threadId) === position.anchor)) {
+      if (restarted) return stalled(source)
+      restarted = true
+      rows.length = 0
+      matches = start = cursor = 0
       continue
     }
-    for (const item of page.threads) {
+    for (const item of boundary ? page.threads.slice(1) : page.threads) {
       if (query.project && item.projectId !== query.project) throw new SourceError('restricted')
       const row = fromThread(source, item, titles.get(item.projectId))
       rows.push(row)
       if (eligible(query, position, row)) matches++
     }
     if (page.nextCursor === null) return { source, rows, start, state: 'complete' }
-    if (page.nextCursor <= cursor || !page.threads.length) throw new SourceError('unreachable')
-    cursor = page.nextCursor
+    const offset = overlap(cursor, page.threads.length, page.nextCursor)
+    if (offset === undefined) return stalled(source)
+    cursor = offset
     if (matches > limit) break
   }
   // Rewinding into a continuously changing prefix must not withhold the
   // other sources forever. Only an advancing scan can block the merge.
-  if (!matches && cursor <= (position.offset ?? 0)) return { source, rows: [], state: 'partial', stalled: true }
-  return { source, rows, start, next: cursor, state: 'complete' }
+  const next = start + rows.length
+  if (!matches && next <= (position.offset ?? 0)) return stalled(source)
+  return { source, rows, start, next, state: 'complete' }
 }
 
 export async function linkedPage(reader: Reader, query: Query, scan: Resume,
@@ -149,17 +171,17 @@ export async function linkedPage(reader: Reader, query: Query, scan: Resume,
         continue
       }
       if (position.stalled) {
-        batches[slot] = { source, state: 'partial', rows: [], stalled: true }
+        batches[slot] = stalled(source)
         continue
       }
-      const remaining = deadline.until - Date.now()
+      const allocation = Math.min(timeout, deadline.until - Date.now())
       try {
-        batches[slot] = await within(deadline, timeout, signal =>
-          listSource(reader, source, query, position, limit, signal))
+        batches[slot] = await bounded(allocation, signal =>
+          listSource(reader, source, query, position, limit, signal), deadline.signal)
       } catch (error) {
         const batch = unavailable(source, error)
         if (batch.state === 'unreachable') {
-          batch.deferred = !position.attempted && (remaining <= 0 || (!position.deferred && remaining < timeout))
+          batch.deferred = !position.attempted && allocation < timeout
           batch.attempted = !batch.deferred
         }
         batches[slot] = batch
@@ -168,7 +190,7 @@ export async function linkedPage(reader: Reader, query: Query, scan: Resume,
   }
   await Promise.all(Array.from({ length: Math.min(ids.length, 3) }, worker))
   deadline.signal.throwIfAborted()
-  return sessionPage(query, scan, local, batches, limit)
+  return sessionPage(query, scan, local, batches, limit, deadline.signal)
 }
 
 export function readFailure(target: Target, error: unknown): never {

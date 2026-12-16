@@ -137,7 +137,8 @@ test('cursor binds filters, rejects tampering and advances through upstream page
   assert.equal(second.complete, true)
   assert.equal(second.rows.length, 5)
   assert.equal(new Set([...first.rows, ...second.rows].map(row => row.ref)).size, 9)
-  assert.ok(f.calls.some(c => c.args.cursor === 2))
+  assert.deepEqual(f.calls.filter(c => c.name === 't3_thread_list' && c.args.environmentId === 'one')
+    .slice(0, 2).map(c => c.args.cursor), [0, 1])
 })
 
 test('one hanging source times out and fan-out stays bounded', async () => {

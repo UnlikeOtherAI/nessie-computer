@@ -150,7 +150,7 @@ async function list(input: Input, cli: string) {
       .filter(row => section === 'all' || row.section === section)
     return sessionPage(query, scan, source.environmentId, [{
       source, rows, state: sample.more ? 'partial' : 'complete',
-    }], limit)
+    }], limit, input.signal)
   }
   const localId = input.localId ?? (async () => (await verifiedT3Runtime())?.environmentId)
   const id = await localId()
@@ -161,7 +161,7 @@ async function list(input: Input, cli: string) {
   const result = await (input.runCli ?? runT3Cli)(cli, argv)
   if (await localId() !== id) throw new T3CodeMcpError('t3_server_not_running')
   const rows = z.array(summary).parse(result).map(row => fromThread(source, row))
-  return sessionPage(query, scan, id, [{ source, rows, state: 'complete' }], limit)
+  return sessionPage(query, scan, id, [{ source, rows, state: 'complete' }], limit, input.signal)
 }
 
 export const callT3CodeMcpTool = async (input: Input): Promise<unknown> => {

@@ -13,6 +13,43 @@ import { fixture, item, link, type Page } from './t3-session-fixture.js'
 const query = { tool: 't3_list_sessions', section: 'all', environmentId: 'all' }
 const key = async () => Buffer.alloc(32)
 
+test('a native offset deletion cannot hide the only pinned match at row 101', async () => {
+  const { f, reader, page } = fixture()
+  f.links = [link('one')]
+  f.sources.set('local', [])
+  const rows = [...Array.from({ length: 100 }, (_, i) => item('ordinary-' + i, 200 - i)),
+    { ...item('unseen-pinned', 55), pinned: true }]
+  f.sources.set('one', rows)
+  reader.call = async (name, args) => {
+    const result = await f.call(name, args)
+    if (name === 't3_thread_list' && args.environmentId === 'one' && args.cursor === 0) rows.shift()
+    return result
+  }
+  const result = await page({ section: 'pinned' })
+  assert.deepEqual(result.rows.map(row => row.id), ['unseen-pinned'])
+  assert.equal(result.complete, true)
+  assert.deepEqual(f.calls.filter(c => c.name === 't3_thread_list' && c.args.environmentId === 'one')
+    .map(c => c.args.cursor), [0, 99, 0])
+})
+
+test('a repeatedly moving native boundary stops partial and releases the healthy match', async () => {
+  const { f, reader, page } = fixture()
+  f.links = [link('one')]
+  f.sources.set('local', [{ ...item('healthy', 1), pinned: true }])
+  const rows = Array.from({ length: 300 }, (_, i) => item('moving-' + i, 500 - i))
+  f.sources.set('one', rows)
+  reader.call = async (name, args) => {
+    const result = await f.call(name, args)
+    if (name === 't3_thread_list' && args.environmentId === 'one') rows.shift()
+    return result
+  }
+  const result = await page({ section: 'pinned' })
+  assert.equal(result.complete, false)
+  assert.equal(result.coverage.find(s => s.environmentId === 'one')?.state, 'partial')
+  assert.deepEqual(result.rows.map(row => row.id), ['healthy'])
+  assert.equal(result.nextCursor, null)
+})
+
 function pinnedScan() {
   const { f, page } = fixture()
   f.links = [link('one')]
@@ -75,6 +112,52 @@ test('late sources missing the deadline rotate before nine hung peers and finish
   assert.deepEqual(ids.sort(), ['local2', 'local3', 'other', 'same'])
 })
 
+test('a healthy source behind 13 hung peers stays deferred through repeated short slots', async () => {
+  const { f, reader } = fixture()
+  f.sources.set('local', [])
+  f.links = [...Array.from({ length: 13 }, (_, i) => link('hung-' + i)), link('healthy')]
+  f.sources.set('healthy', [item('reachable', 5)])
+  reader.call = async (name, args, signal) => {
+    if (String(args.environmentId).startsWith('hung-')) await delay(1000, undefined, { signal })
+    if (args.environmentId === 'healthy' && name === 't3_project_list') await delay(65, undefined, { signal })
+    return f.call(name, args)
+  }
+  const ids: string[] = []
+  let scan = await resume(query, undefined, key)
+  for (let i = 0; i < 6; i++) {
+    const page = await linkedPage(reader, query, scan, 1,
+      { signal: new AbortController().signal, until: Date.now() + 235 }, 100) as Page
+    ids.push(...page.rows.map(row => row.id))
+    if (!ids.length) assert.ok(page.nextCursor, 'healthy peer never got a full slot')
+    if (!page.nextCursor) break
+    scan = await resume(query, page.nextCursor, key)
+    if (!ids.length) {
+      assert.equal(scan.at('healthy').deferred, true)
+      assert.equal(scan.at('healthy').attempted, false)
+    }
+  }
+  assert.deepEqual(ids, ['reachable'])
+})
+
+test('a shortened first round keeps a cursor even if no peer got a full turn', async () => {
+  const { f, reader } = fixture()
+  f.links = []
+  reader.call = async (name, args, signal) => {
+    if (name === 't3_project_list') await delay(200, undefined, { signal })
+    return f.call(name, args)
+  }
+  const first = await linkedPage(reader, query, await resume(query, undefined, key), 10,
+    { signal: new AbortController().signal, until: Date.now() + 70 }, 500) as Page
+  assert.ok(first.nextCursor)
+  const scan = await resume(query, first.nextCursor, key)
+  assert.equal(scan.at('local').deferred, true)
+  reader.call = (name, args) => f.call(name, args)
+  const last = await linkedPage(reader, query, scan, 10,
+    { signal: new AbortController().signal, until: Date.now() + 1000 }, 500) as Page
+  assert.equal(last.rows.length, 3)
+  assert.equal(last.complete, true)
+})
+
 for (const unlink of [false, true]) {
   test('coverage follows 121 source IDs across ' + (unlink ? 'unlink and reorder' : 'reordering'), async t => {
     const dir = await mkdtemp(join(tmpdir(), 't3-coverage-'))
@@ -109,6 +192,32 @@ for (const unlink of [false, true]) {
     assert.deepEqual(ids.sort(), expected.sort())
   })
 }
+
+test('an already reported computer reappears as restricted after unlink during coverage paging', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 't3-coverage-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { f, deps } = fixture()
+  f.links = Array.from({ length: 120 }, (_, i) => link('source-' + 'a'.repeat(108) + String(i).padStart(3, '0')))
+  for (const id of ['local', ...f.links.map(l => l.environmentId)]) f.sources.set(id, [])
+  const victim = f.links[0]!.environmentId
+  f.links[0]!.label = 'First computer'
+  const states = []
+  let cursor: string | null = null
+  for (let i = 0; i < 10; i++) {
+    const page = await callT3CodeMcpTool({ ...deps, cursorDirectory: dir, name: query.tool,
+      args: { environmentId: 'all', cursor: cursor ?? undefined } }) as Page
+    assert.equal(page.complete, false)
+    states.push(...page.coverage.filter(c => c.environmentId === victim))
+    if (!i) f.links.shift()
+    cursor = page.nextCursor
+    if (!cursor) break
+  }
+  assert.equal(cursor, null)
+  assert.deepEqual(states, [
+    { environmentId: victim, label: 'First computer', state: 'complete' },
+    { environmentId: victim, label: 'Unavailable', state: 'restricted' },
+  ])
+})
 
 test('Windows bearer verification rejects a foreign co-owner on the same IPv4 port', async () => {
   const check = (pids: string, bearer = true) => windowsOwnsPorts({ pid: 41, port: 3177 }, [], bearer,

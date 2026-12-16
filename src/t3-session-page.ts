@@ -56,7 +56,9 @@ function advance(batch: Batch, before: Position, query: Query, emitted: Row[], p
   return pos
 }
 
-export async function sessionPage(query: Query, scan: Resume, local: string, batches: Batch[], limit: number) {
+export async function sessionPage(query: Query, scan: Resume, local: string, batches: Batch[], limit: number,
+  signal?: AbortSignal) {
+  signal?.throwIfAborted()
   if (scan.local && scan.local !== local) invalid('cursor')
   const candidates = new Map<string, Row>()
   for (const { source, rows } of batches) {
@@ -66,12 +68,8 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
     }
   }
   const sorted = [...candidates.values()].sort(byActivity)
-  // If discovery used the whole deadline, end with incomplete coverage.
-  // Only defer when this round actually gave another source a turn.
-  const rotate = batches.some(b => b.deferred) && batches.some(b => {
-    const before = scan.at(b.source.environmentId)
-    return (!before.done && b.state === 'complete') || (b.attempted && !before.attempted)
-  })
+  // Even a second shortened slot cannot establish that a peer timed out.
+  const rotate = batches.some(b => b.deferred)
   // Once a source's fetched rows run out its next unseen match could
   // precede any other source's head. Stop the merge there. An empty filtered
   // batch still advances its native scan without skipping another source's row.
@@ -103,21 +101,21 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
     }
     // Try the full directory first. If necessary paginate coverage, leaving
     // enough space for at least one compact row and the continuation handle.
-    const covered = new Set(scan.covered)
+    const covered = new Map(scan.covered)
     let continues = false
     if (covered.size || !fits({ ...result, nextCursor: more ? 'x'.repeat(80) : null,
       reason: more ? 'history_limit' : result.reason })) {
       if (size > 1) return undefined
       result.coverage = []
       for (const entry of all) {
-        if (covered.has(entry.environmentId)) continue
+        if (covered.get(entry.environmentId) === entry.state) continue
         result.coverage.push(entry)
         if (!fits({ ...result, nextCursor: 'x'.repeat(80), coverageContinues: true, reason: 'history_limit' })) {
           result.coverage.pop()
           continues = true
           break
         }
-        covered.add(entry.environmentId)
+        covered.set(entry.environmentId, entry.state)
       }
     }
     if (!more && !continues) return { result }
@@ -129,7 +127,7 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
       const emitted = rows.filter(row => row.environmentId === id)
       positions.set(id, advance(batch, scan.at(id), query, emitted, pending.has(id)))
     }
-    const token = await scan.encode(local, positions, continues ? covered : 0)
+    const token = await scan.encode(local, positions, covered)
     if (token.limited.size) {
       result.reason = 'history_limit'
       for (const entry of result.coverage) {
@@ -162,6 +160,6 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
   if (!page || (!low && available) || !fits(page.result)) {
     throw new T3CodeMcpError('t3_page_too_large', 'The T3 session metadata exceeds the response limit.')
   }
-  if (page.save) await page.save()
+  if (page.save) await page.save(signal)
   return page.result
 }

@@ -70,12 +70,16 @@ once the adapter includes coverage and continuation data. A filtered page
 can be empty while the adapter looks for a computer's first matching row.
 If `coverageContinues` is true, further coverage entries follow on the next
 page. Coverage follows computer IDs even when the directory changes order.
-An unlinked computer awaiting coverage appears as `restricted`. Follow
-every non-null cursor, including on empty pages. The adapter gives the
-next time slots to computers that missed the previous deadline.
+Keep the latest state for each ID. A previously reported computer appears
+again if its state changes, including `restricted` after unlinking. Follow
+every non-null cursor, including on empty pages. A computer that ran out
+of time before it got a full slot keeps priority over earlier timeouts.
 
-The cursor remembers emitted IDs by fingerprint and checks for shifted
-offsets. A returning computer resumes behind its previous boundary. This
+The cursor remembers emitted IDs by fingerprint. Each native thread or
+project page overlaps the previous one by a row to detect shifted offsets.
+The adapter retries a shifted thread scan once within its deadline. An
+unverified boundary leaves that computer `partial`. A returning computer
+resumes behind its previous boundary. This
 is a live list. Start a fresh list to pick up newer activity. The adapter
 checks current links on each page and skips further data requests to
 computers whose matches have already been returned.
@@ -90,7 +94,9 @@ handle points to encrypted positions and fingerprints stored alongside
 `~/.local/state/nessie-t3-reader/cursor.key` in an owner-private directory.
 The adapter keeps up to 128 such files of up to 512 KiB each, pruning
 expired and older files when writing another. A local SQLite writer lock
-serializes pruning and publication across processes. It stores no session
+serializes pruning and publication across processes. The adapter checks
+the lock file's ownership and permissions before opening it. Cancelling
+a pending write leaves the stored pages intact. The lock stores no session
 data. The continuation files contain no messages, titles or credentials.
 An evicted handle returns `invalid_arguments`. A corrupt key or inaccessible
 directory returns `t3_cursor_storage_unavailable`. Removing the key
