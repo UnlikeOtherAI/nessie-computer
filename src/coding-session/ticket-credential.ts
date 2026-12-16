@@ -8,7 +8,8 @@ export function validTicketCredential(kind: string, git: string, model: string):
   if (!/^[a-zA-Z0-9_-]{12,512}$/u.test(model)) return false
   if (kind === 'github' || kind === 'forgejo') return /^[a-zA-Z0-9_-]{12,1024}$/u.test(git)
   if (kind !== 'ssh' || git.length > 12000) return false
-  const match = /^-----BEGIN OPENSSH PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+)\n-----END OPENSSH PRIVATE KEY-----\n?$/u.exec(git)
+  const key = /^-----BEGIN OPENSSH PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+)\n-----END OPENSSH PRIVATE KEY-----\n?$/u
+  const match = key.exec(git)
   if (!match) return false
   const data = Buffer.from(match[1]!, 'base64')
   // OpenSSH v1, unencrypted key, empty KDF options, exactly one identity.

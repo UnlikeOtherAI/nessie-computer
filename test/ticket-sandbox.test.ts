@@ -128,6 +128,8 @@ test('accept only a single unencrypted deploy key', { skip: !linux }, async () =
 
 test('status never restarts an isolated host with outstanding requests', { skip: !linux }, async () => {
   const stateDir = await mkdtemp(join(tmpdir(), 'status-'))
+  const entry = process.argv[1]!
+  process.argv[1] = join(process.cwd(), 'src/index.ts')
   try {
     const sessionId = randomUUID(), ownerKey = randomUUID()
     const paths = codingSessionPaths(stateDir, sessionId)
@@ -146,7 +148,10 @@ test('status never restarts an isolated host with outstanding requests', { skip:
     await assert.rejects(bridge.call('session_start', { agent: 'terminal', command: ['pwd'] }, meta))
     await bridge.call('session_status', { sessionId }, meta)
     assert.deepEqual((await readdir(paths.dir)).sort(), ['inbox', 'meta.json'])
-  } finally { await rm(stateDir, { recursive: true, force: true }) }
+  } finally {
+    process.argv[1] = entry
+    await rm(stateDir, { recursive: true, force: true })
+  }
 })
 
 // Exercise the actual namespace, Git config and mount restrictions on a capable Linux worker.
