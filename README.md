@@ -54,14 +54,18 @@ you connect T3 Code. It shares only the public hostname with your private
 pairing. Pausing the computer or blocking T3 stops discovery. You still approve
 the connection in T3 Code.
 
-On Mac, local apps that use `t3` can also find it in `~/.t3/bin`.
+If you allow **t3-code** in **Local apps**, an agent can also list sessions
+and read recent messages on computers linked in T3 Code. Ask the agent to
+include linked computers. It can tell you which ones it couldn't check.
+Starting a thread or sending a message stays local to this computer.
+[How session access works](docs/t3-code-mcp.md)
 
 To see your own T3 sessions, choose **Computers → your computer → Sessions**
 in Nessie and turn on **Show T3 sessions**. The same local permissions apply.
 Nessie Computer reads the running T3 Code v2 server's local thread list in
 read-only mode. It shares titles, identifiers, activity and update times with
-your private pairing. You don't need a tunnel or another sign-in. Messages
-stay in T3. Turning the switch off deletes the list from Nessie. On Windows,
+your private pairing. You don't need a tunnel or another sign-in. This list
+omits messages. Turning the switch off deletes the list from Nessie. On Windows,
 use a connection from the Nessie Computer tray. The Windows service runs
 under a separate account and cannot read your profile.
 

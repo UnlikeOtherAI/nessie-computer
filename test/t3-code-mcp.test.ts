@@ -17,8 +17,8 @@ test('t3_list_sessions filters by section and caps limit', async () => {
         { id: 'w', title: 'Working task', updatedAt: '2026-12-15T00:01:00.000Z', running: true, section: 'working', status: 'working' },
       ],
     }),
-  }) as { total: number; rows: Array<{ id: string }> }
-  assert.equal(result.total, 1)
+  }) as { complete: boolean; rows: Array<{ id: string }> }
+  assert.equal(result.complete, true)
   assert.deepEqual(result.rows.map(r => r.id), ['w'])
 })
 
@@ -26,7 +26,10 @@ test('t3_thread_show, t3_thread_start and t3_thread_send invoke t3 CLI with safe
   const calls: Array<{ cli: string; args: string[] }> = []
   const runCli = async (cli: string, args: string[]) => {
     calls.push({ cli, args })
-    return { ok: true }
+    return args[1] === 'show' ? {
+      thread: { threadId: 't-1', projectId: 'p', title: 'Test', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' },
+      messages: [{ role: 'user', text: 'hello' }],
+    } : { ok: true }
   }
   await callT3CodeMcpTool({ name: 't3_thread_show', args: { threadId: 't-1', messages: 10 }, cliPath: '/bin/t3', runCli })
   await callT3CodeMcpTool({

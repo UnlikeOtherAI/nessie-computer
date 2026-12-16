@@ -128,6 +128,9 @@ nessie-computer access websites remove <https://site> [--team <team>]
 Apps on this computer agents can talk to (MCP servers).
 On macOS, if an app uses `t3`, Nessie Computer checks `PATH` first and then
 `~/.t3/bin/t3`.
+The `t3-code` app covers this computer and reads from computers linked in
+T3 Code. Use `nessie-computer access local-apps off t3-code --team <team>`
+to turn off the app for that team. T3 Code keeps its links.
 
 ```sh
 nessie-computer access local-apps [list]   [--team <team>]

@@ -1,39 +1,52 @@
-import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { readLocalT3Sessions } from './t3-local-sessions.js'
+import { z } from 'zod'
+import { runT3Cli } from './t3-cli.js'
+import { readLocalT3Sessions, verifiedT3Runtime } from './t3-local-sessions.js'
+import { bounded, linkedPage, linkedRead, readFailure } from './t3-linked-sources.js'
+import { openT3Reader, type Reader } from './t3-read-client.js'
+import { count, environment, fromThread, invalid, nonEmptyString, readResult, sections, sessionRow, summary,
+  T3CodeMcpError, targetOf, textResult, type Query } from './t3-session-model.js'
+import { sessionPage } from './t3-session-page.js'
+import { maxCursorLength, resume } from './t3-session-cursor.js'
 
-const execFileAsync = promisify(execFile)
-const MAX_OUTPUT_BYTES = 256 * 1024
-const CLI_TIMEOUT_MS = 60_000
+export { T3CodeMcpError } from './t3-session-model.js'
+export { resolveDirectT3Executable } from './t3-cli.js'
 
 export const EXECUTOR_T3_CODE_MCP_SERVER_NAME = 't3-code'
+
+const pageFields = {
+  environmentId: { type: 'string', minLength: 1, maxLength: 128,
+    description: 'Omit for local. Pass "all" for this computer and every linked computer, or one environment ID.' },
+  cursor: { type: 'string', minLength: 1, maxLength: maxCursorLength,
+    description: 'Return nextCursor with the same filters.' },
+  limit: { type: 'integer', minimum: 1, maximum: 200, default: 12 },
+}
 
 const tools = [
   {
     name: 't3_list_sessions',
-    description: 'List active, working, snoozed, and settled T3 Code sessions on this computer with project, status, model, and PR metadata.',
+    description: 'List local T3 sessions. Use environmentId "all" to include linked computers and children. Check coverage and follow nextCursor. Read a row with its ref.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
       properties: {
-        section: { type: 'string', enum: ['all', 'pinned', 'active', 'working', 'snoozed', 'settled'] },
-        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        ...pageFields,
+        section: { type: 'string', enum: sections },
       },
     },
   },
   {
     name: 't3_thread_list',
-    description: 'List threads for a project on this computer’s T3 Code server.',
+    description: 'List local project threads or pass environmentId "all" for all linked computers. Check coverage and follow nextCursor.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
       properties: {
-        project: { type: 'string', minLength: 1, maxLength: 500, description: 'Project ID or path inside the project.' },
+        ...pageFields,
+        project: { type: 'string', minLength: 1, maxLength: 500,
+          description: 'Local project ID or path. With environmentId use a project ID or omit for all projects.' },
       },
     },
   },
@@ -45,7 +58,8 @@ const tools = [
       additionalProperties: false,
       required: ['threadId'],
       properties: {
-        threadId: { type: 'string', minLength: 1, maxLength: 512 },
+        threadId: { type: 'string', minLength: 1, maxLength: 660, description: 'Session ref or plain thread ID.' },
+        environmentId: { type: 'string', minLength: 1, maxLength: 128, description: 'Source ID for a plain thread ID.' },
         messages: { type: 'integer', minimum: 1, maximum: 100 },
       },
     },
@@ -83,127 +97,93 @@ const tools = [
   },
 ]
 
-export class T3CodeMcpError extends Error {
-  override readonly name = 'T3CodeMcpError'
-  constructor(readonly code: string, message?: string) {
-    super(message ?? code)
-  }
-}
-
-const nonEmptyString = (value: unknown, max: number, field: string): string => {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) {
-    throw new T3CodeMcpError('invalid_arguments', `Invalid ${field}.`)
-  }
-  return value
-}
-
-/**
- * Resolve a direct native executable for the T3 CLI without ever invoking a shell.
- * On Windows, T3 installs a `.cmd` shim (e.g. `"C:\...\t3.exe" %*`); parse the
- * referenced `.exe` directly and fail closed if the shim cannot be resolved.
- */
-export const resolveDirectT3Executable = (
-  cliPath: string,
-  platform: NodeJS.Platform = process.platform,
-): string => {
-  if (platform !== 'win32' || !/\.(?:cmd|bat)$/iu.test(cliPath)) return cliPath
-  let content: string
-  try {
-    if (statSync(cliPath).size > 4096) {
-      throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run oversized Windows command shim.')
-    }
-    content = readFileSync(cliPath, 'utf8')
-  } catch (error) {
-    if (error instanceof T3CodeMcpError) throw error
-    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Unable to read Windows T3 CLI shim.')
-  }
-  const lines = content
-    .split(/\r?\n/u)
-    .map(line => line.trim())
-    .filter(line => line.length > 0 && !/^@echo\s+off$/iu.test(line))
-  if (lines.length !== 1) {
-    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run multi-statement Windows command shim.')
-  }
-  const match = /^"([^"\r\n]+\.exe)"\s+%\*$/iu.exec(lines[0]!) ?? /^([^\s"\r\n]+\.exe)\s+%\*$/iu.exec(lines[0]!)
-  const target = match?.[1]?.trim()
-  if (!target || target.includes('%') || !isAbsolute(target)) {
-    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run unresolved Windows command shim.')
-  }
-  const resolved = resolve(target)
-  if (!/\.exe$/iu.test(resolved) || !existsSync(resolved)) {
-    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Resolved T3 executable does not exist.')
-  }
-  return resolved
-}
-
-const runT3Cli = async (cliPath: string, args: string[]): Promise<unknown> => {
-  const program = resolveDirectT3Executable(cliPath)
-  try {
-    const { stdout } = await execFileAsync(program, args, {
-      shell: false,
-      windowsHide: true,
-      timeout: CLI_TIMEOUT_MS,
-      maxBuffer: MAX_OUTPUT_BYTES,
-      encoding: 'utf8',
-    })
-    const trimmed = stdout.trim()
-    if (!trimmed) return { ok: true }
-    try {
-      return JSON.parse(trimmed) as unknown
-    } catch {
-      return { text: trimmed }
-    }
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.slice(0, 400) : 'T3 CLI failed.'
-    throw new T3CodeMcpError('t3_cli_failed', detail)
-  }
-}
-
-export const callT3CodeMcpTool = async (input: {
-  name: string
-  args: Record<string, unknown>
+type Dependencies = {
   cliPath?: string
   readSessions?: typeof readLocalT3Sessions
   runCli?: (cliPath: string, args: string[]) => Promise<unknown>
-}): Promise<unknown> => {
+  openReader?: typeof openT3Reader
+  cursorKey?: () => Promise<Buffer>
+  timeoutMs?: number
+  localId?: () => Promise<string | undefined>
+}
+type Input = Dependencies & { name: string; args: Record<string, unknown> }
+
+async function withReader<T>(input: Input, cli: string, work: (reader: Reader, until: number) => Promise<T>) {
+  // Reserve three seconds of the 25 s deadline for revoking our own session.
+  const until = Date.now() + 21_000
+  let reader: Reader | undefined
+  try {
+    return await bounded(22_000, async signal => {
+      reader = await (input.openReader ?? openT3Reader)(cli, signal)
+      if (signal.aborted) {
+        await reader.close()
+        signal.throwIfAborted()
+      }
+      return work(reader, until)
+    })
+  } finally { await reader?.close() }
+}
+
+async function list(input: Input, cli: string) {
+  const { name, args } = input
+  const section = args.section === undefined ? 'all' : nonEmptyString(args.section, 32, 'section')
+  if (!sections.some(item => item === section)) invalid('section')
+  const project = args.project === undefined ? undefined : nonEmptyString(args.project, 500, 'project')
+  const environmentId = args.environmentId === undefined ? undefined
+    : nonEmptyString(args.environmentId, 128, 'environmentId')
+  if (environmentId && environmentId !== 'all' && !environment.safeParse(environmentId).success) invalid('environmentId')
+  const limit = count(args.limit, 12, 200, 'limit')
+  const query: Query = { tool: name, section, project, environmentId }
+  const scan = await resume(query, args.cursor, input.cursorKey)
+  if (environmentId) {
+    return withReader(input, cli, (reader, until) =>
+      linkedPage(reader, query, scan, limit, until, input.timeoutMs))
+  }
+  if (name === 't3_list_sessions') {
+    const sample = await (input.readSessions ?? readLocalT3Sessions)()
+    if (!sample) throw new T3CodeMcpError('t3_server_not_running', 'No running local T3 Code server was detected.')
+    if (sample === 'busy') throw new T3CodeMcpError('t3_database_busy', 'T3 Code database is busy. Retry shortly.')
+    const source = { environmentId: environment.parse(sample.environmentId), label: 'Local' }
+    const rows = sample.rows.map(row => sessionRow(source, row))
+      .filter(row => section === 'all' || row.section === section)
+    return sessionPage(query, scan, source.environmentId, [{
+      source, rows, state: sample.more ? 'partial' : 'complete',
+    }], limit)
+  }
+  const localId = input.localId ?? (async () => (await verifiedT3Runtime())?.environmentId)
+  const id = await localId()
+  if (!id) throw new T3CodeMcpError('t3_server_not_running')
+  const source = { environmentId: environment.parse(id), label: 'Local' }
+  const argv = ['thread', 'list', '--json']
+  if (project !== undefined) argv.push('--project', project)
+  const result = await (input.runCli ?? runT3Cli)(cli, argv)
+  if (await localId() !== id) throw new T3CodeMcpError('t3_server_not_running')
+  const rows = z.array(summary).parse(result).map(row => fromThread(source, row))
+  return sessionPage(query, scan, id, [{ source, rows, state: 'complete' }], limit)
+}
+
+export const callT3CodeMcpTool = async (input: Input): Promise<unknown> => {
   const cli = input.cliPath ?? process.env.T3_CLI_PATH ?? 't3'
   const run = input.runCli ?? runT3Cli
 
-  if (input.name === 't3_list_sessions') {
-    const section = input.args.section === undefined ? 'all' : nonEmptyString(input.args.section, 32, 'section')
-    const limit = input.args.limit === undefined ? 50 : Number(input.args.limit)
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-      throw new T3CodeMcpError('invalid_arguments', 'Invalid limit.')
-    }
-    const sample = await (input.readSessions ?? readLocalT3Sessions)()
-    if (!sample) throw new T3CodeMcpError('t3_server_not_running', 'No running local T3 Code server was detected.')
-    if (sample === 'busy') throw new T3CodeMcpError('t3_database_busy', 'T3 Code database is busy; retry shortly.')
-    const rows = section === 'all'
-      ? sample.rows
-      : sample.rows.filter(row => (row.section ?? (row.running ? 'working' : 'active')) === section)
-    return { environmentId: sample.environmentId, total: rows.length, rows: rows.slice(0, limit) }
+  const spec = tools.find(tool => tool.name === input.name)
+  if (!spec) throw new T3CodeMcpError('unsupported_tool')
+  for (const key of Object.keys(input.args)) {
+    if (!Object.hasOwn(spec.inputSchema.properties, key)) invalid('arguments')
   }
-
-  if (input.name === 't3_thread_list') {
-    const args = ['thread', 'list', '--json']
-    if (input.args.project !== undefined) {
-      args.push('--project', nonEmptyString(input.args.project, 500, 'project'))
-    }
-    return run(cli, args)
-  }
-
+  if (input.name === 't3_list_sessions' || input.name === 't3_thread_list') return list(input, cli)
   if (input.name === 't3_thread_show') {
-    const threadId = nonEmptyString(input.args.threadId, 512, 'threadId')
-    const args = ['thread', 'show', '--json']
-    if (input.args.messages !== undefined) {
-      const count = Number(input.args.messages)
-      if (!Number.isInteger(count) || count < 1 || count > 100) {
-        throw new T3CodeMcpError('invalid_arguments', 'Invalid messages count.')
+    const target = targetOf(input.args)
+    const messages = count(input.args.messages, 10, 100, 'messages')
+    try {
+      if (target.environmentId) {
+        return await withReader(input, cli, reader => linkedRead(reader, target, messages, input.timeoutMs))
       }
-      args.push('--messages', String(count))
-    }
-    args.push('--', threadId)
-    return run(cli, args)
+      const argv = ['thread', 'show', '--json']
+      if (input.args.messages !== undefined) argv.push('--messages', String(messages))
+      argv.push('--', target.threadId)
+      return readResult(target, await run(cli, argv), messages)
+    } catch (error) { readFailure(target, error) }
   }
 
   if (input.name === 't3_thread_start') {
@@ -220,29 +200,34 @@ export const callT3CodeMcpTool = async (input: {
   }
 
   if (input.name === 't3_thread_send') {
-    const threadId = nonEmptyString(input.args.threadId, 512, 'threadId')
+    const { threadId, environmentId } = targetOf(input.args)
+    if (environmentId) invalid('threadId')
     const message = nonEmptyString(input.args.message, 32_000, 'message')
     return run(cli, ['thread', 'send', '--json', '--', threadId, message])
   }
 
-  throw new T3CodeMcpError('unsupported_tool', `Unknown tool: ${input.name}`)
+  throw new T3CodeMcpError('unsupported_tool')
 }
 
-export const serveT3CodeMcp = async (): Promise<void> => {
+export const createT3CodeMcp = (dependencies: Dependencies = {}) => {
   const server = new Server({ name: 'nessie-t3-code', version: '1.0.0' }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
       const result = await callT3CodeMcpTool({
-        name: request.params.name,
+        ...dependencies, name: request.params.name,
         args: (request.params.arguments ?? {}) as Record<string, unknown>,
       })
-      return { content: [{ type: 'text', text: JSON.stringify(result) }] }
+      return textResult(result)
     } catch (error) {
       const code = error instanceof T3CodeMcpError ? error.code : 't3_unavailable'
-      const message = error instanceof Error ? error.message : 'T3 Code is unavailable.'
-      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code, message }) }] }
+      const message = error instanceof T3CodeMcpError ? error.message : 'T3 Code is unavailable.'
+      return { isError: true, ...textResult({ code, message }) }
     }
   })
-  await server.connect(new StdioServerTransport())
+  return server
+}
+
+export const serveT3CodeMcp = async (): Promise<void> => {
+  await createT3CodeMcp().connect(new StdioServerTransport())
 }

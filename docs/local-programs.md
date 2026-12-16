@@ -115,14 +115,16 @@ Discovery (`src/local-app-discovery.ts`) finds:
 
 1. UnlikeOtherAI's Kelpie, as `kelpie mcp`, when `kelpie` is on PATH (on
    Windows also as npm's `kelpie.cmd`).
-2. The user-scope stdio servers in Claude Code's `~/.claude.json`
+2. The built-in [T3 Code adapter](t3-code-mcp.md), launched with
+   `serve-t3-code-mcp` when the `t3` launcher is available.
+3. The user-scope stdio servers in Claude Code's `~/.claude.json`
    (`$CLAUDE_CONFIG_DIR/.claude.json` when set). A repository's `.mcp.json`
    and per-project entries belong to that repository, not to the person.
-3. The stdio servers in Codex's `~/.codex/config.toml` (`$CODEX_HOME` when
+4. The stdio servers in Codex's `~/.codex/config.toml` (`$CODEX_HOME` when
    set), except `enabled = false` ones.
 
-T3 Code keeps no MCP server list of its own; its agents are Claude Code and
-Codex and read the two files above. Remote (`url`, `http`, `sse`) servers are
+T3 Code's linked computers share the local `t3-code` entry.
+Remote (`url`, `http`, `sse`) servers are
 not local apps. A name is fitted to the server grammar (`node_repl` becomes
 `node-repl`) or the server is left out; the first source to claim a name keeps
 it, and none may take `coding-sessions`. On macOS, local app discovery checks
