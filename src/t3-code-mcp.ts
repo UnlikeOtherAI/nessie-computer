@@ -6,8 +6,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { readLocalT3Sessions } from './t3-local-sessions.js'
-import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3LaunchObservation, unknownT3Observation, withT3Read,
-  type WithT3Read } from './t3-code-catalog.js'
+import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3LaunchObservation,
+  unknownT3Observation, withT3Read, type WithT3Read } from './t3-code-catalog.js'
 
 const execFileAsync = promisify(execFile)
 const MAX_OUTPUT_BYTES = 256 * 1024
