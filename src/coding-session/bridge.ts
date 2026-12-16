@@ -59,7 +59,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       if (!cursor || !inventory || cursor[1] !== inventory.id) {
         const result = await managed.call(tool, {}, meta)
         const native = existing ? project(await existing.inventory()) : []
-        inventory = { id: randomUUID(), observedAt: new Date().toISOString(), complete: existing?.inventoryIsComplete() ?? true,
+        inventory = { id: randomUUID(), observedAt: new Date().toISOString(),
+          complete: existing?.inventoryIsComplete() ?? true,
           sessions: openFirst([...(result.sessions as Record<string, unknown>[]), ...native], 5000) }
       }
       const offset = cursor?.[1] === inventory.id ? Math.min(5000, Number(cursor[2])) : 0
