@@ -111,12 +111,13 @@ type Dependencies = {
 type Input = Dependencies & { name: string; args: Record<string, unknown> }
 
 async function withReader<T>(input: Input, cli: string, work: (reader: Reader, deadline: Deadline) => Promise<T>) {
-  // Reserve three seconds of the 25 s deadline for revoking our own session.
-  const until = Date.now() + 21_000
+  // Of 25 s, leave 3.5 s after source work for cursor publication and
+  // 2 s for cleanup. Setup must leave at least one full source allocation.
+  const until = Date.now() + 19_500
   let reader: Reader | undefined
   try {
-    return await bounded(22_000, async signal => {
-      reader = await (input.openReader ?? openT3Reader)(cli, signal)
+    return await bounded(until + 3500 - Date.now(), async signal => {
+      reader = await (input.openReader ?? openT3Reader)(cli, signal, until - 6500)
       if (signal.aborted) {
         await reader.close()
         signal.throwIfAborted()
@@ -240,7 +241,7 @@ export const serveT3CodeMcp = async (): Promise<void> => {
     if (stopping.signal.aborted) return
     stopping.abort()
     // The daemon grants two seconds between SIGTERM and forced termination.
-    setTimeout(() => process.exit(0), 1500).unref()
+    setTimeout(() => process.exit(0), 1850).unref()
     void Promise.allSettled([closeT3Readers(), server.close()]).then(() => process.exit(0))
   }
   process.once('SIGTERM', shutdown)

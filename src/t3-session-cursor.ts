@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
-import { linkSync, unlinkSync } from 'node:fs'
+import { linkSync, readdirSync, unlinkSync } from 'node:fs'
 import { lstat, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -15,30 +15,35 @@ const storageError = () => new T3CodeMcpError('t3_cursor_storage_unavailable',
 
 // Publish only complete owner-private bytes. Concurrent readers either win
 // the link or find the winner's complete file, never a partially written key.
-async function publish(path: string, data: Buffer, signal?: AbortSignal, evict: string[] = []) {
+async function withDraft(path: string, data: Buffer, signal: AbortSignal | undefined,
+  commit: (temporary: string) => void | Promise<void>) {
   signal?.throwIfAborted()
   const temporary = path + '.' + randomBytes(16).toString('hex')
   try {
     await writeFile(temporary, data, { mode: 0o600, flag: 'wx' })
     await secureOwnerOnlyStateFile(temporary)
-    // Commit the prepared directory changes in one event-loop turn. No
-    // cancellation can interleave an eviction and the new hard link.
     signal?.throwIfAborted()
-    for (const file of evict) {
-      try { unlinkSync(file) } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-    }
-    try { linkSync(temporary, path) } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    }
+    await commit(temporary)
   } finally { await unlink(temporary).catch(() => undefined) }
+}
+
+// Commit in one event-loop turn so cancellation cannot interleave a
+// deletion and the new hard link.
+function publish(path: string, temporary: string, evict: string[] = []) {
+  for (const file of evict) {
+    try { unlinkSync(file) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  try { linkSync(temporary, path) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
 }
 
 async function ensureFile(path: string, create: () => Buffer, signal?: AbortSignal) {
   try { await assertOwnerOnlyStatePath(path, 'file') } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    await publish(path, create(), signal)
+    await withDraft(path, create(), signal, temporary => publish(path, temporary))
     await assertOwnerOnlyStatePath(path, 'file')
   }
 }
@@ -71,21 +76,20 @@ const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 // Use SQLite's cross-process writer lock without storing session data in it.
 // The OS releases it on process death, so stale files cannot block progress.
 // Retry asynchronously to let an in-process writer finish its filesystem work.
-async function pageLock(dir: string, signal?: AbortSignal) {
+async function pageLock(path: string, until: number, signal?: AbortSignal) {
   const { DatabaseSync } = await import('node:sqlite')
-  const path = join(dir, 'pages.lock')
-  await ensureFile(path, () => Buffer.alloc(0), signal)
+  await assertOwnerOnlyStatePath(path, 'file')
   signal?.throwIfAborted()
   const db = new DatabaseSync(path, { allowExtension: false })
-  const until = performance.now() + 1800
   try {
     for (;;) {
       signal?.throwIfAborted()
+      if (performance.now() >= until) throw storageError()
       try {
         db.exec('BEGIN IMMEDIATE')
         return db
       } catch (error) {
-        if ((error as { errcode?: number }).errcode !== 5 || performance.now() >= until) throw error
+        if ((error as { errcode?: number }).errcode !== 5) throw error
         await delay(20, undefined, { signal })
       }
     }
@@ -95,14 +99,18 @@ async function pageLock(dir: string, signal?: AbortSignal) {
   }
 }
 
+const isPage = (file: string) => /^[a-f0-9]{64}\.page$/u.test(file)
+const pageNames = (files: string[]) => files.filter(isPage).sort().join(',')
+
 async function planEvictions(dir: string, signal?: AbortSignal) {
   signal?.throwIfAborted()
   const evict: string[] = []
   const pages: Array<{ path: string; time: number }> = []
   const cutoff = Date.now() - lifetime
-  for (const file of await readdir(dir)) {
+  const files = await readdir(dir)
+  for (const file of files) {
     signal?.throwIfAborted()
-    const page = /^[a-f0-9]{64}\.page$/u.test(file)
+    const page = isPage(file)
     const draft = /^(?:cursor\.key|pages\.lock|[a-f0-9]{64}\.page)\.[a-f0-9]{32}$/u.test(file)
     if (!page && !draft) continue
     const path = join(dir, file)
@@ -115,7 +123,7 @@ async function planEvictions(dir: string, signal?: AbortSignal) {
     }
   }
   pages.sort((a, b) => b.time - a.time)
-  return evict.concat(pages.slice(127).map(page => page.path))
+  return { names: pageNames(files), evict: evict.concat(pages.slice(127).map(page => page.path)) }
 }
 
 async function retain(directory: string, data: Buffer, signal?: AbortSignal) {
@@ -123,12 +131,25 @@ async function retain(directory: string, data: Buffer, signal?: AbortSignal) {
   if (data.length > stateLimit) throw storageError()
   try {
     const dir = await ensureOwnerOnlyStateDirectory(directory)
-    const lock = await pageLock(dir, signal)
-    try {
-      const evict = await planEvictions(dir, signal)
-      await publish(join(dir, digest(data) + '.page'), data, signal, evict)
-    } finally { lock.close() }
-    return handle + digest(data)
+    const lockPath = join(dir, 'pages.lock')
+    await ensureFile(lockPath, () => Buffer.alloc(0), signal)
+    const id = digest(data)
+    const path = join(dir, id + '.page')
+    let plan = await planEvictions(dir, signal)
+    await withDraft(path, data, signal, async temporary => {
+      const until = performance.now() + 5000
+      for (;;) {
+        const lock = await pageLock(lockPath, until, signal)
+        try {
+          signal?.throwIfAborted()
+          // Pages are immutable and content-addressed. A competing publisher
+          // changes their names. Replan outside the lock if it won the race.
+          if (pageNames(readdirSync(dir)) === plan.names) return publish(path, temporary, plan.evict)
+        } finally { lock.close() }
+        plan = await planEvictions(dir, signal)
+      }
+    })
+    return handle + id
   } catch {
     signal?.throwIfAborted()
     throw storageError()

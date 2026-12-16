@@ -25,7 +25,7 @@ const session = issuedSession.extend({
 })
 const execute = promisify(execFile)
 const options = {
-  killSignal: 'SIGKILL', shell: false, windowsHide: true, timeout: 3000, maxBuffer: 16 * 1024, encoding: 'utf8',
+  killSignal: 'SIGKILL', shell: false, windowsHide: true, maxBuffer: 16 * 1024, encoding: 'utf8',
 } as const
 
 const failure = z.object({ code: z.string() })
@@ -40,6 +40,14 @@ function refusal(content: unknown): never {
   throw new SourceError(denied ? 'restricted' : 'unreachable')
 }
 
+type SetupStage = 'verify' | 'issue' | 'connect'
+export class ReaderSetupError extends T3CodeMcpError {
+  constructor(readonly stage: SetupStage, missing = false) {
+    super(missing ? 't3_server_not_running' : 't3_reader_unavailable',
+      'Unable to open the local T3 Code read-only connection (' + stage + ').')
+  }
+}
+
 const active = new Set<Reader['close']>()
 export async function closeT3Readers() {
   await Promise.allSettled([...active].map(close => close()))
@@ -49,11 +57,19 @@ export async function closeT3Readers() {
 // authenticate to /mcp as an outside client, narrowed to orchestration reads.
 // Use a fresh, self-expiring local session. Never put its bearer on argv, disk,
 // in a tool argument, in a returned error or in a continuation.
-export async function openT3Reader(cli: string, signal: AbortSignal): Promise<Reader> {
-  const runtime = await verifiedT3Runtime(undefined, true)
-  if (!runtime) throw new T3CodeMcpError('t3_server_not_running')
+export async function openT3Reader(cli: string, signal: AbortSignal, until = Date.now() + 13_000): Promise<Reader> {
+  let stage: SetupStage = 'verify'
+  const remaining = () => {
+    const ms = until - Date.now()
+    if (ms <= 0 || signal.aborted) throw new ReaderSetupError(stage)
+    return ms
+  }
+  const setup = AbortSignal.any([signal, AbortSignal.timeout(remaining())])
+  const verify = () => verifiedT3Runtime(undefined, true, { until, signal: setup })
+  const runtime = await verify()
+  if (!runtime) throw new ReaderSetupError(stage, !setup.aborted)
   const client = new Client({ name: 'nessie-computer', version: '1.0.0' })
-  const program = resolveDirectT3Executable(cli)
+  let program: string
   let issued: string | undefined
   let closing: Promise<void> | undefined
   const close = () => closing ??= (async () => {
@@ -61,45 +77,49 @@ export async function openT3Reader(cli: string, signal: AbortSignal): Promise<Re
     // on a stuck CLI or an inherited pipe. T3 expires the grant after a minute.
     const id = issued
     const revoke = id ? execute(program, ['auth', 'session', 'revoke', id],
-      { ...options, timeout: 1100 }) : undefined
+      { ...options, timeout: 1700 }) : undefined
     await Promise.race([
       Promise.allSettled([client.close(), revoke]),
-      delay(1300, undefined, { ref: false }),
+      delay(1800, undefined, { ref: false }),
     ])
     active.delete(close)
   })()
   try {
-    signal.throwIfAborted()
+    stage = 'issue'
+    program = resolveDirectT3Executable(cli)
     const { stdout } = await execute(program, [
       'auth', 'session', 'issue', '--subject', 'mcp-client', '--scope', 'orchestration:read',
       '--ttl', '1m', '--label', 'Nessie Computer reader', '--json',
-    ], { ...options, signal })
+    ], { ...options, signal: setup, timeout: remaining() })
     const response: unknown = JSON.parse(stdout)
     issued = issuedSession.parse(response).sessionId
     active.add(close)
     const auth = session.parse(response)
-    const live = await verifiedT3Runtime(undefined, true)
+    stage = 'verify'
+    const live = await verify()
     if (!live || live.pid !== runtime.pid || live.port !== runtime.port || live.environmentId !== runtime.environmentId
-      || signal.aborted) throw new SourceError('restricted')
+      || setup.aborted) throw new SourceError('restricted')
+    stage = 'connect'
     const transport = new StreamableHTTPClientTransport(new URL('/mcp', runtime.origin), {
       fetch: loopbackFetch(runtime.port, signal),
       requestInit: { headers: { authorization: 'Bearer ' + auth.token }, redirect: 'error' },
     })
-    await client.connect(transport, { timeout: 4000, signal })
+    await rpcSignal.run(setup, () => client.connect(transport, { timeout: remaining(), signal: setup }))
     const call: ReadTool = async (name, args, signal) => {
       signal.throwIfAborted()
+      const timeout = signal === setup ? remaining() : 8000
       const result = await rpcSignal.run(signal, () =>
-        client.callTool({ name, arguments: args }, undefined, { signal, timeout: 8000 }))
+        client.callTool({ name, arguments: args }, undefined, { signal, timeout }))
       if (result.isError) refusal(result.content)
       return result.structuredContent
     }
     const local = z.object({ environmentId: environment, label: z.unknown() })
-      .parse(await call('t3_environment_read', {}, signal))
+      .parse(await call('t3_environment_read', {}, setup))
     if (local.environmentId !== live.environmentId) throw new SourceError('restricted')
     const label = sourceLabel(local.environmentId, local.label)
     return { local: { environmentId: local.environmentId, label }, call, close }
   } catch {
     await close()
-    throw new T3CodeMcpError('t3_reader_unavailable', 'Unable to open the local T3 Code read-only connection.')
+    throw new ReaderSetupError(stage)
   }
 }

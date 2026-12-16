@@ -102,6 +102,8 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
       // An unconsumed matching head holds the offset back even when the
       // upstream fetch returned many more rows.
       return (!pending.has(id) && b.next !== undefined && b.next > (before.offset ?? 0))
+        || (!before.done && b.state === 'complete' && b.next === undefined && !pending.has(id))
+        || (b.stalled && !before.stalled)
         || (b.attempted && !before.attempted)
     })
     const idle = rotate && !size && !advanced ? scan.idle + 1 : 0
@@ -147,6 +149,7 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
         covered.set(entry.environmentId, report)
       }
     }
+    if (deadline && continues) result.reason = 'coverage_limit'
     if (deadline || (!more && !continues)) return { result }
     result.complete = false
     const positions = new Map<string, Position>()

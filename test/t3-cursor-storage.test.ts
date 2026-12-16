@@ -171,9 +171,52 @@ function child(t: TestContext, dir: string, code: string) {
   const proc = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code, dir],
     { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
   t.after(() => { if (proc.exitCode === null && !proc.signalCode) proc.kill() })
-  const ready = once(proc, 'message', { signal: AbortSignal.timeout(10000) })
-  return { proc, ready }
+  const message = async () => {
+    const cancel = new AbortController()
+    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(20000)])
+    const exited = () => new Error('Cursor writer exited before sending IPC (exit ' + (proc.exitCode ?? proc.signalCode) + ')')
+    if (proc.exitCode !== null || proc.signalCode) throw exited()
+    try {
+      return await Promise.race([
+        once(proc, 'message', { signal }),
+        once(proc, 'exit', { signal }).then(() => { throw exited() }),
+      ])
+    } finally { cancel.abort() }
+  }
+  return { proc, ready: message(), message }
 }
+
+test('writer exit before publication reports its status instead of waiting for IPC', async t => {
+  const { dir } = await storage(t)
+  const writer = child(t, dir, `
+    process.once('message', () => process.exit(7))
+    process.send('ready')
+  `)
+  await writer.ready
+  const result = writer.message()
+  writer.proc.send('go')
+  await assert.rejects(result, /exit 7/u)
+})
+
+test('publication survives a 2.1 second lock hold and stages before acquisition', async t => {
+  const { dir, save, load } = await storage(t)
+  await save()
+  const busy = new DatabaseSync(join(dir, 'pages.lock'))
+  busy.exec('BEGIN IMMEDIATE')
+  let timer: NodeJS.Timeout | undefined
+  let holding = true
+  interceptWrites(t, path => {
+    if (path.includes('.page.')) timer = setTimeout(() => { busy.close(); holding = false }, 2100)
+  })
+  try {
+    const handle = await save()
+    assert.ok(timer && !holding)
+    assert.equal((await load(handle)).local, 'local')
+  } finally {
+    clearTimeout(timer)
+    if (holding) busy.close()
+  }
+})
 
 test('simultaneous processes publishing after 127 stored pages cannot exceed the cap', async t => {
   const { dir } = await storage(t)
@@ -190,7 +233,7 @@ test('simultaneous processes publishing after 127 stored pages cannot exceed the
     process.disconnect()
   `))
   await Promise.all(writers.map(w => w.ready))
-  const results = writers.map(w => once(w.proc, 'message', { signal: AbortSignal.timeout(10000) }))
+  const results = writers.map(w => w.message())
   for (const writer of writers) writer.proc.send('go')
   const handles = await Promise.all(results)
   assert.equal((await pages(dir)).length, 128)

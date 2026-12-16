@@ -8,6 +8,7 @@ import { callT3CodeMcpTool } from '../src/t3-code-mcp.js'
 import { linkedPage } from '../src/t3-linked-sources.js'
 import { windowsOwnsPorts } from '../src/t3-local-source.js'
 import { resume } from '../src/t3-session-cursor.js'
+import { sessionPage, type Batch } from '../src/t3-session-page.js'
 import { fixture, item, link, type Page } from './t3-session-fixture.js'
 
 const query = { tool: 't3_list_sessions', section: 'all', environmentId: 'all' }
@@ -294,7 +295,8 @@ test('seven shortened rounds rotate slow peers and stop after three without prog
     if (i === 0) assert.ok(!calls.includes('healthy'))
     if (i === 1) assert.ok(calls.includes('healthy'))
     if (!page.nextCursor) {
-      assert.equal(i, 2)
+      // Round one completed the empty local source. Three idle rounds follow.
+      assert.equal(i, 3)
       assert.equal(page.complete, false)
       assert.equal(page.reason, 'deadline')
       for (const source of page.coverage.slice(1)) {
@@ -388,4 +390,62 @@ test('a relink after retirement cannot replay already emitted source-qualified r
   const refs = [...first.rows, ...second.rows, ...last.rows].map(r => r.ref)
   assert.equal(refs.length, 6)
   assert.equal(new Set(refs).size, 6)
+})
+
+test('reader setup and a full source slot leave time for cursor publication', async t => {
+  const tick = fixtureClock(t)
+  const { reader, f } = fixture()
+  const start = Date.now()
+  let publication = 0
+  reader.call = (name, args) => args.environmentId === 'one' ? new Promise<never>(() => {}) : f.call(name, args)
+  const result = await tick(callT3CodeMcpTool({
+    name: query.tool, args: { environmentId: 'all', limit: 1 },
+    openReader: async (_cli, _signal, until) => {
+      assert.equal(until, start + 13000)
+      await new Promise(resolve => setTimeout(resolve, 13000))
+      return reader
+    },
+    cursorKey: async () => {
+      publication = Date.now() - start
+      await new Promise(resolve => setTimeout(resolve, 3400))
+      return key()
+    },
+  }), [13000, 6500, 3400])
+  assert.equal(publication, 19500)
+  assert.ok(result.nextCursor)
+})
+
+const waiting = (environmentId: string): Batch => ({
+  source: { environmentId, label: 'Waiting' }, rows: [], state: 'unreachable', waiting: true,
+})
+
+async function afterTwoIdleRounds() {
+  const initial = await resume(query, undefined, key)
+  const saved = await initial.encode('local', new Map(), new Map(), { idle: 2 })
+  return resume(query, saved.inline, key)
+}
+
+for (const state of ['complete', 'stalled'] as const) {
+  test('zero matches on a newly ' + state + ' source reset the idle counter once', async () => {
+    const local: Batch = { source: { environmentId: 'local', label: 'Local' }, rows: [],
+      state: state === 'complete' ? 'complete' : 'partial', stalled: state === 'stalled' }
+    const batches = [local, waiting('peer')]
+    const page = await sessionPage(query, await afterTwoIdleRounds(), 'local', batches, 1)
+    assert.ok(page.nextCursor)
+    const scan = await resume(query, page.nextCursor, key)
+    assert.equal(scan.idle, 0)
+    const next = await sessionPage(query, scan, 'local', batches, 1)
+    assert.equal((await resume(query, next.nextCursor, key)).idle, 1)
+  })
+}
+
+test('deadline with pending coverage marks the unreported tail explicitly', async () => {
+  const batches = Array.from({ length: 128 }, (_, i) => waiting('pending-' + i))
+  const page = await sessionPage(query, await afterTwoIdleRounds(), 'local', batches, 1)
+  assert.ok(page.coverage.length > 0 && page.coverage.length < batches.length)
+  assert.equal(page.complete, false)
+  assert.equal(page.reason, 'coverage_limit')
+  assert.equal(page.nextCursor, null)
+  assert.ok(page.coverage.every(entry => entry.reason === 'deadline'))
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 10000)
 })

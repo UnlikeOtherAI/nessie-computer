@@ -6,9 +6,14 @@ import { promisify } from 'node:util'
 type Runtime = { pid: number; port: number }
 const database = 'statev2.sqlite'
 const files = ['server-runtime.json', 'environment-id', database, database + '-wal', database + '-shm']
-const run = async (program: string, args: string[]) => (await promisify(execFile)(program, args, {
-  windowsHide: true, timeout: 4000, maxBuffer: 128 * 1024, encoding: 'utf8',
-})).stdout.trim()
+export type VerifyBudget = { until: number; signal: AbortSignal }
+const run = async (program: string, args: string[], budget?: VerifyBudget) => {
+  const timeout = budget ? budget.until - Date.now() : 4000
+  if (timeout <= 0) throw new Error('T3 verification deadline reached')
+  return (await promisify(execFile)(program, args, {
+    windowsHide: true, timeout, signal: budget?.signal, maxBuffer: 128 * 1024, encoding: 'utf8',
+  })).stdout.trim()
+}
 
 const ownedPaths = async (directory: string) => {
   const canonical = await realpath(directory)
@@ -81,17 +86,19 @@ const linuxOwnsPorts = async ({ pid, port }: Runtime, bearer: boolean) => {
 }
 
 /** Match the published port to the current user's server, not any listener. */
-export const verifyT3LocalSource = async (directory: string, runtime: Runtime, bearer = false) => {
+export const verifyT3LocalSource = async (directory: string, runtime: Runtime, bearer = false,
+  budget?: VerifyBudget) => {
   const paths = await ownedPaths(directory)
   if (!paths) return false
-  if (process.platform === 'win32') return windowsOwnsPorts(runtime, paths, bearer)
+  const execute = (program: string, args: string[]) => run(program, args, budget)
+  if (process.platform === 'win32') return windowsOwnsPorts(runtime, paths, bearer, execute)
   if (!process.getuid || (process.platform !== 'linux' && process.platform !== 'darwin')) return false
-  const processInfo = await run('/bin/ps', ['-p', String(runtime.pid), '-o', 'uid=', '-o', 'comm='])
+  const processInfo = await execute('/bin/ps', ['-p', String(runtime.pid), '-o', 'uid=', '-o', 'comm='])
   const match = /^(\d+)\s+(.+)$/u.exec(processInfo)
   if (!match || Number(match[1]) !== process.getuid()
     || !/^(?:t3|t3code|t3-code|node|nodejs|bun|T3 Code(?: Helper)?)$/iu.test(basename(match[2]!))) return false
   if (process.platform === 'linux') return linuxOwnsPorts(runtime, bearer)
-  const sockets = await run('/usr/sbin/lsof',
+  const sockets = await execute('/usr/sbin/lsof',
     ['-nP', '-a', '-p', String(runtime.pid), '-iTCP:' + runtime.port, '-sTCP:LISTEN', '-Fn'])
   return sockets.split('\n').some(line =>
     line === 'n127.0.0.1:' + runtime.port || (!bearer && (line === 'n*:' + runtime.port

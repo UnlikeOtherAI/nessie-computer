@@ -76,10 +76,13 @@ again if its state changes, including `restricted` after unlinking. Follow
 every non-null cursor, including on empty pages. A computer that ran out
 of time before it got a full slot keeps priority over earlier timeouts.
 The adapter rotates these computers on subsequent pages. A fast failure
-is `unreachable`. After three consecutive rounds without progress, the
-adapter ends the scan with a null cursor and marks computers still waiting
-for a full slot `partial` with `reason: "deadline"`. Retry those computers
-separately.
+is `unreachable`. A computer that finishes or stalls for the first time
+counts as progress even if it had no matches. After three consecutive
+rounds without progress, the adapter ends the scan with a null cursor.
+Computers still waiting for a full slot are `partial` with
+`reason: "deadline"`. If the final page cannot fit all remaining
+coverage, the overall reason is `coverage_limit`.
+Retry those computers separately.
 
 The cursor remembers emitted IDs by fingerprint. Each native thread or
 project page must overlap at the exact saved offset. Before completing a
@@ -111,10 +114,13 @@ handle points to encrypted positions and fingerprints stored alongside
 `~/.local/state/nessie-t3-reader/cursor.key` in an owner-private directory.
 The adapter keeps up to 128 such files of up to 512 KiB each, pruning
 expired and older files when writing another. A local SQLite writer lock
-serializes pruning and publication across processes. The adapter checks
-the lock file's ownership and permissions before opening it. Cancelling
-a pending write leaves the stored pages intact. The lock stores no session
-data. The continuation files contain no messages, titles or credentials.
+serializes pruning and publication across processes. The adapter prepares
+the encrypted file and eviction plan first. It checks lock ownership and
+permissions before opening the lock and rechecks page names under the lock.
+If another writer published a page, the adapter releases the lock to
+replan. Cancelling a pending write leaves the stored pages intact. The
+lock stores no session data. The continuation files contain no messages,
+titles or credentials.
 An evicted handle returns `invalid_arguments`. A corrupt key or inaccessible
 directory returns `t3_cursor_storage_unavailable`. Removing the key
 invalidates existing cursors.
@@ -154,13 +160,18 @@ Check the thread before retrying to avoid duplicating a write.
 
 The adapter checks up to three computers concurrently and allows 6.5 seconds
 per source. It reads up to five native thread pages, or seven when a saved
-boundary moved, plus a one-row head check. It reserves cleanup time within a
-25-second call budget. It limits JSON text to both 10,000 UTF-16 code units
-and 10,000 UTF-8 bytes to leave room for quoting in the 12,000-character
-worker presentation. The serialized MCP result stays below 48 KiB within
-the 65,536-byte allowance. A cancelled request closes its own HTTP connection
-before another source can use its slot. On shutdown the adapter allows 1.5
-seconds to revoke its temporary sessions. T3's expiry covers a failed cleanup.
+boundary moved, plus a one-row head check. Within 25 seconds, the adapter
+reserves 3.5 seconds for cursor publication and 2 seconds for cleanup.
+Both ownership checks, session issuance and connection share a setup
+deadline of 13 seconds. A setup failure identifies the stage as `verify`,
+`issue` or `connect` without forwarding CLI output. The adapter limits
+JSON text to both 10,000 UTF-16 code units and 10,000 UTF-8 bytes to leave
+room for quoting in the 12,000-character worker presentation. The serialized
+MCP result stays below 48 KiB within the 65,536-byte allowance.
+A cancelled request closes its own HTTP connection
+before another source can use its slot. Revocation can take up to 1.7 seconds.
+The adapter waits at most 1.8 seconds for cleanup within the daemon's
+two-second shutdown grace period. T3's one-minute expiry covers a failed revoke.
 
 **Known worker limitation.** The Nessie worker scans serialized tool
 output for secrets. A URL and an email address in separate fields or on
