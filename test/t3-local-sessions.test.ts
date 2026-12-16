@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { T3SessionsReportSchema } from '@nessie/executor-protocol'
 import { readLocalT3Sessions } from '../src/t3-local-sessions.js'
+import { readT3SessionDatabase } from '../src/t3-session-reader.js'
 import { createT3SessionSampler } from '../src/t3-session-sampler.js'
 
 const environmentId = '84c37ca7-90fe-4d15-b59c-32f9bad72e88'
@@ -26,9 +27,10 @@ test('only current top-level sessions of a live local server are listed', async 
   const { port } = address
   await writeFile(join(directory, 'server-runtime.json'), JSON.stringify({
     version: 1, pid: process.pid, port, origin: `http://127.0.0.1:${port}`,
-  }))
-  await writeFile(join(directory, 'environment-id'), environmentId)
-  const db = new DatabaseSync(join(directory, 'statev2.sqlite'))
+  }), { mode: 0o600 })
+  await writeFile(join(directory, 'environment-id'), environmentId, { mode: 0o600 })
+  const database = join(directory, 'statev2.sqlite')
+  const db = new DatabaseSync(database)
   db.exec(`
     CREATE TABLE projection_projects(project_id, archived_at, deleted_at);
     INSERT INTO projection_projects VALUES ('a',NULL,NULL),('b','archived',NULL);
@@ -40,11 +42,15 @@ test('only current top-level sessions of a live local server are listed', async 
       ('gone','a','hidden','2026-01-01',NULL,'deleted','{}'),
       ('old','a','hidden','2026-01-01','archived',NULL,'{}');
     CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status);
-    INSERT INTO orchestration_v2_projection_runs VALUES ('top',1,'completed'),('top',2,'running');
+    INSERT INTO orchestration_v2_projection_runs VALUES
+      ('top',1,'completed'),('top',2,'running'),('child',1,'waiting');
   `)
   db.close()
+  await chmod(database, 0o600)
+  assert.deepEqual(await readT3SessionDatabase(database, true), { activeT3Sessions: 2, rows: [], more: false })
   assert.deepEqual(await readLocalT3Sessions(directory), { environmentId, more: false, rows: [
-    { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true },
+    { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true,
+      section: 'working', status: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
   ] })
   server.close()
   await once(server, 'close')
