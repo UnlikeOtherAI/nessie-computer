@@ -98,7 +98,7 @@ export async function t3CheckoutObservation(projectId: string, baseRef: string, 
     try {
       const { stdout } = await runGit('git', ['config', '--get', 'remote.origin.url'], options)
       const remote = stdout.trim()
-      const scp = /^(?:[\w.-]+@)?([\w.-]+):([\w./-]+)$/u.exec(remote)
+      const scp = /^(?:[\w.-]+@)?([\w.-]+):([\w.][\w./-]*)$/u.exec(remote)
       const url = scp ? new URL('ssh://' + scp[1] + '/' + scp[2]) : new URL(remote)
       if (!['https:', 'ssh:'].includes(url.protocol) || url.search || url.hash
         || url.host.toLowerCase() !== expected.host.toLowerCase()
