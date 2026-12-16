@@ -6,7 +6,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { ExecutorStandaloneT3AuthoritySchema, STANDALONE_T3_AUTHORITY_META,
-  STANDALONE_T3_BRIDGE_VERSION } from '@nessie/executor-protocol'
+  STANDALONE_T3_BASE_REF_MAX, STANDALONE_T3_BRIDGE_VERSION } from '@nessie/executor-protocol'
 import { z } from 'zod'
 import { readLocalT3Sessions } from './t3-local-sessions.js'
 import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3CheckoutProjects, t3LaunchObservation,
@@ -69,7 +69,7 @@ const tools = [
     description: 'Find checkouts for the approved repository, or check a specific T3 project and its Git base.',
     inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId'],
       properties: { ...projectScopeFields, t3ProjectId: { type: 'string', minLength: 1, maxLength: 200 },
-        baseRef: { type: 'string', minLength: 1, maxLength: 200 } } },
+        baseRef: { type: 'string', minLength: 1, maxLength: STANDALONE_T3_BASE_REF_MAX } } },
   },
   {
     name: 't3_thread_start',
@@ -90,7 +90,7 @@ const tools = [
         options: { type: 'object', maxProperties: 32,
           additionalProperties: { type: ['string', 'boolean'] },
           description: 'Exact option IDs and values advertised for the chosen model.' },
-        worktree: { type: 'string', minLength: 1, maxLength: 200 },
+        worktree: { type: 'string', minLength: 1, maxLength: STANDALONE_T3_BASE_REF_MAX },
         requires: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[a-z][a-z0-9.-]{0,39}$' },
           description: 'Required tool names checked on the Computer before launch.' },
       },
@@ -310,7 +310,7 @@ const scopedStart = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   provider: z.string().min(1).max(80).optional(), model: z.string().min(1).max(120).optional(),
   effort: z.string().min(1).max(64).optional(), options: requestedT3Options.optional(),
-  worktree: z.string().min(1).max(200).optional(),
+  worktree: z.string().min(1).max(STANDALONE_T3_BASE_REF_MAX).optional(),
   requires: z.array(z.string().regex(/^[a-z][a-z0-9.-]{0,39}$/u)).max(32).optional(),
 })
 
@@ -335,7 +335,7 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
   }
   let preflight = true
   try {
-    return await read(cli, run, async call => {
+    return await read(cli, run, async (call, keepRead) => {
       if (name === 'orchestrator_capabilities') return call('orchestrator_capabilities', {})
       const available = deps.toolAvailable ?? toolOnPath
       const git = await available('git')
@@ -368,8 +368,8 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
       const intent = receiptHash([authority.teamId, authority.projectId, authority.host, authority.repository, base,
         start.project, start.title ?? null, start.message, configured.provider, configured.model,
         Object.entries(selected).sort(), [...new Set(start.requires)].sort()])
-      let observation = unknownT3Observation
       const receipt = await launchT3Once({ key, intent, projectId: project, call, directory: deps.receiptDirectory,
+        observe: receipt => t3LaunchObservation(receipt, call), keepRead,
         reconcileOnly: authority.reconcileOnly,
         launch: async (branch, marker) => {
           const raw = await run(cli, ['thread', 'start', '--json', '--worktree', checkout.baseCommit!,
@@ -377,14 +377,11 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
             ...(start.provider ? ['--provider', start.provider] : []), ...(start.model ? ['--model', start.model] : []),
             ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
             '--', project, start.message])
-          // Observe only a fresh launch. Use evidence that arrives while its durable receipt is written.
-          void t3LaunchObservation(raw, call).then(value => { observation = value }, () => undefined)
           return raw
         } })
       return { threadId: receipt.threadId, runId: receipt.runId ?? null,
         branch: receipt.branch, baseRef: base, configured, observed: receipt.runId ? {
-          executedModel: receipt.executedModel ?? observation.executedModel,
-          effort: receipt.executedEffort ?? observation.effort,
+          executedModel: receipt.executedModel ?? 'unknown', effort: receipt.executedEffort ?? 'unknown',
         } : unknownT3Observation }
     })
   } catch (error) {

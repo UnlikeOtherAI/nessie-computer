@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { WithT3Read } from '../src/t3-code-catalog.js'
 import { callScopedT3Tool } from '../src/t3-code-mcp.js'
 import { receiptHash } from '../src/t3-code-receipts.js'
@@ -18,7 +19,8 @@ test('standalone T3 checks the approved repository, base and required executable
   const authority = { teamId, projectId, host: 'forge.example', repository: 'team/app', baseRef: 'origin/main' }
   const args = { projectId, project: 'local', t3ProjectId: 'local', message: 'Summarize the README',
     requestKey: randomUUID(), requires: ['dotnet'] }
-  let evidence: 'exact' | 'stalled' | 'failed' = 'exact', observationReads = 0
+  let evidence: 'exact' | 'stalled' | 'failed' | 'delayed' = 'exact', observationReads = 0
+  let finishObservation!: () => void
   const read: WithT3Read = (_cli, _run, handle) => handle(async (name, input) => {
     const project = { id: 'local', workspaceRoot: directory }
     if (name === 't3_project_list') return { projects: [project], nextCursor: null }
@@ -28,6 +30,7 @@ test('standalone T3 checks the approved repository, base and required executable
       observationReads++
       if (evidence === 'stalled') return new Promise(() => {})
       if (evidence === 'failed') throw new Error('Observation disconnected')
+      if (evidence === 'delayed') await new Promise<void>(resolve => { finishObservation = resolve })
       return { thread: { threadId: input.threadId }, recentRuns: [
         { runId: 'later', startedAt: new Date().toISOString(), executedModel: 'later-model', executedEffort: 'low' },
         { runId: 'started', startedAt: new Date().toISOString(), executedModel: 'executed', executedEffort: 'medium' },
@@ -55,6 +58,15 @@ test('standalone T3 checks the approved repository, base and required executable
   git('update-ref', 'refs/remotes/origin/main', 'HEAD')
   await assert.rejects(callScopedT3Tool('t3_thread_start', args, authority, deps), { code: 't3_repository_mismatch' })
   git('remote', 'set-url', 'origin', 'git@forge.example:Team/App.git')
+  git('update-ref', 'refs/remotes/origin/release+hotfix', 'HEAD')
+  const alternate = { ...authority, baseRef: 'origin/release+hotfix' }
+  assert.equal((await callScopedT3Tool('t3_project_checkout', args, alternate, deps) as {
+    repositoryCheckout: string }).repositoryCheckout, 'base_resolves')
+  for (const branch of ['-bad', 'a..b', 'a@{b', 'a\nb', 'a b', 'a~b', 'a^b', 'a:b', 'a?b', 'a*b', 'a[b',
+    'a\\b', 'a//b', 'a/', '.a/b', 'a.lock/b', 'a.', 'HEAD']) {
+    await assert.rejects(callScopedT3Tool('t3_project_checkout', args, { ...authority, baseRef: 'origin/' + branch }, deps),
+      { code: 't3_project_access_required' }, branch)
+  }
   const discovery = await callScopedT3Tool('t3_project_checkout', { projectId }, authority, deps)
   assert.deepEqual(discovery, { projects: [{ projectId: 'local', repositoryCheckout: 'base_resolves',
     baseRef: 'origin/main', baseCommit: git('rev-parse', 'HEAD').toString().trim() }],
@@ -83,10 +95,17 @@ test('standalone T3 checks the approved repository, base and required executable
   const withRun = { ...deps, run: async () => ({ threadId: 'active', runId: 'started' }) }
   const launch = async (request: typeof next) => (await callScopedT3Tool('t3_thread_start', request,
     authority, withRun) as { observed: unknown }).observed
-  assert.deepEqual(await launch(next), { executedModel: 'executed', effort: 'medium' })
-  const reads = observationReads
   const unknown = { executedModel: 'unknown', effort: 'unknown' }
+  evidence = 'delayed'
   assert.deepEqual(await launch(next), unknown)
+  finishObservation()
+  const saved = join(deps.receiptDirectory, receiptHash([teamId, next.requestKey]) + '.json')
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (JSON.parse(await readFile(saved, 'utf8')).receipt.executedModel === 'executed') break
+    await delay(10)
+  }
+  const reads = observationReads
+  assert.deepEqual(await launch(next), { executedModel: 'executed', effort: 'medium' })
   assert.equal(observationReads, reads)
   evidence = 'failed'
   assert.deepEqual(await launch({ ...next, requestKey: randomUUID() }), unknown)

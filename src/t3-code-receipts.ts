@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, rename, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { ownedFile, t3DataDir } from './t3-connect-discovery.js'
@@ -23,12 +23,29 @@ export class T3ReceiptError extends Error {
 const unconfirmed = () => new T3ReceiptError('t3_launch_unconfirmed',
   'T3 Code did not confirm this launch. Retry with the original key to reconcile it.')
 
+type Receipt = z.infer<typeof threadReceipt>
+type Observation = { executedModel: string; effort: string }
+
+async function writeReceipt(path: string, intent: string, receipt: () => Receipt & { branch: string }) {
+  const staging = path + '.' + randomUUID()
+  const file = await open(staging, 'wx', 0o600)
+  const confirmed = receipt()
+  try {
+    await file.writeFile(JSON.stringify({ intent, receipt: confirmed }))
+    await file.sync()
+  } finally { await file.close() }
+  await rename(staging, path)
+  return confirmed
+}
+
 export async function launchT3Once(input: {
   key: string; intent: string; projectId: string; call: ReadTool; directory?: string;
   reconcileOnly?: boolean; launch: (branch: string, marker: string) => Promise<unknown>
+  observe?: (receipt: Receipt) => Promise<Observation>; keepRead?: (work: Promise<unknown>) => void
 }) {
   const directory = input.directory ?? join(t3DataDir(), 'nessie-launches')
   const path = join(directory, input.key + '.json')
+  const recoveredPath = path + '.recovered'
   const branch = 'nessie/' + input.key.slice(0, 32)
   const marker = '[Nessie ' + input.key + ']'
   await mkdir(directory, { mode: 0o700, recursive: true })
@@ -55,6 +72,10 @@ export async function launchT3Once(input: {
       throw new T3ReceiptError('t3_launch_key_conflict', 'This launch key belongs to a different T3 request.')
     }
     if (row.data.receipt) return row.data.receipt
+    if (await ownedFile(recoveredPath)) {
+      const recovered = stored.safeParse(JSON.parse(await readFile(recoveredPath, 'utf8'))).data
+      if (recovered?.intent === input.intent && recovered.receipt) return recovered.receipt
+    }
   }
   let receipt
   if (claimed) {
@@ -71,10 +92,22 @@ export async function launchT3Once(input: {
     }
   }
   if (!receipt || receipt.projectId && receipt.projectId !== input.projectId) throw unconfirmed()
-  const staging = path + '.' + randomUUID()
-  const confirmed = { ...receipt, branch }
-  await writeFile(staging, JSON.stringify({ intent: input.intent, receipt: confirmed }),
-    { flag: 'wx', mode: 0o600, flush: true })
-  await rename(staging, path)
+  const original = receipt
+  // Recovery has no original run ID. Its separate fallback cannot overwrite the launch receipt.
+  if (!claimed) return writeReceipt(recoveredPath, input.intent, () => ({ ...original, branch }))
+  let observed: Observation | undefined
+  const observation = original.runId && input.observe?.(original).then(value => { observed = value }, () => undefined)
+  const withEvidence = () => ({ ...original, branch,
+    executedModel: original.executedModel ?? (observed?.executedModel !== 'unknown' ? observed?.executedModel : undefined),
+    executedEffort: original.executedEffort ?? (observed?.effort !== 'unknown' ? observed?.effort : undefined),
+  })
+  if (observation) input.keepRead?.(observation)
+  const confirmed = await writeReceipt(path, input.intent, withEvidence)
+  if (observation) void observation.then(async () => {
+    const updated = withEvidence()
+    if (updated.executedModel !== confirmed.executedModel || updated.executedEffort !== confirmed.executedEffort) {
+      await writeReceipt(path, input.intent, () => updated)
+    }
+  }).catch(() => undefined)
   return confirmed
 }

@@ -336,6 +336,6 @@ for explicit options, and a launch key. The Computer validates the catalogue,
 checkout, base and requested executables before starting T3 in an isolated
 worktree. Reuse the original key on the same Computer when a receipt is lost.
 The reply separates configured options from executed model and effort. The
-launch receipt includes evidence T3 confirms for the original run by the time
-the receipt is written. Missing evidence stays unknown, including on a recovered
+launch receipt includes evidence T3 confirms for the original run. Evidence
+that arrives after the reply is saved for the same launch key. Missing evidence stays unknown, including on a recovered
 receipt without the original run ID. Personal T3 projects and threads stay private.

@@ -50,7 +50,8 @@ type RunCli = (cli: string, args: string[]) => Promise<unknown>
 export type ReadTool = (name: 'orchestrator_capabilities' | 't3_project_read' | 't3_project_list'
   | 't3_thread_read' | 't3_thread_list',
   args: Record<string, unknown>) => Promise<unknown>
-export type WithT3Read = <T>(cli: string, run: RunCli, read: (call: ReadTool) => Promise<T>) => Promise<T>
+export type WithT3Read = <T>(cli: string, run: RunCli,
+  read: (call: ReadTool, keepRead?: (work: Promise<unknown>) => void) => Promise<T>) => Promise<T>
 const sessionSchema = z.object({
   token: z.string().min(1).max(4096), sessionId: id, subject: z.literal('mcp-client'),
   method: z.literal('bearer-access-token'), scopes: z.tuple([z.literal('orchestration:read')]),
@@ -69,16 +70,19 @@ export const withT3Read: WithT3Read = async (cli, run, read) => {
     requestInit: { redirect: 'error', headers: { Authorization: 'Bearer ' + token } },
   })
   const client = new Client({ name: 'nessie-computer-t3-read', version: '1.0.0' })
+  let pending: Promise<unknown> | undefined
   try {
     await client.connect(transport, { timeout: 5000 })
     return await read(async (name, args) => {
       const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 5000 })
       if (result.isError) throw new Error('T3 catalogue or run evidence is unavailable.')
       return result.structuredContent
-    })
+    }, work => { pending = work })
   } finally {
-    void client.close().catch(() => undefined)
-    void run(cli, ['auth', 'session', 'revoke', '--', sessionId]).catch(() => undefined)
+    void Promise.resolve(pending).catch(() => undefined).then(() => {
+      void client.close().catch(() => undefined)
+      void run(cli, ['auth', 'session', 'revoke', '--', sessionId]).catch(() => undefined)
+    })
   }
 }
 
