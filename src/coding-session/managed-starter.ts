@@ -35,7 +35,8 @@ export function managedStarter(input: {
   loaded: LoadedCodingSessionsConfig; rootSet: CodingRootSet; modelCatalog: ReturnType<typeof createCodingModelCatalog>
   readState: (paths: CodingSessionPaths) => Promise<CodingSessionState | undefined>
   requireReviewedConfig: () => void
-  ensureHost: (paths: CodingSessionPaths, id: string, fresh: boolean, effect?: SessionEffectAuthority) => Promise<unknown>
+  ensureHost: (paths: CodingSessionPaths, id: string, fresh: boolean,
+    effect?: SessionEffectAuthority) => Promise<unknown>
   replayed: (id: string, owner: string) => Promise<CommandRecord | undefined>
   briefStatus: (paths: CodingSessionPaths) => Promise<Record<string, unknown>>
 }) {
@@ -56,7 +57,8 @@ export function managedStarter(input: {
     try {
       isolation = ticketIsolation(loaded, root.name, path, agent, args.ticketIsolation)
     } catch { return invalidArguments('Invalid coding root.') }
-    const target = { isolation, rootName: root.name, path, title, prompt, ...(selectionReason ? { selectionReason } : {}) }
+    const target = { isolation, rootName: root.name, path, title, prompt,
+      ...(selectionReason ? { selectionReason } : {}) }
     if (isolation) return { ...target, ...startChoice(agent, configured, args) }
     if (configured.accountProfiles) {
       const choice = await startProfileChoice(agent, loaded, configured, args)

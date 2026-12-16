@@ -26,7 +26,9 @@ including local proxies. Disable swap or use encrypted swap and disable core dum
 
 Use an ordinary clone with exactly one origin, in HTTPS form ending in .git for a token or
 git@host:owner/repo.git for SSH. Custom Git config, helpers, URL rewriting and includes
-are refused. HOME, model and Git configuration are temporary. Interruptions that destroy
+are refused. Check out the exact `nessie/<ticket>/<work>` branch before starting. The
+launcher checks the symbolic ref inside the namespace before Codex receives access.
+HOME, model and Git configuration are temporary. Interruptions that destroy
 the provider process also discard its local history. Close that session before restarting.
 Remote permissions must restrict the credential to this repository and the issued branch.
 No local Git setting can establish those permissions. A process with a token can read it.

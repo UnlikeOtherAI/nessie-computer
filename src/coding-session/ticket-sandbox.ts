@@ -15,6 +15,7 @@ const profile = z.object({
   repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/u).refine(v => !v.split('/').some(p => p === '.' || p === '..')),
   repositoryId: z.string().regex(/^[1-9]\d*$/u),
   kind: z.enum(['github', 'forgejo', 'ssh']), login: atom,
+  branch: z.string().regex(/^nessie\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/u),
   box: z.object({ epk: z.string(), iv: z.string(), tag: z.string(), data: z.string().max(32768) }).strict(),
 }).strict()
 export type TicketIsolation = z.infer<typeof profile>
@@ -54,6 +55,7 @@ const bootstrap = [
   'keys=$(git config --no-includes --file .git/config --name-only --list)',
   'command -v grep >/dev/null',
   'if printf "%s\\n" "$keys" | grep -Eiv "^(core\\.(repositoryformatversion|filemode|bare|logallrefupdates)|remote\\.origin\\.(url|fetch)|branch\\..+\\.(remote|merge))$" >/dev/null; then exit 125; fi',
+  'test "$(git symbolic-ref HEAD)" = "refs/heads/$NESSIE_BRANCH" || exit 125',
   'git config --global credential.helper ""',
   'git config --global credential.useHttpPath true',
   'git config --global core.hooksPath /dev/null',
@@ -84,7 +86,7 @@ export function sandboxLaunch(folder: string, route: TicketIsolation, credential
       ? '/usr/bin/ssh -F /dev/null -i /run/deploy -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes'
       : '/bin/false',
     NESSIE_REMOTE: route.kind === 'ssh' ? 'git@' + route.host + ':' + route.repository + '.git' : 'https://' + remote,
-    NESSIE_LOGIN: route.login, NESSIE_MODEL_KEY: modelKey,
+    NESSIE_BRANCH: route.branch, NESSIE_LOGIN: route.login, NESSIE_MODEL_KEY: modelKey,
     [route.kind === 'ssh' ? 'NESSIE_KEY' : route.kind === 'github' ? 'GH_TOKEN' : 'FJ_TOKEN']: credential,
   }
   const command = ['/usr/bin/bwrap', '--die-with-parent', '--new-session', '--unshare-all', '--unshare-user', '--share-net',
@@ -103,10 +105,10 @@ export async function openTicketSandbox(loaded: LoadedCodingSessionsConfig, fold
   if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) return refused()
   const privateKey = createPrivateKey(await readFile(keyFile))
   const key = answerKeyFromPair({ privateKey, publicKey: createPublicKey(privateKey) })
-  const { box, ...binding } = route
+  const { box, branch, ...binding } = route
   const content = key.open(box, 'ticket-git-v1:' + JSON.stringify(binding))
   if (!content?.secret) return refused()
   const secret = z.object({ git: z.string(), model: z.string() }).strict().safeParse(JSON.parse(content.secret))
   if (!secret.success) return refused()
-  return sandboxLaunch(folder, route, secret.data.git, secret.data.model)
+  return sandboxLaunch(folder, { ...binding, branch, box }, secret.data.git, secret.data.model)
 }

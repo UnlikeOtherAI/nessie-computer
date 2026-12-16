@@ -23,7 +23,8 @@ const target = { revision, projectId: randomUUID(), machineId: randomUUID(), env
 const keys = generateKeyPairSync('x25519')
 const credential = 'example_client_a_value'
 const model = 'example_model_value'
-const route = { ...target, box: sealAnswer(keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+const route = { ...target, branch: 'nessie/' + randomUUID() + '/' + randomUUID(),
+  box: sealAnswer(keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
   'ticket-git-v1:' + JSON.stringify(target), { secret: JSON.stringify({ git: credential, model }) }) }
 
 test('stock roots keep the original path. Isolated roots never downgrade', () => {
@@ -94,6 +95,9 @@ test('kernel blocks the sibling, checkout, signing keys and symlink reads', { sk
     const folder = join(parent, revision)
     await mkdir(join(folder, '.git'), { recursive: true })
     await writeFile(join(folder, '.git/config'), '[remote "origin"]\nurl=https://github.com/acme/client.git\n')
+    await mkdir(join(folder, '.git/objects'))
+    await mkdir(join(folder, '.git/refs'))
+    await writeFile(join(folder, '.git/HEAD'), 'ref: refs/heads/' + route.branch + '\n')
     const forbidden = ['client-b', 'Nessie', '.config/unlikeotherai', '.ssh', '.config/gh']
     for (const dir of forbidden) {
       await mkdir(join(parent, dir), { recursive: true })
@@ -107,6 +111,9 @@ test('kernel blocks the sibling, checkout, signing keys and symlink reads', { sk
       'test "$(pwd)" = /work',
       'test -z "$(git config --get-all credential.helper)"',
       'test "$(git config --get credential.useHttpPath)" = true',
+      'creds=$(printf "url=%s\\n\\n" "$NESSIE_REMOTE" | git credential fill)',
+      'test "$(printf "%s\\n" "$creds" | grep "^password=")" = "password=$GH_TOKEN"',
+      'if printf "url=https://github.com/other/repo.git\\n\\n" | git credential fill >/dev/null 2>&1; then exit 1; fi',
       'test ! -r link',
       'for p do test ! -r "$p"; done',
       'test -n "$GH_TOKEN" && ! grep -Fq "$GH_TOKEN" "$GIT_CONFIG_GLOBAL"',
@@ -115,5 +122,12 @@ test('kernel blocks the sibling, checkout, signing keys and symlink reads', { sk
     const result = spawnSync(command[0]!, command.slice(1), { env, encoding: 'utf8', timeout: 3000 })
     assert.equal(result.status, 0)
     assert.equal(result.stdout, 'ok\n')
+    for (const patch of [{ NESSIE_BRANCH: 'main' }, { NESSIE_REMOTE: 'https://github.com/other/repo.git' }]) {
+      const denied = spawnSync(command[0]!, command.slice(1), { env: { ...env, ...patch }, timeout: 1000 })
+      assert.equal(denied.status, 125)
+    }
+    await writeFile(join(folder, '.git/config'), '[remote "origin"]\nurl=' + env.NESSIE_REMOTE +
+      '\n[credential]\nhelper=store\n')
+    assert.equal(spawnSync(command[0]!, command.slice(1), { env, timeout: 1000 }).status, 125)
   } finally { await rm(parent, { recursive: true, force: true }) }
 })
