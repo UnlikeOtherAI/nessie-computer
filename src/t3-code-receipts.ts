@@ -72,7 +72,11 @@ export async function launchT3Once(input: {
       throw new T3ReceiptError('t3_launch_key_conflict', 'This launch key belongs to a different T3 request.')
     }
     if (row.data.receipt) return row.data.receipt
-    if (await ownedFile(recoveredPath)) {
+    const hasRecovery = await ownedFile(recoveredPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false
+      throw error
+    })
+    if (hasRecovery) {
       const recovered = stored.safeParse(JSON.parse(await readFile(recoveredPath, 'utf8'))).data
       if (recovered?.intent === input.intent && recovered.receipt) return recovered.receipt
     }
