@@ -150,3 +150,29 @@ test('one cadence owns quiet heartbeats and switches to five-second uploads only
   now = 45_000; cadence.tick()
   assert.equal(heartbeats, 4)
 })
+
+test('an older replica can refuse Dev telemetry without losing the ordinary signed heartbeat', async () => {
+  const { ExecutorApiError } = await import('../src/api-client.js')
+  const keys = generateKeyPairSync('ed25519')
+  const state = { executorId: randomUUID(), apiBaseUrl: 'http://fixture.test', connectionEpoch: '1',
+    machinePrivateKey: keys.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url'),
+  } as ExecutorLocalState
+  const now = Date.now()
+  const sent: unknown[] = []
+  await heartbeatExecutor(state, undefined, undefined, undefined, {
+    heartbeat: async (_url, input) => {
+      const { signature, ...payload } = input
+      assert.ok(verify(null, Buffer.from(canonicalExecutorPayload('nessie.executor.daemon.heartbeat.v1', payload)),
+        keys.publicKey, Buffer.from(signature, 'base64url')))
+      const sample = (input as { monitor?: ExecutorMonitorSnapshot }).monitor
+      sent.push(sample?.dev)
+      if (sample?.dev) throw new ExecutorApiError('Unrecognized key in monitor.', { status: 400,
+        code: 'VALIDATION_ERROR', details: { fieldErrors: { monitor: ["Unrecognized key(s) in object: 'dev'"] } } })
+      return { connectionEpoch: '1', status: 'online' }
+    },
+  }, undefined, { ...sampleAt(now), subscriptions: [],
+    dev: { capturedAt: new Date(now).toISOString(), activeT3Sessions: 1, toolchain: { git: 'available' } } })
+  assert.equal(sent.length, 2)
+  assert.ok(sent[0])
+  assert.equal(sent[1], undefined)
+})

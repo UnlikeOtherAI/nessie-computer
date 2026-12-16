@@ -59,9 +59,10 @@ const tools = [
   },
   {
     name: 't3_project_checkout',
-    description: 'Check whether T3 Code detects a Git checkout for this local project ID.',
+    description: 'Check a local T3 Code project and resolve a Git base ref without creating a worktree.',
     inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId'],
-      properties: { projectId: { type: 'string', minLength: 1, maxLength: 200 } } },
+      properties: { projectId: { type: 'string', minLength: 1, maxLength: 200 },
+        baseRef: { type: 'string', minLength: 1, maxLength: 200 } } },
   },
   {
     name: 't3_thread_start',
@@ -191,9 +192,10 @@ export const callT3CodeMcpTool = async (input: {
   if (input.name === 'orchestrator_capabilities' || input.name === 't3_project_checkout') {
     const projectId = input.name === 't3_project_checkout'
       ? nonEmptyString(input.args.projectId, 200, 'projectId') : null
+    const baseRef = input.args.baseRef === undefined ? 'HEAD' : nonEmptyString(input.args.baseRef, 200, 'baseRef')
     try {
       return await read(cli, run, call => projectId
-        ? t3CheckoutObservation(projectId, call) : call('orchestrator_capabilities', {}))
+        ? t3CheckoutObservation(projectId, baseRef, call) : call('orchestrator_capabilities', {}))
     } catch {
       throw new T3CodeMcpError('t3_catalog_unavailable', 'T3 Code did not provide live setup data. Check or update T3 Code.')
     }

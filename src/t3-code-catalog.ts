@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process'
+import { isAbsolute } from 'node:path'
+import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { z } from 'zod'
@@ -45,7 +48,10 @@ export function resolveT3Options(raw: unknown, instanceId: string, modelId: stri
 type RunCli = (cli: string, args: string[]) => Promise<unknown>
 type ReadTool = (name: 'orchestrator_capabilities' | 't3_project_read' | 't3_thread_read', args: Record<string, unknown>) => Promise<unknown>
 export type WithT3Read = <T>(cli: string, run: RunCli, read: (call: ReadTool) => Promise<T>) => Promise<T>
-const sessionSchema = z.object({ token: z.string().min(1).max(4096), sessionId: id })
+const sessionSchema = z.object({
+  token: z.string().min(1).max(4096), sessionId: id, subject: z.literal('mcp-client'),
+  method: z.literal('bearer-access-token'), scopes: z.tuple([z.literal('orchestration:read')]),
+})
 
 export const withT3Read: WithT3Read = async (cli, run, read) => {
   const directory = t3DataDir()
@@ -73,14 +79,26 @@ export const withT3Read: WithT3Read = async (cli, run, read) => {
   }
 }
 
-const t3Project = z.object({ id, repositoryIdentity: z.object({
-  locator: z.object({ source: z.literal('git-remote') }),
-}).nullish() })
+const t3Project = z.object({ id, workspaceRoot: z.string().max(4096).refine(isAbsolute) })
+const runGit = promisify(execFile)
 
-export async function t3CheckoutObservation(projectId: string, call: ReadTool) {
+export async function t3CheckoutObservation(projectId: string, baseRef: string, call: ReadTool) {
   const result = t3Project.safeParse(await call('t3_project_read', { projectId }))
-  return { projectId, repositoryCheckout: result.success && result.data.id === projectId
-    && result.data.repositoryIdentity ? 'git_detected' : 'unknown' }
+  if (!result.success || result.data.id !== projectId) return { projectId, repositoryCheckout: 'unknown' }
+  const options = { cwd: result.data.workspaceRoot, timeout: 5000, maxBuffer: 4096, windowsHide: true }
+  try {
+    const { stdout } = await runGit('git', ['rev-parse', '--is-inside-work-tree'], options)
+    if (stdout.trim() !== 'true') return { projectId, repositoryCheckout: 'checkout_required' }
+  } catch {
+    return { projectId, repositoryCheckout: 'unknown' }
+  }
+  try {
+    await runGit('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseRef + '^{commit}'], options)
+    return { projectId, repositoryCheckout: 'base_resolves', baseRef }
+  } catch (error) {
+    return { projectId, baseRef, repositoryCheckout: (error as { code?: unknown }).code === 1
+      ? 'base_unavailable' : 'unknown' }
+  }
 }
 
 export const unknownT3Observation = { executedModel: 'unknown', effort: 'unknown' }

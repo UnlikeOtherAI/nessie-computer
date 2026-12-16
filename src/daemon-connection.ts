@@ -97,18 +97,24 @@ export const heartbeatExecutor = async (
   imessage?: IMessageHeartbeat,
   t3?: T3ConnectHeartbeat,
 ): Promise<unknown> => {
-  const report = ownerPause?.paused === true
-  try {
-    return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, monitor,
-      onMonitorRequest, imessage, t3)
-  } catch (error) {
-    if (!report || !ownerPausedFieldRefused(error)) throw error
-    // An older Nessie parses the heartbeat strictly and refuses the field it
-    // does not know. The team stays paused here, where it is enforced; only
-    // what Nessie hears changes, so the heartbeat goes again without it.
-    ownerPause?.refused()
-    return sendHeartbeat(state, false, localMcp, onExistingSessionAccess, folderSync, api, updates, monitor,
-      onMonitorRequest, imessage, t3)
+  let report = ownerPause?.paused === true
+  let sample = monitor
+  for (;;) {
+    try {
+      return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, sample,
+        onMonitorRequest, imessage, t3)
+    } catch (error) {
+      // During a rolling update the next heartbeat may hit an older replica.
+      // Only a strict unknown-field refusal is safe to retry with that field omitted.
+      const omitPause = report && ownerPausedFieldRefused(error)
+      const omitDev = Boolean(sample?.dev && devMonitorFieldRefused(error))
+      if (!omitPause && !omitDev) throw error
+      if (omitPause) { report = false; ownerPause?.refused() }
+      if (omitDev) {
+        sample = { ...sample! }
+        delete sample.dev
+      }
+    }
   }
 }
 
@@ -135,6 +141,14 @@ export type OwnerPauseReport = { paused: boolean; refused: () => void }
 export const ownerPausedFieldRefused = (error: unknown): boolean => error instanceof ExecutorApiError
   && error.status === 400 && error.code === 'VALIDATION_ERROR'
   && `${error.message} ${JSON.stringify(error.details ?? null)}`.includes('ownerPaused')
+
+const devMonitorFieldRefused = (error: unknown): boolean => {
+  if (!(error instanceof ExecutorApiError) || error.code !== 'VALIDATION_ERROR' || error.status !== 400) return false
+  const details = error.details as { fieldErrors?: { monitor?: unknown } } | undefined
+  const issues = details?.fieldErrors?.monitor
+  return Array.isArray(issues) && issues.some(message => typeof message === 'string'
+    && message.startsWith('Unrecognized key') && (message.includes("'dev'") || message.includes('"dev"')))
+}
 
 const sendHeartbeat = async (
   state: ExecutorLocalState,

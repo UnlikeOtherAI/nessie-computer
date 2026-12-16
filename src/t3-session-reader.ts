@@ -53,6 +53,7 @@ const parseIcon = raw => {
   } catch {}
   return null
 }
+const read = () => {
 try {
   const db = new DatabaseSync(workerData.file, { readOnly: true, allowExtension: false })
   try {
@@ -201,6 +202,8 @@ try {
   const primary = error.errcode & 0xff
   parentPort.postMessage(primary === 5 || primary === 6 ? 'busy' : undefined)
 }
+}
+read()
 `
 
 export const readT3SessionDatabase = async (file: string, capacityOnly = false): Promise<T3SessionRead> => {
