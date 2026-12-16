@@ -48,8 +48,8 @@ control from the command line.
 Programs run under your account, so a program you allow can open any file you
 can. Allow programs you trust. [How access works](https://github.com/UnlikeOtherAI/nessie-computer/blob/main/docs/wiki/What-agents-can-use.md)
 
-If you allow T3 Code under **Programs** and discovery under **Local apps**,
-Nessie Computer can suggest the address of a running T3 Connect tunnel when
+If you allow T3 Code under **Programs** and **Local apps** (all installed apps,
+or `t3-code` on your list), Nessie Computer can suggest the address of a running T3 Connect tunnel when
 you connect T3 Code. It shares only the public hostname with your private
 pairing. Pausing the computer or blocking T3 stops discovery. You still approve
 the connection in T3 Code.
@@ -67,7 +67,9 @@ read-only mode. It shares titles, identifiers, activity and update times with
 your private pairing. You don't need a tunnel or another sign-in. This list
 omits messages. Turning the switch off deletes the list from Nessie. On Windows,
 use a connection from the Nessie Computer tray. The Windows service runs
-under a separate account and cannot read your profile.
+under a separate account and cannot read your profile. T3 Code must also run
+without administrator rights: Nessie Computer can't confirm who owns an
+elevated T3 Code, so it shows no sessions and suggests no address for it.
 
 ## Everyday tasks
 

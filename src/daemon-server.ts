@@ -24,7 +24,7 @@ import { createDaemonLiveApply } from './daemon-live-apply.js'
 import { createDaemonLiveState } from './daemon-live-state.js'
 import { watchLocalFiles } from './daemon-local-watch.js'
 import { createDaemonOwnerPause } from './daemon-owner-pause.js'
-import { createT3ConnectHeartbeat } from './t3-connect-heartbeat.js'
+import { createT3ConnectHeartbeat, ownerNamedApps } from './t3-connect-heartbeat.js'
 import { createDaemonIMessage } from './imessage/imessage-daemon.js'
 import { createDaemonToolbox } from './daemon-tools.js'
 import { stopKelpieDescribes } from './kelpie-detect.js'
@@ -209,7 +209,7 @@ export const serveExecutor = async (
           }, pause.report(live.current.connectionEpoch), imessage.heartbeat(),
           t3Connect(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
             live.commandRules, localMcpPolicyOf(live.current),
-            (live.current.mcpServers ?? []).filter(server => server.source === undefined).map(server => server.name)),
+            ownerNamedApps(live.current.mcpServers)),
         )
         if (!attempt.current()) return
         await reportConnecting(false)

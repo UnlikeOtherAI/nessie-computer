@@ -44,7 +44,8 @@ test('only current top-level sessions of a live local server are listed', async 
   `)
   db.close()
   assert.deepEqual(await readLocalT3Sessions(directory), { environmentId, more: false, rows: [
-    { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true },
+    { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true,
+      status: 'working', section: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
   ] })
   server.close()
   await once(server, 'close')

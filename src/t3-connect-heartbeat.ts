@@ -3,6 +3,7 @@ import type { LocalMcpPolicy } from './mcp-policy.js'
 import type { T3SessionsReport } from '@nessie/executor-protocol'
 import { createT3SessionSampler } from './t3-session-sampler.js'
 import { discoverT3Connect } from './t3-connect-discovery.js'
+import type { ExecutorLocalMcpServer } from './mcp-servers.js'
 
 export type T3ConnectHeartbeat = { host?: string; sessions?: T3SessionsReport
   serviceOnly?: true
@@ -11,9 +12,14 @@ export type T3ConnectHeartbeat = { host?: string; sessions?: T3SessionsReport
 const isT3App = (name: string) => name === 't3' || name === 't3-code'
 
 /** T3 Code is one of the team's local apps: every installed app under `installed`,
- * or one the owner named under `listed` (what every older connection reads as). */
+ * or one the owner named under `listed` (what every older connection reads as).
+ * Both the session list and the T3 Connect host need it. */
 const t3AppAllowed = (apps: LocalMcpPolicy, named: readonly string[]) =>
   !apps.disabled.some(isT3App) && (apps.mode === 'installed' || named.some(isT3App))
+
+/** The apps the owner listed; discovered ones carry the `source` that found them. */
+export const ownerNamedApps = (servers: readonly Pick<ExecutorLocalMcpServer, 'name' | 'source'>[] = []) =>
+  servers.filter(server => server.source === undefined).map(server => server.name)
 
 /** Start a sample only after this connection has negotiated support. Discovery
  * never holds up a heartbeat or survives a pause, loss of access or new claim. */
@@ -48,10 +54,9 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
       serviceOnly: supportsStatus ? true : undefined,
       accepted: (_, _request, canReportSupport) => { supportsStatus = canReportSupport === true },
     }
-    const disabled = apps.disabled.some(isT3App)
-    const mayList = !disabled && !localTerminalCommandRefusal(rules, ['t3', 'thread', 'list', '--json'])
-    const maySuggest = t3AppAllowed(apps, named)
-      && !localTerminalCommandRefusal(rules, ['t3', 'status', '--json'])
+    const allowed = t3AppAllowed(apps, named)
+    const mayList = allowed && !localTerminalCommandRefusal(rules, ['t3', 'thread', 'list', '--json'])
+    const maySuggest = allowed && !localTerminalCommandRefusal(rules, ['t3', 'status', '--json'])
     if (!mayList && !maySuggest) {
       clear()
       return undefined
