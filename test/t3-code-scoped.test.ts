@@ -65,6 +65,10 @@ test('standalone T3 checks the approved repository, base and required executable
     observed: { executedModel: 'unknown', effort: 'unknown' },
   })
   assert.equal(launches, 1)
+  const observed = await callScopedT3Tool('t3_thread_start', { ...chosen, effort: 'high', requestKey: randomUUID() },
+    authority, { ...deps, run: async () => ({ threadId: 'observed-thread', runId: 'observed-run',
+      executedModel: 'provider-echoed-model', executedEffort: 'medium' }) })
+  assert.deepEqual((observed as { observed: unknown }).observed, { executedModel: 'provider-echoed-model', effort: 'medium' })
 })
 
 test('a lost T3 response reconciles the stored launch key with its original thread', async t => {
@@ -98,7 +102,7 @@ test('a lost T3 response reconciles the stored launch key with its original thre
   visible = true
   assert.equal((await start() as { threadId: string }).threadId, 'first-thread')
   visible = false
-  assert.equal((await start() as { runId: string }).runId, 'first-run')
+  assert.equal((await start() as { runId: string | null }).runId, null)
   await assert.rejects(callScopedT3Tool('t3_thread_start', { ...args, message: 'Other' }, authority, deps),
     { code: 't3_launch_key_conflict' })
   assert.equal(launches, 1)

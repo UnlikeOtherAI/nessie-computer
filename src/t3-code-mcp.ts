@@ -376,7 +376,9 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
           ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
           '--', project, start.message]) })
       return { threadId: receipt.threadId, runId: receipt.runId ?? null,
-        branch: receipt.branch, baseRef: base, configured, observed: unknownT3Observation }
+        branch: receipt.branch, baseRef: base, configured, observed: receipt.runId ? {
+          executedModel: receipt.executedModel ?? 'unknown', effort: receipt.executedEffort ?? 'unknown',
+        } : unknownT3Observation }
     })
   } catch (error) {
     if (error instanceof T3CodeMcpError && (preflight && error.beforeSpawn || !preflight)) throw error

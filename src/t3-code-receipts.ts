@@ -9,12 +9,12 @@ export const receiptHash = (value: unknown) => createHash('sha256').update(JSON.
 
 const identifier = z.string().min(1).max(200)
 const threadReceipt = z.object({ threadId: identifier, projectId: identifier.optional(), runId: identifier.nullish(),
-  worktreePath: z.string().min(1).max(4096).nullish() })
+  worktreePath: z.string().min(1).max(4096).nullish(),
+  executedModel: identifier.nullish(), executedEffort: identifier.nullish() })
 const stored = z.object({ intent: z.string(), receipt: threadReceipt.extend({ branch: identifier }).optional() })
 const listed = z.object({ threads: z.array(z.object({ threadId: identifier, title: z.string() })).max(100) })
 const read = z.object({ thread: z.object({ threadId: identifier, projectId: identifier,
-  branch: identifier, worktreePath: z.string().min(1), latestRunId: identifier.nullish(),
-  activeRunId: identifier.nullish(),
+  branch: identifier, worktreePath: z.string().min(1),
 }) })
 
 export class T3ReceiptError extends Error {
@@ -66,8 +66,8 @@ export async function launchT3Once(input: {
     const id = matches[0]!.threadId
     const found = read.safeParse(await input.call('t3_thread_read', { threadId: id, view: 'activity', limit: 1 })).data?.thread
     if (found?.threadId === id && found.projectId === input.projectId && found.branch === branch) {
-      receipt = { threadId: id, projectId: found.projectId, worktreePath: found.worktreePath,
-        runId: found.activeRunId ?? found.latestRunId ?? null }
+      // The thread and its worktree are proven. Its latest run may be a later turn.
+      receipt = { threadId: id, projectId: found.projectId, worktreePath: found.worktreePath, runId: null }
     }
   }
   if (!receipt || receipt.projectId && receipt.projectId !== input.projectId) throw unconfirmed()
