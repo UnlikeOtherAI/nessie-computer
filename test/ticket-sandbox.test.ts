@@ -73,6 +73,8 @@ test('daemon startup never upgrades an isolated pairing to terminals or reissues
     const state = { descriptor: { codingSessions: codingSessionsFacts(config, loaded.digest) } } as ExecutorLocalState
     await writeFile(codingSessionsConfigPath(dir), JSON.stringify({ codingSessions: {
       agents: { codex: { command: ['codex'] } }, roots: config.roots,
+      // Reviewed writes materialize both limits. An absent field selects legacy defaults on reload.
+      maxLiveSessionsPerOwner: config.maxLiveSessionsPerOwner, maxTurnMinutes: config.maxTurnMinutes,
     } }))
     assert.equal(await enableLocalSessionBridge(dir, state), state)
   } finally { await rm(dir, { recursive: true, force: true }) }
