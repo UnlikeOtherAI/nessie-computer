@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads'
 import type { T3LocalSnapshot } from '@nessie/executor-protocol'
 
-type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'> & { activeT3Sessions?: number }
+type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'> & { activeT3Sessions?: number; activeT3ThreadIds?: string[] }
 export type T3SessionRead = Sample | 'busy' | undefined
 
 // Keep synchronous SQLite off the daemon's event loop. The program is embedded
@@ -65,10 +65,15 @@ try {
     }
     if (workerData.capacityOnly) {
       const result = db.prepare(
-        "SELECT COUNT(DISTINCT thread_id) AS count FROM orchestration_v2_projection_runs" +
-        " WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')"
-      ).get()
-      parentPort.postMessage({ activeT3Sessions: result.count, rows: [], more: false })
+        "SELECT t.thread_id AS id, COUNT(*) OVER () AS count FROM orchestration_v2_projection_threads t" +
+        " JOIN projection_projects p ON p.project_id = t.project_id" +
+        " WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL" +
+        " AND (SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id" +
+        " ORDER BY r.ordinal DESC LIMIT 1) IN ('preparing', 'queued', 'starting', 'running', 'waiting')" +
+        " ORDER BY t.thread_id LIMIT 257"
+      ).all()
+      parentPort.postMessage({ activeT3Sessions: result[0]?.count ?? 0,
+        ...(result.length <= 256 ? { activeT3ThreadIds: result.map(row => row.id) } : {}), rows: [], more: false })
       return
     }
     const tCols = tableCols('orchestration_v2_projection_threads')

@@ -55,6 +55,7 @@ export const ExecutorMonitorCiSchema = z.object({
 export const ExecutorDevTelemetrySchema = z.object({
   capturedAt: time,
   activeT3Sessions: z.number().int().nonnegative().nullable(),
+  activeT3ThreadIds: z.array(z.string().min(1).max(200)).max(256).optional(),
   toolchain: z.record(z.string().regex(/^[a-z][a-z0-9.-]{0,39}$/u),
     z.enum(['available', 'missing', 'unknown'])),
 }).strict()

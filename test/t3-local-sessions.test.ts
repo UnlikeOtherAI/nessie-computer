@@ -40,14 +40,18 @@ test('only current top-level sessions of a live local server are listed', async 
       ('child','a','hidden','2026-01-01',NULL,NULL,'{"lineage":{"parentThreadId":"top"}}'),
       ('other','b','hidden','2026-01-01',NULL,NULL,'{}'),
       ('gone','a','hidden','2026-01-01',NULL,'deleted','{}'),
-      ('old','a','hidden','2026-01-01','archived',NULL,'{}');
+      ('old','a','hidden','2026-01-01','archived',NULL,'{}'),
+      ('superseded','a','hidden','2026-01-01',NULL,NULL,'{"lineage":{"parentThreadId":"top"}}');
     CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status);
     INSERT INTO orchestration_v2_projection_runs VALUES
-      ('top',1,'completed'),('top',2,'running'),('child',1,'waiting');
+      ('top',1,'completed'),('top',2,'running'),('child',1,'waiting'),('gone',1,'running'),
+      ('other',1,'running'),('old',1,'running'),('superseded',1,'running'),('superseded',2,'completed');
   `)
   db.close()
   await chmod(database, 0o600)
-  assert.deepEqual(await readT3SessionDatabase(database, true), { activeT3Sessions: 2, rows: [], more: false })
+  assert.deepEqual(await readT3SessionDatabase(database, true), {
+    activeT3Sessions: 2, activeT3ThreadIds: ['child', 'top'], rows: [], more: false,
+  })
   const expected = { more: false, rows: [
     { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true,
       section: 'working', status: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
