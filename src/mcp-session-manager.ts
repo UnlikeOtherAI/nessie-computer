@@ -311,9 +311,14 @@ export const createExecutorMcpSessionManager = (
     try {
       spec = findExecutorLocalMcpServer(servers, server)
     } catch (error) {
-      return denied(error as ExecutorMcpServerError)
+      return { ...denied(error as ExecutorMcpServerError), startPhase: 'refused_before_spawn' }
     }
-    if (stopping > 0) return unavailable(`The MCP server "${server}" is not started: this team is stopping.`, 'not_probed')
+    if (server === 't3-code' && (spec.source !== 'unlikeotherai' || !spec.command.includes('serve-t3-code-mcp'))) {
+      return { ...failure('EXECUTOR_MCP_DENIED', 'The built-in T3 Code bridge is unavailable.'),
+        startPhase: 'refused_before_spawn' }
+    }
+    if (stopping > 0) return { ...unavailable(`The MCP server "${server}" is not started: this team is stopping.`, 'not_probed'),
+      startPhase: 'refused_before_spawn' }
     options.signal?.throwIfAborted()
     let teardown: Promise<void> | undefined
     const cancel = (): void => {
@@ -338,7 +343,8 @@ export const createExecutorMcpSessionManager = (
         cancel()
         options.signal.throwIfAborted()
       }
-      if (typeof active === 'string') return unavailable(startFailureMessage(server, active), active)
+      if (typeof active === 'string') return { ...unavailable(startFailureMessage(server, active), active),
+        startPhase: 'refused_before_spawn' }
       clearTimeout(active.idleTimer)
       active.pending += 1
       const command = options.probe !== true

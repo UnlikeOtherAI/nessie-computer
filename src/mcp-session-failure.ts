@@ -6,6 +6,7 @@ export type ExecutorMcpFailure = {
   message: string
   /** A failed start names a recovery category, never its launch specification. */
   reason?: ExecutorMcpUnavailableReason
+  startPhase?: 'refused_before_spawn'
   success: false
 }
 

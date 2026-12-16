@@ -105,6 +105,14 @@ export type ExecutorMcpCallArguments = z.infer<typeof ExecutorMcpCallArgumentsSc
  * of a call to the built-in coding-sessions bridge, and never forwards it to
  * any other server. Absent, the bridge refuses every session tool.
  */
+export const ExecutorStandaloneT3AuthoritySchema = z.object({
+  teamId: z.string().uuid(), projectId: z.string().uuid(), host: z.string().min(1).max(253),
+  repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/u).max(200),
+  baseRef: z.string().regex(/^[\w-]+(?:\/[\w.-]+)*$/u).max(200),
+  reconcileOnly: z.boolean().optional(),
+}).strict()
+export const STANDALONE_T3_AUTHORITY_META = 'nessie/standalone-t3-authority'
+
 export const ExecutorMcpCallPayloadSchema = z
   .object({
     args: ExecutorMcpCallArgumentsSchema,
@@ -112,6 +120,7 @@ export const ExecutorMcpCallPayloadSchema = z
     /** Server-derived run authority carried beside model arguments, never inside them. */
     personalAuthority: PersonalInferenceAuthoritySchema.optional(),
     codingSessionAuthority: ExecutorCodingSessionAuthoritySchema.optional(),
+    standaloneT3Authority: ExecutorStandaloneT3AuthoritySchema.optional(),
     runId: RunIdSchema,
   })
   .strict()

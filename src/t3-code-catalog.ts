@@ -46,7 +46,8 @@ export function resolveT3Options(raw: unknown, instanceId: string, modelId: stri
 }
 
 type RunCli = (cli: string, args: string[]) => Promise<unknown>
-type ReadTool = (name: 'orchestrator_capabilities' | 't3_project_read' | 't3_thread_read', args: Record<string, unknown>) => Promise<unknown>
+export type ReadTool = (name: 'orchestrator_capabilities' | 't3_project_read' | 't3_thread_read' | 't3_thread_list',
+  args: Record<string, unknown>) => Promise<unknown>
 export type WithT3Read = <T>(cli: string, run: RunCli, read: (call: ReadTool) => Promise<T>) => Promise<T>
 const sessionSchema = z.object({
   token: z.string().min(1).max(4096), sessionId: id, subject: z.literal('mcp-client'),
@@ -74,23 +75,37 @@ export const withT3Read: WithT3Read = async (cli, run, read) => {
       return result.structuredContent
     })
   } finally {
-    await client.close().catch(() => undefined)
-    await run(cli, ['auth', 'session', 'revoke', '--', sessionId]).catch(() => undefined)
+    void client.close().catch(() => undefined)
+    void run(cli, ['auth', 'session', 'revoke', '--', sessionId]).catch(() => undefined)
   }
 }
 
 const t3Project = z.object({ id, workspaceRoot: z.string().max(4096).refine(isAbsolute) })
 const runGit = promisify(execFile)
 
-export async function t3CheckoutObservation(projectId: string, baseRef: string, call: ReadTool) {
+export async function t3CheckoutObservation(projectId: string, baseRef: string, call: ReadTool,
+  expected?: { host: string; repository: string }) {
   const result = t3Project.safeParse(await call('t3_project_read', { projectId }))
   if (!result.success || result.data.id !== projectId) return { projectId, repositoryCheckout: 'unknown' }
   const options = { cwd: result.data.workspaceRoot, timeout: 5000, maxBuffer: 4096, windowsHide: true }
   try {
     const { stdout } = await runGit('git', ['rev-parse', '--is-inside-work-tree'], options)
     if (stdout.trim() !== 'true') return { projectId, repositoryCheckout: 'checkout_required' }
-  } catch {
-    return { projectId, repositoryCheckout: 'unknown' }
+  } catch (error) {
+    return { projectId, repositoryCheckout: (error as { code?: unknown }).code === 128 ? 'checkout_required' : 'unknown' }
+  }
+  if (expected) {
+    try {
+      const { stdout } = await runGit('git', ['config', '--get', 'remote.origin.url'], options)
+      const remote = stdout.trim()
+      const scp = /^(?:[\w.-]+@)?([\w.-]+):([\w./-]+)$/u.exec(remote)
+      const url = scp ? new URL('ssh://' + scp[1] + '/' + scp[2]) : new URL(remote)
+      if (!['https:', 'ssh:'].includes(url.protocol) || url.search || url.hash
+        || url.host.toLowerCase() !== expected.host.toLowerCase()
+        || url.pathname.replace(/^\//u, '').replace(/\.git$/u, '') !== expected.repository) {
+        return { projectId, repositoryCheckout: 'repository_mismatch' }
+      }
+    } catch { return { projectId, repositoryCheckout: 'repository_mismatch' } }
   }
   try {
     await runGit('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', baseRef + '^{commit}'], options)

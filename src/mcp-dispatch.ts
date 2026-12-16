@@ -3,6 +3,7 @@ import {
   ExecutorMcpCallPayloadSchema,
   ExecutorMcpToolsArgumentsSchema,
   ExecutorMcpToolsPayloadSchema,
+  STANDALONE_T3_AUTHORITY_META,
 } from '@nessie/executor-protocol'
 
 import type { CodingSessionsDaemon } from './coding-sessions-daemon.js'
@@ -55,6 +56,7 @@ const invalidArguments = (
     fields,
     message: `The ${operationKey} arguments were refused — ${faults.join('; ')}.`,
     success: false,
+    startPhase: 'refused_before_spawn',
   }
 }
 
@@ -85,7 +87,7 @@ export const executeExecutorMcpCommand = async (
   images?: ExecutorMcpImageSink,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> => {
-  if (!sessions) return { code: 'EXECUTOR_MCP_UNAVAILABLE', success: false }
+  if (!sessions) return { code: 'EXECUTOR_MCP_UNAVAILABLE', success: false, startPhase: 'refused_before_spawn' }
   if (operationKey === 'mcp.tools') {
     const parsed = ExecutorMcpToolsArgumentsSchema.safeParse(args)
     if (!parsed.success) return invalidArguments(operationKey, parsed.error.issues)
@@ -104,6 +106,14 @@ export const executeExecutorMcpCommand = async (
   const payload = bridge ? ExecutorMcpCallPayloadSchema.safeParse(bridge.payload) : undefined
   if (payload && !payload.success) return invalidArguments(operationKey, payload.error.issues)
   const owner = payload?.data.owner
+  if (parsed.data.server === 't3-code') {
+    const authority = payload?.data.standaloneT3Authority
+    if (!authority || !['t3_project_checkout', 't3_thread_start', 'orchestrator_capabilities'].includes(parsed.data.tool)) {
+      return { code: 't3_project_access_required', startPhase: 'refused_before_spawn', success: false }
+    }
+    return sessions.callTool(parsed.data.server, parsed.data.tool, parsed.data.arguments,
+      { [STANDALONE_T3_AUTHORITY_META]: authority }, images, signal)
+  }
   const personalAuthority = payload?.data.personalAuthority
   if (personalAuthority && (personalAuthority.runId !== payload?.data.runId
     || owner && (personalAuthority.agent.id !== owner.agentId

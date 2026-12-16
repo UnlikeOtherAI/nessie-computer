@@ -5,13 +5,19 @@ import { promisify } from 'node:util'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { ExecutorStandaloneT3AuthoritySchema, STANDALONE_T3_AUTHORITY_META } from '@nessie/executor-protocol'
+import { z } from 'zod'
 import { readLocalT3Sessions } from './t3-local-sessions.js'
 import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3LaunchObservation,
   unknownT3Observation, withT3Read, type WithT3Read } from './t3-code-catalog.js'
+import { launchT3Once, receiptHash, T3ReceiptError } from './t3-code-receipts.js'
+import { toolOnPath } from './dev-host-telemetry.js'
 
 const execFileAsync = promisify(execFile)
 const MAX_OUTPUT_BYTES = 256 * 1024
 const CLI_TIMEOUT_MS = 60_000
+const projectScopeFields = { projectId: { type: 'string', format: 'uuid', description: 'Approved Nessie project.' },
+  repository: { type: 'string', description: 'Verified repository in the Nessie project, if it has several.' } }
 
 export const EXECUTOR_T3_CODE_MCP_SERVER_NAME = 't3-code'
 
@@ -55,13 +61,13 @@ const tools = [
   {
     name: 'orchestrator_capabilities',
     description: 'Read this computer’s current T3 Code provider, model and option catalogue.',
-    inputSchema: { type: 'object' as const, additionalProperties: false, properties: {} },
+    inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId'], properties: projectScopeFields },
   },
   {
     name: 't3_project_checkout',
     description: 'Check a local T3 Code project and resolve a Git base ref without creating a worktree.',
-    inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId'],
-      properties: { projectId: { type: 'string', minLength: 1, maxLength: 200 },
+    inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId', 't3ProjectId'],
+      properties: { ...projectScopeFields, t3ProjectId: { type: 'string', minLength: 1, maxLength: 200 },
         baseRef: { type: 'string', minLength: 1, maxLength: 200 } } },
   },
   {
@@ -70,9 +76,11 @@ const tools = [
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
-      required: ['project', 'message'],
+      required: ['projectId', 'project', 'message', 'requestKey'],
       properties: {
-        project: { type: 'string', minLength: 1, maxLength: 500, description: 'Project ID or folder path.' },
+        ...projectScopeFields,
+        project: { type: 'string', minLength: 1, maxLength: 200, description: 'Local T3 project ID.' },
+        requestKey: { type: 'string', format: 'uuid', description: 'Keep this key for retries of the same launch.' },
         message: { type: 'string', minLength: 1, maxLength: 32_000 },
         title: { type: 'string', minLength: 1, maxLength: 200 },
         provider: { type: 'string', minLength: 1, maxLength: 80 },
@@ -82,9 +90,8 @@ const tools = [
           additionalProperties: { type: ['string', 'boolean'] },
           description: 'Exact option IDs and values advertised for the chosen model.' },
         worktree: { type: 'string', minLength: 1, maxLength: 200 },
-        branch: { type: 'string', minLength: 1, maxLength: 200 },
         requires: { type: 'array', maxItems: 32, items: { type: 'string', pattern: '^[a-z][a-z0-9.-]{0,39}$' },
-          description: 'Required tool names to check in Dev machine capacity before launch.' },
+          description: 'Required tool names checked on the Computer before launch.' },
       },
     },
   },
@@ -105,14 +112,14 @@ const tools = [
 
 export class T3CodeMcpError extends Error {
   override readonly name = 'T3CodeMcpError'
-  constructor(readonly code: string, message?: string) {
+  constructor(readonly code: string, message?: string, readonly beforeSpawn = false) {
     super(message ?? code)
   }
 }
 
 const nonEmptyString = (value: unknown, max: number, field: string): string => {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) {
-    throw new T3CodeMcpError('invalid_arguments', `Invalid ${field}.`)
+    throw new T3CodeMcpError('invalid_arguments', `Invalid ${field}.`, true)
   }
   return value
 }
@@ -280,7 +287,7 @@ export const callT3CodeMcpTool = async (input: {
           configured: { provider, model, options: selected }, observed }
       })
     } catch (error) {
-      if (error instanceof T3CodeMcpError) throw error
+      if (error instanceof T3CodeMcpError && (!readingCatalogue || error.code !== 't3_cli_failed')) throw error
       throw new T3CodeMcpError(readingCatalogue ? 't3_catalog_unavailable' : 't3_launch_unconfirmed',
         readingCatalogue ? 'T3 Code did not provide a live provider catalogue. Check or update T3 Code.'
           : 'T3 Code did not confirm the launch. Check for the original thread before retrying.')
@@ -296,20 +303,96 @@ export const callT3CodeMcpTool = async (input: {
   throw new T3CodeMcpError('unsupported_tool', `Unknown tool: ${input.name}`)
 }
 
+const scopedStart = z.object({
+  project: z.string().min(1).max(200), message: z.string().trim().min(1).max(32000),
+  requestKey: z.string().uuid(), title: z.string().trim().min(1).max(200).optional(),
+  provider: z.string().min(1).max(80).optional(), model: z.string().min(1).max(120).optional(),
+  effort: z.string().min(1).max(64).optional(), options: requestedT3Options.optional(),
+  worktree: z.string().min(1).max(200).optional(),
+  requires: z.array(z.string().regex(/^[a-z][a-z0-9.-]{0,39}$/u)).max(32).optional(),
+})
+
+export async function callScopedT3Tool(name: string, args: Record<string, unknown>, rawAuthority: unknown,
+  deps: { cli?: string; run?: typeof runT3Cli; read?: WithT3Read; receiptDirectory?: string;
+    toolAvailable?: typeof toolOnPath } = {}) {
+  const authority = ExecutorStandaloneT3AuthoritySchema.safeParse(rawAuthority).data
+  if (!authority || args.projectId !== authority.projectId
+    || !['t3_project_checkout', 't3_thread_start', 'orchestrator_capabilities'].includes(name)) {
+    throw new T3CodeMcpError('t3_project_access_required', 'An approved Nessie project is required.', true)
+  }
+  const cli = deps.cli ?? process.env.T3_CLI_PATH ?? 't3'
+  const run = deps.run ?? runT3Cli
+  const read = deps.read ?? withT3Read
+  const start = name === 't3_thread_start' ? scopedStart.safeParse(args).data : undefined
+  if (name === 't3_thread_start' && (!start || args.branch !== undefined)) {
+    throw new T3CodeMcpError('invalid_arguments', 'A local T3 project, launch key and message are required.', true)
+  }
+  const base = start?.worktree ?? args.baseRef ?? authority.baseRef
+  if (base !== authority.baseRef) {
+    throw new T3CodeMcpError('t3_base_not_approved', 'Use the approved repository base.', true)
+  }
+  let preflight = true
+  try {
+    return await read(cli, run, async call => {
+      if (name === 'orchestrator_capabilities') return call('orchestrator_capabilities', {})
+      const project = start?.project ?? nonEmptyString(args.t3ProjectId, 200, 't3ProjectId')
+      const checkout = await t3CheckoutObservation(project, base, call, authority)
+      if (!start) return checkout
+      if (checkout.repositoryCheckout !== 'base_resolves') {
+        throw new T3CodeMcpError('t3_' + checkout.repositoryCheckout, 'Check the approved repository and base on this Computer.', true)
+      }
+      const modelOptions = start.options ?? {}
+      const explicit = start.effort !== undefined || Object.keys(modelOptions).length > 0
+      if (explicit && (!start.provider || !start.model)) {
+        throw new T3CodeMcpError('invalid_arguments', 'Model options require a provider and model.', true)
+      }
+      const selected = explicit ? resolveT3Options(await call('orchestrator_capabilities', {}),
+        start.provider!, start.model!, modelOptions, start.effort) : {}
+      if (!selected) throw new T3CodeMcpError('invalid_model_option', 'The provider or model did not advertise those options.', true)
+      const required = await Promise.all([...new Set(['git', ...(start.requires ?? [])])].map(async name =>
+        ({ name, availability: await (deps.toolAvailable ?? toolOnPath)(name) })))
+      const missing = required.find(tool => tool.availability !== 'available')
+      if (missing) throw new T3CodeMcpError('t3_' + missing.availability + '_dependency',
+        `The Computer could not confirm the required executable ${missing.name}.`, true)
+      preflight = false
+      const configured = { provider: start.provider ?? 'unknown', model: start.model ?? 'unknown', options: selected }
+      const key = receiptHash([authority.teamId, start.requestKey])
+      const intent = receiptHash([authority.teamId, authority.projectId, authority.host, authority.repository, base,
+        start.project, start.title ?? null, start.message, configured.provider, configured.model,
+        Object.entries(selected).sort(), [...new Set(start.requires)].sort()])
+      const receipt = await launchT3Once({ key, intent, projectId: project, call, directory: deps.receiptDirectory,
+        reconcileOnly: authority.reconcileOnly,
+        launch: async (branch, marker) => run(cli, ['thread', 'start', '--json', '--worktree', base,
+          '--title', (start.title ?? 'Nessie development').slice(0, 110) + ' ' + marker, '--branch', branch,
+          ...(start.provider ? ['--provider', start.provider] : []), ...(start.model ? ['--model', start.model] : []),
+          ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
+          '--', project, start.message]) })
+      return { ...receipt, configured, observed: unknownT3Observation }
+    })
+  } catch (error) {
+    if (error instanceof T3CodeMcpError && (preflight && error.beforeSpawn || !preflight)) throw error
+    if (error instanceof T3ReceiptError) throw new T3CodeMcpError(error.code, error.message,
+      error.code === 't3_launch_key_conflict')
+    throw new T3CodeMcpError(preflight ? 't3_catalog_unavailable' : 't3_launch_unconfirmed',
+      preflight ? 'T3 Code could not verify live launch capabilities.' : 'Retry with the original launch key.', preflight)
+  }
+}
+
 export const serveT3CodeMcp = async (): Promise<void> => {
   const server = new Server({ name: 'nessie-t3-code', version: '1.0.0' }, { capabilities: { tools: {} } })
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: tools.filter(tool =>
+    ['t3_project_checkout', 't3_thread_start', 'orchestrator_capabilities'].includes(tool.name)) }))
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
-      const result = await callT3CodeMcpTool({
-        name: request.params.name,
-        args: (request.params.arguments ?? {}) as Record<string, unknown>,
-      })
+      const result = await callScopedT3Tool(request.params.name, request.params.arguments ?? {},
+        request.params._meta?.[STANDALONE_T3_AUTHORITY_META])
       return { content: [{ type: 'text', text: JSON.stringify(result) }] }
     } catch (error) {
       const code = error instanceof T3CodeMcpError ? error.code : 't3_unavailable'
       const message = error instanceof Error ? error.message : 'T3 Code is unavailable.'
-      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code, message }) }] }
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code, message,
+        ...(error instanceof T3CodeMcpError && error.beforeSpawn ? { startPhase: 'refused_before_spawn' } : {}),
+      }) }] }
     }
   })
   await server.connect(new StdioServerTransport())
