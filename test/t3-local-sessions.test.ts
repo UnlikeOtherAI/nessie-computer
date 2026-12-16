@@ -8,10 +8,21 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { T3SessionsReportSchema } from '@nessie/executor-protocol'
 import { readLocalT3Sessions } from '../src/t3-local-sessions.js'
+import { isT3ServerProgram } from '../src/t3-local-source.js'
 import { readT3SessionDatabase } from '../src/t3-session-reader.js'
 import { createT3SessionSampler } from '../src/t3-session-sampler.js'
 
 const environmentId = '84c37ca7-90fe-4d15-b59c-32f9bad72e88'
+
+test('admits official T3 desktop executable names and rejects nearby spellings', () => {
+  assert.ok(isT3ServerProgram('T3 Code (Beta)', 'darwin'))
+  assert.ok(isT3ServerProgram('T3 Code (Nightly) Helper (Renderer)', 'darwin'))
+  assert.ok(isT3ServerProgram('T3 Code (Beta)', 'win32'))
+  assert.ok(isT3ServerProgram('t3code', 'linux'))
+  assert.ok(!isT3ServerProgram('T3 Code (Beta) Helper (Unverified)', 'darwin'))
+  assert.ok(!isT3ServerProgram('T3 Code (Beta Backup)', 'win32'))
+  assert.ok(!isT3ServerProgram('t3code-beta', 'linux'))
+})
 const key = '336f832f-0407-4d57-8838-f22bea23690a'
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 

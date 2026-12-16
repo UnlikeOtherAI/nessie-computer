@@ -39,6 +39,7 @@ test('a JSON-string arguments value is refused with the field named', async () =
     fields: ['arguments'],
     message: 'The mcp.call arguments were refused — `arguments`: Expected object, received string.',
     success: false,
+    startPhase: 'refused_before_spawn',
   })
   assert.equal(sessions.calls, 0, 'nothing reached the program')
 })

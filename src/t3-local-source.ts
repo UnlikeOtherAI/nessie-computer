@@ -5,7 +5,17 @@ import { promisify } from 'node:util'
 
 type Runtime = { pid: number; port: number }
 const database = 'statev2.sqlite'
-const serverProgram = /^(?:t3|t3code|t3-code|node|nodejs|bun|T3 Code(?: Helper)?)$/iu
+// The official Windows and macOS bundles use the product name. Linux ships t3code.
+const desktopPrograms = ['T3 Code', 'T3 Code (Beta)', 'T3 Code (Nightly)']
+const cliPrograms = ['t3', 't3code', 't3-code', 'node', 'bun']
+const windowsPrograms = [...cliPrograms, ...desktopPrograms]
+const macHelpers = [' Helper', ' Helper (GPU)', ' Helper (Plugin)', ' Helper (Renderer)']
+export function isT3ServerProgram(name: string, platform: NodeJS.Platform) {
+  const macPrograms = desktopPrograms.flatMap(program => [program, ...macHelpers.map(suffix => program + suffix)])
+  const allowed = platform === 'win32' ? windowsPrograms
+    : [...cliPrograms, 'nodejs', ...(platform === 'darwin' ? macPrograms : [])]
+  return allowed.some(program => program.toLowerCase() === name.toLowerCase())
+}
 const files = ['server-runtime.json', 'environment-id', database, database + '-wal', database + '-shm']
 const run = async (program: string, args: string[]) => (await promisify(execFile)(program, args, {
   windowsHide: true, timeout: 4000, maxBuffer: 128 * 1024, encoding: 'utf8',
@@ -43,7 +53,8 @@ const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[]) => {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     '$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
-    "if ((Get-Process -Id " + pid + ").ProcessName -notin 't3','t3code','t3-code','node','bun','T3 Code') { exit }",
+    'if ((Get-Process -Id ' + pid + ').ProcessName -notin '
+      + windowsPrograms.map(name => "'" + name + "'").join(',') + ') { exit }',
     '$p = Get-CimInstance Win32_Process -Filter "ProcessId = ' + pid + '"',
     "if ((Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid -ne $owner) { exit }",
     'foreach ($path in @(' + literals + ')) {',
@@ -91,13 +102,13 @@ export const verifyT3LocalSource = async (directory: string, runtime: Runtime) =
     const identity = await lstat(proc)
     // Node can name its main thread MainThread. Use the kernel's executable
     // link, together with the process owner and the same listening socket.
-    return identity.uid === process.getuid() && serverProgram.test(basename(await readlink(join(proc, 'exe'))))
+    return identity.uid === process.getuid() && isT3ServerProgram(basename(await readlink(join(proc, 'exe'))), 'linux')
       && linuxOwnsPorts(runtime)
   }
   const processInfo = await run('/bin/ps', ['-p', String(runtime.pid), '-o', 'uid=', '-o', 'comm='])
   const match = /^(\d+)\s+(.+)$/u.exec(processInfo)
   if (!match || Number(match[1]) !== process.getuid()
-    || !serverProgram.test(basename(match[2]!))) return false
+    || !isT3ServerProgram(basename(match[2]!), 'darwin')) return false
   const sockets = await run('/usr/sbin/lsof',
     ['-nP', '-a', '-p', String(runtime.pid), '-iTCP:' + runtime.port, '-sTCP:LISTEN', '-Fn'])
   return sockets.split('\n').some(line =>
