@@ -77,3 +77,85 @@ test('resolveDirectT3Executable extracts native .exe from Windows .cmd shim and 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('successful writes return bounded launch and delivery receipts, including unexpected CLI output', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const { createT3CodeMcp } = await import('../src/t3-code-mcp.js')
+  const [left, right] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: 'writes', version: '1' })
+  let output: unknown
+  let calls = 0
+  const server = createT3CodeMcp({ runCli: async () => { calls++; return output } })
+  await Promise.all([server.connect(left), client.connect(right)])
+  try {
+    const oversized = 'private '.repeat(12000)
+    const invoke = async (start: boolean, expected: Record<string, unknown>) => {
+      const result = await client.callTool({ name: start ? 't3_thread_start' : 't3_thread_send',
+        arguments: start ? { project: 'p', message: 'start' } : { threadId: 't', message: 'send' } })
+      assert.ok(!result.isError)
+      const text = (result.content as { text: string }[])[0]!.text
+      assert.ok(Buffer.byteLength(text) <= 10_000 && Buffer.byteLength(JSON.stringify(result)) < 48 * 1024)
+      assert.deepEqual(JSON.parse(text), { ok: true, ...expected })
+    }
+    const launch = { threadId: 't', projectId: 'p', runId: null }
+    output = { ...launch, metadata: oversized }
+    await invoke(true, launch)
+    const sent = { threadId: 't', delivery: 'queued', messageId: 'm', runId: 'r' }
+    output = { ...sent, debug: oversized }
+    await invoke(false, sent)
+    output = { threadId: 't', requestId: 'q', delivery: 'answered' }
+    await invoke(false, { threadId: 't', requestId: 'q', delivery: 'answered' })
+    output = { threadId: 'wrong', delivery: 'queued', runId: 'r', extra: oversized }
+    await invoke(false, { receiptUnparsed: true })
+    output = { text: oversized }
+    await invoke(true, { receiptUnparsed: true })
+    assert.equal(calls, 5)
+  } finally { await client.close(); await server.close() }
+})
+
+test('local complete lists preserve total and the default can return more than twelve sessions', async () => {
+  const rows = Array.from({ length: 17 }, (_, i) => ({
+    id: 'i' + i, title: 'test', running: false, updatedAt: '2026-01-01T00:00:00Z',
+  }))
+  const readSessions = async () => ({ environmentId: 'mac', more: false, rows })
+  const page = await callT3CodeMcpTool({ name: 't3_list_sessions', args: {}, readSessions }) as {
+    total: number; rows: unknown[]; complete: boolean
+  }
+  assert.ok(page.complete)
+  assert.equal(page.total, rows.length)
+  assert.equal(page.rows.length, rows.length)
+  const partial = await callT3CodeMcpTool({ name: 't3_list_sessions', args: { limit: 1 }, readSessions,
+    cursorKey: async () => Buffer.alloc(32) })
+  assert.ok(!Object.hasOwn(partial as object, 'total'))
+})
+
+test('plain local show preserves state and a safe error, redacting decoded secrets before serialization', async () => {
+  const text = 'token=test-only-abcdefghijklmnop /home/alice/private https://mock:fixture-password@example.invalid'
+  const thread = { threadId: 't', projectId: 'p', status: 'failed', title: text, activeRunId: null, latestRunId: 'run',
+    archived: false, runCount: 2, pendingRequestCount: 1, branch: 'main', updatedAt: '2026-10-01T00:00:00Z' }
+  const result = await callT3CodeMcpTool({ name: 't3_thread_show', args: { threadId: 't' },
+    runCli: async () => ({ thread, messages: [{ role: 'user', text }], error: 'failed ' + text }),
+  }) as { thread: typeof thread; error: string }
+  assert.deepEqual(result.thread, { ...thread, title: '[redacted] [path] [redacted]' })
+  assert.match(result.error, /^failed /u)
+  assert.doesNotMatch(JSON.stringify(result), /test-only|fixture-password|example\.invalid|alice|private/u)
+})
+
+test('qualified reads preserve actionable local connection and budget errors', async () => {
+  for (const code of ['t3_server_not_running', 't3_page_too_large']) {
+    await assert.rejects(callT3CodeMcpTool({ name: 't3_thread_show', args: { threadId: 't3:mac:t' },
+      openReader: async () => { throw new T3CodeMcpError(code) },
+    }), (error: unknown) => error instanceof T3CodeMcpError && error.code === code)
+  }
+})
+
+test('decoded authorization headers and userinfo without passwords are redacted', async () => {
+  const text = 'Authorization: Bearer TEST_FIXTURE_HEADER https://TEST_FIXTURE_NAME@example.invalid '
+    + 'AWS_SECRET_ACCESS_KEY=TEST_FIXTURE_SECRET https://name:TEST_FIXTURE?pass@example.invalid'
+  const result = await callT3CodeMcpTool({ name: 't3_thread_show', args: { threadId: 't' }, runCli: async () => ({
+    thread: { threadId: 't', projectId: 'p', title: text, status: 'idle', updatedAt: '2026-01-01T00:00:00Z' },
+    messages: [{ role: 'user', text }], error: text,
+  }) })
+  assert.doesNotMatch(JSON.stringify(result), /TEST_FIXTURE|example\.invalid/u)
+})

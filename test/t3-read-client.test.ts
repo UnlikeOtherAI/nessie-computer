@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { setTimeout as delay } from 'node:timers/promises'
 import { callT3CodeMcpTool, T3CodeMcpError } from '../src/t3-code-mcp.js'
 
 test('verified loopback receives only a read-only local session and the CLI cleans up that session',
@@ -25,6 +28,10 @@ test('verified loopback receives only a read-only local session and the CLI clea
     const directory = join(root, 'userdata')
     await mkdir(directory, { mode: 0o700 })
     const events: string[] = []
+    const requests = new EventEmitter()
+    let hang = false
+    let active = 0
+    let peak = 0
     const server = createServer(async (req, res) => {
       if (req.method !== 'POST') { res.writeHead(405).end(); return }
       if (req.url !== '/mcp' || req.headers.authorization !== 'Bearer synthetic-fixture') {
@@ -48,9 +55,20 @@ test('verified loopback receives only a read-only local session and the CLI clea
       const local = { environmentId: 'mac', label: 'Fixture Mac' }
       if (params.name === 't3_environment_read') reply({ content: [], structuredContent: local })
       else if (params.name === 't3_environment_links') reply({ content: [], structuredContent: {
-        environmentId: 'mac', links: [{ environmentId: 'peer', label: 'Fixture Peer', status: 'reachable' }],
+        environmentId: 'mac', links: hang ? Array.from({ length: 8 }, (_, i) => ({
+          environmentId: 'p' + i, label: 'P' + i, status: 'reachable',
+        })) : [{ environmentId: 'peer', label: 'Fixture Peer', status: 'reachable' }],
       } })
-      else if (params.arguments.environmentId === 'peer') {
+      else if (hang && params.arguments.environmentId !== 'mac') {
+        // Leave the actual TCP request open. A cancelled SDK promise is not
+        // sufficient to release this counter.
+        peak = Math.max(peak, ++active)
+        res.on('close', () => { active-- })
+        requests.emit('blocked')
+      } else if (hang) {
+        const content = params.name === 't3_project_list' ? { projects: [] } : { threads: [] }
+        reply({ content: [], structuredContent: { ...content, nextCursor: null } })
+      } else if (params.arguments.environmentId === 'peer') {
         reply({ isError: true, content: [{ type: 'text', text: JSON.stringify({
           code: 'capability_denied', message: 'private diagnostic /Users/person',
         }) }] })
@@ -73,6 +91,10 @@ test('verified loopback receives only a read-only local session and the CLI clea
 const fs = require('node:fs')
 const args = process.argv.slice(2)
 fs.appendFileSync(process.env.T3CODE_HOME + '/calls', JSON.stringify(args) + '\\n')
+if (args[2] === 'revoke' && fs.existsSync(process.env.T3CODE_HOME + '/hang')) {
+  process.on('SIGTERM', () => {})
+  setTimeout(() => {}, 5000)
+}
 if (args[2] === 'issue') console.log(JSON.stringify({
   subject: 'mcp-client', method: 'bearer-access-token', sessionId: '${sessionId}',
   scopes: ['${scope}'], token: 'synthetic-fixture',
@@ -94,7 +116,86 @@ if (args[2] === 'issue') console.log(JSON.stringify({
     await assert.rejects(list(), (e: unknown) => e instanceof T3CodeMcpError && e.code === 't3_reader_unavailable')
     const calls = (await readFile(join(root, 'calls'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
     assert.deepEqual(calls, [...argv, ...argv])
+    await fixture('orchestration:read')
+    await t.test('wildcard listeners cannot receive a loopback bearer', async () => {
+      const wildcard = createServer((_req, res) => { res.writeHead(403).end() })
+      wildcard.listen(0, '0.0.0.0')
+      await once(wildcard, 'listening')
+      try {
+        const address = wildcard.address()
+        assert.ok(address && typeof address !== 'string')
+        const original = await readFile(runtime)
+        try {
+          await writeFile(runtime, JSON.stringify({ version: 1, pid: process.pid, port: address.port,
+            origin: 'http://127.0.0.1:' + address.port }))
+          await assert.rejects(list(), (e: unknown) => e instanceof T3CodeMcpError && e.code === 't3_server_not_running')
+          assert.equal((await readFile(join(root, 'calls'), 'utf8')).trim().split('\n').length, 4)
+        } finally { await writeFile(runtime, original) }
+      } finally { wildcard.close() }
+    })
+
+    await t.test('HTTP fan-out releases actual hung SDK POSTs before reusing three slots', async () => {
+      hang = true
+      const page = await callT3CodeMcpTool({ cliPath, name: 't3_thread_list',
+        args: { environmentId: 'all' }, timeoutMs: 160 }) as { coverage: { state: string }[] }
+      assert.deepEqual(page.coverage.map(s => s.state), ['complete', ...Array(8).fill('unreachable')])
+      assert.ok(peak > 1 && peak <= 3, 'actual outstanding HTTP requests peaked at ' + peak)
+      assert.equal(active, 0)
+    })
+
+    await t.test('parent cancellation interrupts live linked requests', async () => {
+      const cancel = new AbortController()
+      const blocked = once(requests, 'blocked', { signal: AbortSignal.timeout(4000) })
+      const result = callT3CodeMcpTool({ cliPath, name: 't3_thread_show', signal: cancel.signal,
+        args: { threadId: 't3:p2:example' } })
+      await blocked
+      const start = Date.now()
+      cancel.abort()
+      await assert.rejects(result, (e: unknown) => e instanceof T3CodeMcpError && e.code === 't3_thread_read_unavailable')
+      assert.ok(Date.now() - start < 1800)
+      assert.equal(active, 0)
+    })
+
+    for (const stop of ['SIGTERM', 'SIGINT', 'end'] as const) {
+      await t.test('stdio shutdown revokes a live read on ' + stop, async () => {
+        const before = (await readFile(join(root, 'calls'), 'utf8')).trim().split('\n').length
+        const transport = new StdioClientTransport({
+          command: process.execPath,
+          args: ['--import', 'tsx', '--input-type=module', '-e',
+            "import {serveT3CodeMcp} from './src/t3-code-mcp.ts'; await serveT3CodeMcp()"],
+          env: { T3_CLI_PATH: cliPath, T3CODE_HOME: root, HOME: root, PATH: process.env.PATH ?? '',
+            HTTP_PROXY: 'http://127.0.0.1:1', NO_PROXY: '', NODE_USE_ENV_PROXY: '1' },
+          stderr: 'ignore',
+        })
+        const client = new Client({ name: 'test', version: '1' })
+        await client.connect(transport)
+        try {
+          const blocked = once(requests, 'blocked', { signal: AbortSignal.timeout(5000) })
+          const result = client.callTool({ name: 't3_thread_show', arguments: { threadId: 't3:p3:example' } })
+            .catch(() => undefined)
+          await blocked
+          const start = Date.now()
+          if (stop === 'end') await client.close()
+          else process.kill(transport.pid!, stop)
+          await result
+          while (transport.pid && Date.now() - start < 1800) await delay(10)
+          assert.ok(Date.now() - start < 1900)
+          const calls = (await readFile(join(root, 'calls'), 'utf8')).trim().split('\n').slice(before)
+          assert.deepEqual(calls.map(line => JSON.parse(line)), argv)
+          assert.equal(active, 0)
+        } finally { await client.close() }
+      })
+    }
+
+    await t.test('uncooperative revoke CLI cannot overrun the cleanup window', async () => {
+      hang = false
+      await writeFile(join(root, 'hang'), '')
+      const start = Date.now()
+      await list()
+      assert.ok(Date.now() - start < 2300)
+    })
+    const count = events.length
     await writeFile(runtime, JSON.stringify({ version: 1, pid: process.pid, port, origin: 'http://example.invalid' }))
     await assert.rejects(list(), (e: unknown) => e instanceof T3CodeMcpError && e.code === 't3_server_not_running')
-    assert.equal(events.length, 3)
+    assert.equal(events.length, count)
   })

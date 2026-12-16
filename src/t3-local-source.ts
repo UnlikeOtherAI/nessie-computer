@@ -36,7 +36,7 @@ const ownedPaths = async (directory: string) => {
   return paths
 }
 
-const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[]) => {
+const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[], bearer: boolean) => {
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const literals = paths.map(path => "'" + path.replaceAll("'", "''") + "'").join(',')
   const script = [
@@ -53,7 +53,7 @@ const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[]) => {
     "  if ((Split-Path $path -Leaf) -eq 'server-runtime.json' -and $fileOwner -eq 'S-1-5-32-544') { continue }",
     '  exit',
     '}',
-    '$addresses = @("127.0.0.1","0.0.0.0","::","::ffff:127.0.0.1")',
+    bearer ? '$addresses = @("127.0.0.1")' : '$addresses = @("127.0.0.1","0.0.0.0","::","::ffff:127.0.0.1")',
     '$listener = Get-NetTCPConnection -State Listen -OwningProcess ' + pid + ' -LocalPort ' + port
       + ' | Where-Object { $_.LocalAddress -in $addresses }',
     'if ($listener) { Write-Output yes }',
@@ -61,7 +61,7 @@ const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[]) => {
   return await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script]) === 'yes'
 }
 
-const linuxOwnsPorts = async ({ pid, port }: Runtime) => {
+const linuxOwnsPorts = async ({ pid, port }: Runtime, bearer: boolean) => {
   const proc = '/proc/' + pid
   const descriptors = join(proc, 'fd')
   const sockets = new Set(await Promise.all((await readdir(descriptors)).map(fd =>
@@ -72,7 +72,7 @@ const linuxOwnsPorts = async ({ pid, port }: Runtime) => {
       const fields = row.trim().split(/\s+/u)
       const [address, portHex] = (fields[1] ?? '').split(':')
       if (fields[3] === '0A' && Number.parseInt(portHex ?? '', 16) === port && sockets.has('socket:[' + fields[9] + ']')
-        && address && ['0100007F', '00000000', '00000000000000000000000000000000',
+        && address && (!bearer || address === '0100007F') && ['0100007F', '00000000', '00000000000000000000000000000000',
           '0000000000000000FFFF00000100007F'].includes(address)) return true
     }
   }
@@ -80,19 +80,19 @@ const linuxOwnsPorts = async ({ pid, port }: Runtime) => {
 }
 
 /** Match the published port to the current user's server, not any listener. */
-export const verifyT3LocalSource = async (directory: string, runtime: Runtime) => {
+export const verifyT3LocalSource = async (directory: string, runtime: Runtime, bearer = false) => {
   const paths = await ownedPaths(directory)
   if (!paths) return false
-  if (process.platform === 'win32') return windowsOwnsPorts(runtime, paths)
+  if (process.platform === 'win32') return windowsOwnsPorts(runtime, paths, bearer)
   if (!process.getuid || (process.platform !== 'linux' && process.platform !== 'darwin')) return false
   const processInfo = await run('/bin/ps', ['-p', String(runtime.pid), '-o', 'uid=', '-o', 'comm='])
   const match = /^(\d+)\s+(.+)$/u.exec(processInfo)
   if (!match || Number(match[1]) !== process.getuid()
     || !/^(?:t3|t3code|t3-code|node|nodejs|bun|T3 Code(?: Helper)?)$/iu.test(basename(match[2]!))) return false
-  if (process.platform === 'linux') return linuxOwnsPorts(runtime)
+  if (process.platform === 'linux') return linuxOwnsPorts(runtime, bearer)
   const sockets = await run('/usr/sbin/lsof',
     ['-nP', '-a', '-p', String(runtime.pid), '-iTCP:' + runtime.port, '-sTCP:LISTEN', '-Fn'])
   return sockets.split('\n').some(line =>
-    line === 'n127.0.0.1:' + runtime.port || line === 'n*:' + runtime.port
-    || line === 'n[::1]:' + runtime.port || line === 'n[::]:' + runtime.port)
+    line === 'n127.0.0.1:' + runtime.port || (!bearer && (line === 'n*:' + runtime.port
+    || line === 'n[::1]:' + runtime.port || line === 'n[::]:' + runtime.port)))
 }

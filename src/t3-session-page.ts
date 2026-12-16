@@ -19,6 +19,7 @@ const byActivity = (a: Row, b: Row) =>
 
 export function eligible(query: Query, position: Position, row: Row) {
   if (query.section !== 'all' && query.section !== row.section) return false
+  if (position.seen?.has(anchorOf(row.id))) return false
   if (!position.after) return true
   const [time, id] = position.after
   const when = Date.parse(row.activityAt)
@@ -27,13 +28,16 @@ export function eligible(query: Query, position: Position, row: Row) {
 
 export const anchorOf = (id: string) => createHash('sha256').update(id).digest('base64url').slice(0, 16)
 
-function advance(batch: Batch, before: Position, query: Query, emitted: Row[]): Position {
+function advance(batch: Batch, before: Position, query: Query, emitted: Row[], pending: boolean): Position {
   const { state, rows, start } = batch
   // Don't carry offsets, labels, totals, errors or response data from a blocked
   // source. Keep its previous boundary for a fresh scan after reconnection.
-  if (state !== 'complete' && state !== 'partial') return { after: before.after }
+  if (before.done || (state === 'complete' && batch.next === undefined && !pending)) return { done: true }
+  if (state !== 'complete' && state !== 'partial') return { after: before.after, seen: before.seen }
   const last = emitted.at(-1)
-  const pos: Position = { after: last ? [Date.parse(last.activityAt), last.id] : before.after }
+  const seen = new Set(before.seen)
+  for (const row of emitted) seen.add(anchorOf(row.id))
+  const pos: Position = { after: last ? [Date.parse(last.activityAt), last.id] : before.after, seen }
   if (start === undefined) return pos
   // A byte-trimmed row must be fetched again. Only pass rows actually emitted,
   // rows already covered by the watermark, and rows outside this filter.
@@ -56,40 +60,85 @@ export async function sessionPage(query: Query, scan: Resume, local: string, bat
     }
   }
   const sorted = [...candidates.values()].sort(byActivity)
+  // Once a source's fetched rows run out its next unseen match could
+  // precede any other source's head. Stop the merge there. An empty filtered
+  // batch still advances its native scan without skipping another source's row.
+  let available = sorted.length
+  for (const batch of batches) {
+    if (batch.next === undefined) continue
+    let last = sorted.length - 1
+    while (last >= 0 && sorted[last]!.environmentId !== batch.source.environmentId) last--
+    available = Math.min(available, last + 1)
+  }
   const render = async (size: number) => {
     const rows = sorted.slice(0, size)
     const pending = new Set(sorted.slice(size).map(row => row.environmentId))
-    const coverage: Coverage[] = batches.map(({ source, state, next }) => ({
+    const all: Coverage[] = batches.map(({ source, state, next }) => ({
       ...source, state: state === 'complete' && (next !== undefined || pending.has(source.environmentId))
         ? 'partial' : state,
     }))
-    let nextCursor: string | null = null
-    if (pending.size > 0 || batches.some(batch => batch.next !== undefined)) {
-      const positions = new Map<string, Position>()
-      for (const batch of batches) {
-        const id = batch.source.environmentId
-        const emitted = rows.filter(row => row.environmentId === id)
-        positions.set(id, advance(batch, scan.at(id), query, emitted))
+    const more = pending.size > 0 || batches.some(batch => batch.next !== undefined)
+    const complete = all.every(item => item.state === 'complete')
+    const sidebar = query.tool === 't3_list_sessions'
+    const total = complete && sidebar && !query.environmentId
+      ? new Set(batches.flatMap(b => b.rows.map(row => row.id))).size : undefined
+    const result = {
+      complete, coverage: all, nextCursor: null as string | null,
+      environmentId: query.environmentId ?? local, ...(total === undefined ? {} : { total }),
+      ...(sidebar ? { rows } : { threads: rows }),
+    }
+    // Try the full directory first. If necessary paginate coverage, leaving
+    // enough space for at least one compact row and the continuation handle.
+    let offset = 0
+    if (scan.coverageOffset || !fits({ ...result, nextCursor: more ? 'x'.repeat(80) : null })) {
+      if (size > 1) return undefined
+      const start = Math.min(scan.coverageOffset, all.length)
+      result.coverage = []
+      for (const entry of all.slice(start)) {
+        result.coverage.push(entry)
+        if (!fits({ ...result, nextCursor: 'x'.repeat(80), coverageContinues: true })) {
+          result.coverage.pop()
+          offset = start + result.coverage.length
+          break
+        }
       }
-      nextCursor = await scan.encode(local, positions)
     }
-    return {
-      complete: coverage.every(item => item.state === 'complete'), coverage, nextCursor,
-      environmentId: query.environmentId ?? local,
-      ...(query.tool === 't3_list_sessions' ? { rows } : { threads: rows }),
+    if (!more && !offset) return { result }
+    result.complete = false
+    if (offset) Object.assign(result, { coverageContinues: true })
+    const positions = new Map<string, Position>()
+    for (const batch of batches) {
+      const id = batch.source.environmentId
+      const emitted = rows.filter(row => row.environmentId === id)
+      positions.set(id, advance(batch, scan.at(id), query, emitted, pending.has(id)))
     }
+    const token = await scan.encode(local, positions, offset)
+    result.nextCursor = token.inline
+    if (token.inline.length <= maxCursorLength && fits(result)) return { result }
+    // Keep ordinary continuations self-contained. Move large encrypted
+    // histories off the wire only when shrinking the page cannot suffice.
+    if (size > 1 && token.inline.length < 4500) return undefined
+    result.nextCursor = token.handle
+    return { result, save: token.save }
   }
   let low = 0
-  let high = Math.min(limit, sorted.length)
+  let high = Math.min(limit, available)
+  // A final page needs no continuation. Check it directly since dropping
+  // that metadata can make it smaller than the page with one fewer row.
+  if (high === sorted.length && high > 0) {
+    const last = await render(high)
+    if (last && !last.result.nextCursor && fits(last.result)) return last.result
+  }
   while (low < high) {
     const mid = Math.ceil((low + high) / 2)
-    const result = await render(mid)
-    if (fits(result) && (result.nextCursor?.length ?? 0) <= maxCursorLength) low = mid
+    const page = await render(mid)
+    if (page && fits(page.result)) low = mid
     else high = mid - 1
   }
-  const result = await render(low)
-  if ((!low && sorted.length) || !fits(result) || (result.nextCursor?.length ?? 0) > maxCursorLength) {
-    throw new T3CodeMcpError('t3_page_too_large', 'Select one T3 environment to narrow the page.')
+  const page = await render(low)
+  if (!page || (!low && available) || !fits(page.result)) {
+    throw new T3CodeMcpError('t3_page_too_large', 'The T3 session metadata exceeds the response limit.')
   }
-  return result
+  if (page.save) await page.save()
+  return page.result
 }

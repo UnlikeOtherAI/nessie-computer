@@ -4,10 +4,10 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { z } from 'zod'
 import { runT3Cli } from './t3-cli.js'
 import { readLocalT3Sessions, verifiedT3Runtime } from './t3-local-sessions.js'
-import { bounded, linkedPage, linkedRead, readFailure } from './t3-linked-sources.js'
-import { openT3Reader, type Reader } from './t3-read-client.js'
+import { bounded, linkedPage, linkedRead, readFailure, type Deadline } from './t3-linked-sources.js'
+import { closeT3Readers, openT3Reader, type Reader } from './t3-read-client.js'
 import { count, environment, fromThread, invalid, nonEmptyString, readResult, sections, sessionRow, summary,
-  T3CodeMcpError, targetOf, textResult, type Query } from './t3-session-model.js'
+  T3CodeMcpError, targetOf, textResult, writeReceipt, type Query } from './t3-session-model.js'
 import { sessionPage } from './t3-session-page.js'
 import { maxCursorLength, resume } from './t3-session-cursor.js'
 
@@ -21,7 +21,7 @@ const pageFields = {
     description: 'Omit for local. Pass "all" for this computer and every linked computer, or one environment ID.' },
   cursor: { type: 'string', minLength: 1, maxLength: maxCursorLength,
     description: 'Return nextCursor with the same filters.' },
-  limit: { type: 'integer', minimum: 1, maximum: 200, default: 12 },
+  limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
 }
 
 const tools = [
@@ -98,17 +98,19 @@ const tools = [
 ]
 
 type Dependencies = {
+  signal?: AbortSignal
   cliPath?: string
   readSessions?: typeof readLocalT3Sessions
   runCli?: (cliPath: string, args: string[]) => Promise<unknown>
   openReader?: typeof openT3Reader
   cursorKey?: () => Promise<Buffer>
+  cursorDirectory?: string
   timeoutMs?: number
   localId?: () => Promise<string | undefined>
 }
 type Input = Dependencies & { name: string; args: Record<string, unknown> }
 
-async function withReader<T>(input: Input, cli: string, work: (reader: Reader, until: number) => Promise<T>) {
+async function withReader<T>(input: Input, cli: string, work: (reader: Reader, deadline: Deadline) => Promise<T>) {
   // Reserve three seconds of the 25 s deadline for revoking our own session.
   const until = Date.now() + 21_000
   let reader: Reader | undefined
@@ -119,8 +121,8 @@ async function withReader<T>(input: Input, cli: string, work: (reader: Reader, u
         await reader.close()
         signal.throwIfAborted()
       }
-      return work(reader, until)
-    })
+      return work(reader, { signal, until })
+    }, input.signal)
   } finally { await reader?.close() }
 }
 
@@ -132,12 +134,12 @@ async function list(input: Input, cli: string) {
   const environmentId = args.environmentId === undefined ? undefined
     : nonEmptyString(args.environmentId, 128, 'environmentId')
   if (environmentId && environmentId !== 'all' && !environment.safeParse(environmentId).success) invalid('environmentId')
-  const limit = count(args.limit, 12, 200, 'limit')
+  const limit = count(args.limit, 50, 200, 'limit')
   const query: Query = { tool: name, section, project, environmentId }
-  const scan = await resume(query, args.cursor, input.cursorKey)
+  const scan = await resume(query, args.cursor, input.cursorKey, input.cursorDirectory)
   if (environmentId) {
-    return withReader(input, cli, (reader, until) =>
-      linkedPage(reader, query, scan, limit, until, input.timeoutMs))
+    return withReader(input, cli, (reader, deadline) =>
+      linkedPage(reader, query, scan, limit, deadline, input.timeoutMs))
   }
   if (name === 't3_list_sessions') {
     const sample = await (input.readSessions ?? readLocalT3Sessions)()
@@ -177,7 +179,8 @@ export const callT3CodeMcpTool = async (input: Input): Promise<unknown> => {
     const messages = count(input.args.messages, 10, 100, 'messages')
     try {
       if (target.environmentId) {
-        return await withReader(input, cli, reader => linkedRead(reader, target, messages, input.timeoutMs))
+        return await withReader(input, cli, (reader, deadline) =>
+          linkedRead(reader, target, messages, deadline, input.timeoutMs))
       }
       const argv = ['thread', 'show', '--json']
       if (input.args.messages !== undefined) argv.push('--messages', String(messages))
@@ -196,14 +199,14 @@ export const callT3CodeMcpTool = async (input: Input): Promise<unknown> => {
     if (input.args.worktree !== undefined) args.push('--worktree', nonEmptyString(input.args.worktree, 200, 'worktree'))
     if (input.args.branch !== undefined) args.push('--branch', nonEmptyString(input.args.branch, 200, 'branch'))
     args.push('--', project, message)
-    return run(cli, args)
+    return writeReceipt(await run(cli, args))
   }
 
   if (input.name === 't3_thread_send') {
     const { threadId, environmentId } = targetOf(input.args)
     if (environmentId) invalid('threadId')
     const message = nonEmptyString(input.args.message, 32_000, 'message')
-    return run(cli, ['thread', 'send', '--json', '--', threadId, message])
+    return writeReceipt(await run(cli, ['thread', 'send', '--json', '--', threadId, message]), threadId)
   }
 
   throw new T3CodeMcpError('unsupported_tool')
@@ -212,10 +215,11 @@ export const callT3CodeMcpTool = async (input: Input): Promise<unknown> => {
 export const createT3CodeMcp = (dependencies: Dependencies = {}) => {
   const server = new Server({ name: 'nessie-t3-code', version: '1.0.0' }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     try {
       const result = await callT3CodeMcpTool({
         ...dependencies, name: request.params.name,
+        signal: dependencies.signal ? AbortSignal.any([extra.signal, dependencies.signal]) : extra.signal,
         args: (request.params.arguments ?? {}) as Record<string, unknown>,
       })
       return textResult(result)
@@ -229,5 +233,19 @@ export const createT3CodeMcp = (dependencies: Dependencies = {}) => {
 }
 
 export const serveT3CodeMcp = async (): Promise<void> => {
-  await createT3CodeMcp().connect(new StdioServerTransport())
+  const transport = new StdioServerTransport()
+  const stopping = new AbortController()
+  const server = createT3CodeMcp({ signal: stopping.signal })
+  const shutdown = () => {
+    if (stopping.signal.aborted) return
+    stopping.abort()
+    // The daemon grants two seconds between SIGTERM and forced termination.
+    setTimeout(() => process.exit(0), 1500).unref()
+    void Promise.allSettled([closeT3Readers(), server.close()]).then(() => process.exit(0))
+  }
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
+  process.stdin.once('end', shutdown)
+  transport.onclose = shutdown
+  await server.connect(transport)
 }

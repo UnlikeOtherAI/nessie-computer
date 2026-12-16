@@ -5,7 +5,7 @@ import { ownedFile, readT3Runtime, t3DataDir } from './t3-connect-discovery.js'
 import { verifyT3LocalSource } from './t3-local-source.js'
 import { readT3SessionDatabase } from './t3-session-reader.js'
 
-export const verifiedT3Runtime = async (directory = t3DataDir()) => {
+export const verifiedT3Runtime = async (directory = t3DataDir(), bearer = false) => {
   try {
     const runtime = await readT3Runtime(directory)
     if (!runtime) return undefined
@@ -13,7 +13,7 @@ export const verifiedT3Runtime = async (directory = t3DataDir()) => {
     const file = join(directory, 'statev2.sqlite')
     if (!await ownedFile(identity, 128) || !await ownedFile(file)) return undefined
     const environmentId = (await readFile(identity, 'utf8')).trim()
-    if (!await verifyT3LocalSource(directory, runtime)) return undefined
+    if (!await verifyT3LocalSource(directory, runtime, bearer)) return undefined
     return { ...runtime, environmentId, file }
   } catch { return undefined }
 }

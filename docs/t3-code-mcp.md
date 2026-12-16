@@ -15,7 +15,8 @@ sessions** list in Nessie remains local and contains no messages.
    (a project ID). Omit the project for all projects on the selected sources.
 3. Check `complete` and `coverage`. Read `rows` from `t3_list_sessions` or
    `threads` from `t3_thread_list`. Both return a page object with
-   `nextCursor`. There is no global total. Pass the next cursor back as
+   `nextCursor`. Only a complete local sidebar list includes `total`.
+   Pass the next cursor back as
    `cursor` on the same tool with the same filters until it is null.
 4. Pass a row's `ref` unchanged as `threadId` to `t3_thread_show`, for example
    `{"threadId":"t3:workstation:mcp:example","messages":5}`. A plain ID
@@ -24,9 +25,14 @@ sessions** list in Nessie remains local and contains no messages.
 
 Omitting `environmentId` preserves local selection. The session tool uses
 the sidebar snapshot (up to 1,000 rows or 512 KiB). The thread tool uses
-`t3 thread list` with a project ID or path (defaulting to the current directory). These local
-lists omit subagents. Use an explicit environment ID or `"all"` to ask the
+`t3 thread list` with a project ID or path (defaulting to the current
+directory). These local lists omit subagents. Use an explicit environment ID or `"all"` to ask the
 server for children and to continue beyond a partial sidebar snapshot.
+
+**Compatibility.** The old `t3_thread_list` returned a bare array. That array
+could exceed 100 KiB and cause the daemon to reject the entire result. Read
+the `threads` field of each page now, even when using the default local
+selection. A computer without the requested project contributes no matches.
 
 Rows include the source `environmentId` and `label`, project, title, status,
 `activityAt`, `kind` (`standalone` or `delegated`) and a stable reference
@@ -34,8 +40,10 @@ Rows include the source `environmentId` and `label`, project, title, status,
 references. It distinguishes a failed child read even after a link disappears.
 Native thread IDs may include colons. Delegated rows include the parent ID
 when provided by T3 and the parent environment for cross-computer delegation.
-The server supplies project IDs. The adapter looks up names for the first
-100 projects per source. The sidebar supplies project names.
+The server supplies project IDs. Unfiltered lists look up names for the
+first 100 projects per source. With a project filter the adapter follows
+the catalog until it finds that ID or reaches the end, within the source's
+time limit. The sidebar supplies project names.
 
 ## Coverage and continuation
 
@@ -55,35 +63,56 @@ incomplete coverage. Retry unavailable computers separately. If T3 cannot
 verify the source directory, the entire request fails.
 
 Pages order matching rows by newest activity, then descending thread and
-environment IDs. Set `limit` from 1 to 200 (default 12). The opaque cursor
-remembers each source's last emitted boundary and checks for shifted offsets
-on continuation. A returning source resumes behind its previous boundary.
-Start a fresh list to pick up newer activity. This is a live list. A changed
-filter or modified cursor returns `invalid_arguments`. Only an owner-private
-encryption key in `~/.local/state/nessie-t3-reader/cursor.key` persists across
-adapter restarts. Removing the key invalidates existing cursors.
+environment IDs. Set `limit` from 1 to 200 (default 50). Fewer rows can fit
+once the adapter includes coverage and continuation data. A filtered page
+can be empty while the adapter looks for a computer's first matching row.
+If `coverageContinues` is true, further coverage entries follow on the next
+page. Follow every non-null cursor in both cases.
+
+The cursor remembers emitted IDs by fingerprint and checks for shifted
+offsets. A returning computer resumes behind its previous boundary. This
+is a live list. Start a fresh list to pick up newer activity. The adapter
+checks current links on each page and skips further data requests to
+computers whose matches have already been returned.
+
+Continuations expire one hour after the first request. Changed filters,
+expired or modified cursors return `invalid_arguments`. Ordinary cursors
+contain their own encrypted positions. If the history cannot fit, a short
+handle points to encrypted positions and fingerprints stored alongside
+`~/.local/state/nessie-t3-reader/cursor.key` in an owner-private directory.
+The adapter keeps up to 128 such files of up to 512 KiB each, pruning
+expired and older files when writing another. It stores no messages,
+titles or credentials there. Removing the key invalidates existing cursors.
 
 `t3_thread_show` returns the latest messages in chronological order
 (`messages` from 1 to 100, default 10). Its `complete` flag applies to that
-window. Dropped messages or shortened text set `truncated: true`. Shortened
-bodies end in `… [truncated]`. Failed reads return
-`t3_delegated_child_read_unavailable` or `t3_thread_read_unavailable`.
+window. A short reply with older messages still available, dropped messages
+or shortened text sets `truncated: true`. Shortened bodies end in
+`… [truncated]`. Plain local reads retain safe thread state and the CLI's
+redacted `error` field. Failed reads distinguish delegated children from
+standalone threads. A stopped server or oversized response has its own error.
 
 ## Access and limits
 
-The local adapter verifies the runtime's owner, files, process and loopback
-listener. It uses a fresh one-minute `mcp-client` session limited to
+The local adapter verifies the runtime's owner, files and process. Before
+sending a bearer it requires that process to listen explicitly on
+`127.0.0.1` and connects directly without proxies or redirects. It uses
+a fresh one-minute `mcp-client` session limited to
 `orchestration:read` at the local server's `/mcp` endpoint and requests
 revocation on close. Each page and linked read checks `t3_environment_links`.
 T3 forwards `t3_project_list`, `t3_thread_list` and `t3_thread_read` for the
 selected environment using its own link credentials. A reachable link,
 reference or cursor grants no access. A failed peer read never falls back
 to a local thread. Start and send stay local and send rejects references.
+They return compact receipts. If T3 exited successfully but its receipt
+could not be parsed, the result includes `ok: true` and `receiptUnparsed: true`.
+Check the thread before retrying to avoid duplicating a write.
 
 The adapter checks up to three computers concurrently, allows 6.5 seconds
 and up to five thread pages per source, and reserves cleanup time within a
 25-second call budget. It limits JSON text to both 10,000 UTF-16 code units
 and 10,000 UTF-8 bytes to leave room for quoting in the 12,000-character
-worker presentation. The serialized MCP result also stays within 48 KiB of
-the 65,536-byte allowance. If metadata alone leaves too little space, select
-one environment and retry.
+worker presentation. The serialized MCP result stays below 48 KiB within
+the 65,536-byte allowance. A cancelled request closes its own HTTP connection
+before another source can use its slot. On shutdown the adapter allows 1.5
+seconds to revoke its temporary sessions. T3's expiry covers a failed cleanup.

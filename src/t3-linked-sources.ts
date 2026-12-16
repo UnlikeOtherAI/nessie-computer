@@ -1,6 +1,7 @@
+import { drainRequests } from './t3-loopback.js'
 import { z } from 'zod'
 import { SourceError, type Reader } from './t3-read-client.js'
-import { displayText, environment, fromThread, readResult, summary, T3CodeMcpError,
+import { sourceLabel, environment, fromThread, readResult, summary, T3CodeMcpError,
   type Query, type Source, type Target, type Unavailable } from './t3-session-model.js'
 import { anchorOf, eligible, sessionPage, type Batch } from './t3-session-page.js'
 import type { Position, Resume } from './t3-session-cursor.js'
@@ -8,7 +9,7 @@ import type { Position, Resume } from './t3-session-cursor.js'
 const links = z.object({
   environmentId: environment,
   links: z.array(z.object({
-    environmentId: environment, label: z.string().min(1).max(256).transform(displayText), status: z.string(),
+    environmentId: environment, label: z.unknown(), status: z.string(),
     expiresAt: z.string().datetime({ offset: true }).nullish(),
   })).max(128),
 })
@@ -19,27 +20,40 @@ const projects = z.object({
 })
 type Entry = { source: Source; blocked?: Unavailable }
 
-export async function bounded<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export type Deadline = { signal: AbortSignal; until: number }
+export async function bounded<T>(ms: number, work: (signal: AbortSignal) => Promise<T>,
+  parent?: AbortSignal): Promise<T> {
+  if (ms <= 0 || parent?.aborted) throw new SourceError('unreachable')
   const controller = new AbortController()
-  let timer: NodeJS.Timeout | undefined
+  const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
+  const timer = setTimeout(() => controller.abort(), ms)
   try {
-    return await Promise.race([work(controller.signal), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { controller.abort(); reject(new SourceError('unreachable')) }, ms)
-    })])
-  } finally { clearTimeout(timer) }
+    const aborted = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(new SourceError('unreachable')), { once: true })
+    })
+    return await Promise.race([aborted, work(signal)])
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+    await drainRequests(signal)
+  }
+}
+
+function within<T>(deadline: Deadline, timeout: number, work: (signal: AbortSignal) => Promise<T>) {
+  return bounded(Math.min(timeout, deadline.until - Date.now()), work, deadline.signal)
 }
 
 // Resolve on every page and every show, including a reference issued before
 // unlink. Never use an address, token, or diagnostic from an environment list.
-async function discover(reader: Reader, timeout: number) {
-  const result = links.parse(await bounded(timeout, signal => reader.call('t3_environment_links', {}, signal)))
+async function discover(reader: Reader, timeout: number, deadline: Deadline) {
+  const result = links.parse(await within(deadline, timeout, signal => reader.call('t3_environment_links', {}, signal)))
   if (result.environmentId !== reader.local.environmentId) throw new SourceError('restricted')
   const sources = new Map<string, Entry>([[result.environmentId, { source: reader.local }]])
   for (const { environmentId, label, status, expiresAt } of result.links) {
     if (sources.has(environmentId)) throw new SourceError('restricted')
     const blocked = status === 'expired' || (expiresAt && Date.parse(expiresAt) <= Date.now()) ? 'expired'
       : status === 'reachable' ? undefined : status === 'unreachable' ? 'unreachable' : 'restricted'
-    sources.set(environmentId, { source: { environmentId, label }, blocked })
+    sources.set(environmentId, { source: { environmentId, label: sourceLabel(environmentId, label) }, blocked })
   }
   return sources
 }
@@ -52,10 +66,22 @@ async function listSource(reader: Reader, source: Source, query: Query, position
   limit: number, signal: AbortSignal): Promise<Batch> {
   const { environmentId } = source
   const titles = new Map<string, string>()
-  // Limit the name lookup to one page. Further projects still have their
-  // source's project ID. Never project project roots or extra metadata.
-  const catalog = projects.parse(await reader.call('t3_project_list', { environmentId, limit: 100 }, signal))
-  for (const project of catalog.projects) titles.set(project.id, project.title)
+  // One page for display names. For a project filter follow its catalog
+  // until it matches or ends, within the same per-source deadline. T3
+  // returns invalid_request if we ask for threads in an unknown project.
+  let projectCursor = 0
+  for (;;) {
+    signal.throwIfAborted()
+    const catalog = projects.parse(await reader.call('t3_project_list',
+      { environmentId, limit: 100, cursor: projectCursor }, signal))
+    for (const project of catalog.projects) {
+      if (!query.project || project.id === query.project) titles.set(project.id, project.title)
+    }
+    if (!query.project || titles.has(query.project)) break
+    if (catalog.nextCursor === null) return { source, rows: [], state: 'complete' }
+    if (catalog.nextCursor <= projectCursor || !catalog.projects.length) throw new SourceError('unreachable')
+    projectCursor = catalog.nextCursor
+  }
   const params = {
     environmentId, includeSubagents: true, limit: 100,
     ...(query.project ? { projectId: query.project } : { allProjects: true }),
@@ -88,12 +114,12 @@ async function listSource(reader: Reader, source: Source, query: Query, position
 }
 
 export async function linkedPage(reader: Reader, query: Query, scan: Resume,
-  limit: number, until: number, timeout = 6500) {
+  limit: number, deadline: Deadline, timeout = 6500) {
   const local = reader.local.environmentId
   const requested = query.environmentId!
   let sources: Map<string, Entry>
   try {
-    sources = await discover(reader, timeout)
+    sources = await discover(reader, timeout, deadline)
   } catch {
     throw new T3CodeMcpError('t3_links_unavailable', 'T3 Code could not verify linked computers.')
   }
@@ -110,10 +136,14 @@ export async function linkedPage(reader: Reader, query: Query, scan: Resume,
         batches[slot] = { source, state: entry?.blocked ?? 'restricted', rows: [] }
         continue
       }
-      const ms = Math.min(timeout, until - Date.now())
+      const position = scan.at(id)
+      if (position.done) {
+        batches[slot] = { source, state: 'complete', rows: [] }
+        continue
+      }
       try {
-        if (ms <= 0) throw new SourceError('unreachable')
-        batches[slot] = await bounded(ms, signal => listSource(reader, source, query, scan.at(id), limit, signal))
+        batches[slot] = await within(deadline, timeout, signal =>
+          listSource(reader, source, query, position, limit, signal))
       } catch (error) { batches[slot] = unavailable(source, error) }
     }
   }
@@ -122,20 +152,21 @@ export async function linkedPage(reader: Reader, query: Query, scan: Resume,
 }
 
 export function readFailure(target: Target, error: unknown): never {
+  if (error instanceof T3CodeMcpError && ['t3_server_not_running', 't3_page_too_large'].includes(error.code)) throw error
   const detail = error instanceof SourceError ? error.state : 'unavailable'
   throw new T3CodeMcpError(target.child ? 't3_delegated_child_read_unavailable' : 't3_thread_read_unavailable',
     `The ${target.child ? 'delegated child' : 'standalone thread'} could not be read (${detail}).`)
 }
 
-export async function linkedRead(reader: Reader, target: Target, messages: number, timeout = 6500) {
+export async function linkedRead(reader: Reader, target: Target, messages: number, deadline: Deadline, timeout = 6500) {
   const { environmentId, threadId } = target
   const entry = environmentId === reader.local.environmentId ? { source: reader.local }
-    : (await discover(reader, timeout)).get(environmentId!)
+    : (await discover(reader, timeout, deadline)).get(environmentId!)
   if (!entry || entry.blocked) throw new SourceError(entry?.blocked ?? 'restricted')
   // The receiving T3 server reauthorises this exact thread. Never retry a
   // failed remote read against a same-named local thread.
-  const result = await bounded(timeout, signal => reader.call('t3_thread_read', {
-    environmentId, threadId, view: 'messages', limit: messages, runLimit: 1, maxCharsPerItem: 12_000,
+  const result = await within(deadline, timeout, signal => reader.call('t3_thread_read', {
+    environmentId, threadId, view: 'messages', limit: messages, runLimit: 1, maxCharsPerItem: 8000,
   }, signal))
   return readResult(target, result, messages, entry.source)
 }

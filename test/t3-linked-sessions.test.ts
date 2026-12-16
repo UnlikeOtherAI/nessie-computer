@@ -6,64 +6,11 @@ import { join } from 'node:path'
 import { cursorKey } from '../src/t3-session-cursor.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { createT3CodeMcp, callT3CodeMcpTool, T3CodeMcpError } from '../src/t3-code-mcp.js'
-import { type Reader, SourceError } from '../src/t3-read-client.js'
-import { type Coverage, type Row } from '../src/t3-session-model.js'
+import { createT3CodeMcp, callT3CodeMcpTool } from '../src/t3-code-mcp.js'
+import { SourceError } from '../src/t3-read-client.js'
+import { type Row } from '../src/t3-session-model.js'
 
-const time = (minute: number) => new Date(Date.UTC(2026, 11, 1, 12, minute)).toISOString()
-const item = (threadId: string, minute: number, title = threadId) => ({
-  threadId, projectId: 'p', title, updatedAt: time(minute), status: 'running',
-  ...threadId.startsWith('kid') ? { parentThreadId: 'parent', relationshipToParent: 'subagent' } : {},
-})
-const link = (environmentId: string, status = 'reachable') => ({
-  environmentId, label: environmentId.toUpperCase(), status, lastError: 'private diagnostic',
-  expiresAt: '2099-01-01T00:00:00Z',
-})
-type Page = { rows: Row[]; threads: Row[]; coverage: Coverage[]; complete: boolean; nextCursor: string | null }
-type Args = Record<string, unknown>
-const fixture = () => {
-  const sources = new Map([
-    ['local', [item('same', 10), item('local2', 6), item('local3', 4)]],
-    ['one', [item('same', 11), item('kid:abc%3A', 5), item('only1', 3)]],
-    ['two', [item('revoke', 9), item('safe', 8), item('safe2', 7)]],
-  ])
-  const calls: Array<{ name: string; args: Args }> = []
-  const denied = new Set<string>()
-  const restricted = new Set<string>()
-  const f = {
-    links: [link('one'), link('two')], sources, denied, restricted, calls, body: '', pageSize: 100,
-    async call(name: string, args: Args) {
-      calls.push({ name, args })
-      if (name === 't3_environment_links') return { environmentId: 'local', links: f.links }
-      const id = String(args.environmentId)
-      if (restricted.has(id)) throw new SourceError('restricted')
-      if (name === 't3_project_list') return { projects: [{ id: 'p', title: 'Project ' + id }], nextCursor: null }
-      const rows = sources.get(id)!.filter(row => !denied.has(row.threadId))
-      if (name === 't3_thread_list') {
-        const cursor = Number(args.cursor)
-        const end = cursor + Math.min(Number(args.limit), f.pageSize)
-        return { threads: rows.slice(cursor, end), nextCursor: end < rows.length ? end : null, total: rows.length }
-      }
-      assert.equal(name, 't3_thread_read')
-      const thread = rows.find(row => row.threadId === args.threadId)
-      if (!thread) throw new Error('forbidden private title and message')
-      return { thread, items: [
-        { position: 12, type: 'assistant_message', text: f.body || 'answer ' + id },
-        { position: 10, type: 'user_message', text: 'question' },
-      ] }
-    },
-  }
-  const reader: Reader = { local: { environmentId: 'local', label: 'Local' },
-    call: (name, args) => f.call(name, args), close: async () => {} }
-  const deps = { cursorKey: async () => Buffer.alloc(32), openReader: async () => reader,
-    runCli: async () => { throw Error('unexpected CLI call') } }
-  const call = (name: string, args: Args) => callT3CodeMcpTool({ name, args, ...deps })
-  const page = (args: Args = {}) => call('t3_list_sessions', { environmentId: 'all', ...args }) as Promise<Page>
-  const show = (threadId: string, args: Args = {}) => call('t3_thread_show', { threadId, ...args })
-  return { f, reader, deps, call, page, show }
-}
-const fails = (code: string) => (e: unknown) => e instanceof T3CodeMcpError && e.code === code
-  && !/private|secret|forbidden/u.test(e.message)
+import { fixture, fails, item, link, time, type Args, type Page } from './t3-session-fixture.js'
 
 test('source-qualified refs route identical ids, child ids, and explicit source reads through local T3', async () => {
   const { page, f, show, call } = fixture()
@@ -86,7 +33,7 @@ test('source-qualified refs route identical ids, child ids, and explicit source 
   }
   await show('safe', { environmentId: 'two', messages: 3 })
   assert.deepEqual(f.calls.at(-1)?.args, {
-    environmentId: 'two', threadId: 'safe', view: 'messages', limit: 3, runLimit: 1, maxCharsPerItem: 12_000,
+    environmentId: 'two', threadId: 'safe', view: 'messages', limit: 3, runLimit: 1, maxCharsPerItem: 8000,
   })
   const selected = await call('t3_thread_list', { environmentId: 'one', project: 'p' }) as Page
   assert.equal(selected.threads.length, 3)
@@ -219,14 +166,16 @@ test('one hanging source times out and fan-out stays bounded', async () => {
   assert.ok(peak > 1 && peak <= 3)
 })
 
-test('real MCP envelopes stay within budget for both lists and show, including escaped and multibyte text', async () => {
+test('real MCP envelopes stay within budget for both lists and show, including escaped and multibyte text', async t => {
+  const cursorDirectory = await mkdtemp(join(tmpdir(), 't3-large-'))
+  t.after(() => rm(cursorDirectory, { recursive: true, force: true }))
   const { deps, f } = fixture()
   const huge = '\u0001😀"\\'.repeat(600)
   const rows = Array.from({ length: 201 }, (_, i) => item('item' + i, 300 - i, huge))
   f.sources.set('one', rows)
   f.body = huge.repeat(50)
   const [left, right] = InMemoryTransport.createLinkedPair()
-  const server = createT3CodeMcp({ ...deps, localId: async () => 'local',
+  const server = createT3CodeMcp({ ...deps, cursorDirectory, localId: async () => 'local',
     readSessions: async () => ({ environmentId: 'local', more: false,
       rows: rows.map(row => ({ ...row, id: row.threadId, running: true })) }),
     runCli: async (_, argv) => argv[1] === 'list' ? rows : {
@@ -352,14 +301,14 @@ test('T3 native page boundaries preserve equal timestamps, offsets and cursor in
       const { f, deps } = fixture()
       f.sources.set('one', rows)
       const args = { environmentId: 'one', limit: 35, cursor }
-      const result = await callT3CodeMcpTool({ ...deps, cursorKey: () => cursorKey(dir),
+      const result = await callT3CodeMcpTool({ ...deps, cursorDirectory: dir, cursorKey: () => cursorKey(dir),
         name: 't3_thread_list', args }) as Page
       ids.push(...result.threads.map(t => t.id))
       assert.ok(ids.length <= rows.length)
       cursor = result.nextCursor
       if (cursor) {
         const changed = cursor.slice(0, 12) + (cursor[12] === 'X' ? 'Y' : 'X') + cursor.slice(13)
-        await assert.rejects(callT3CodeMcpTool({ ...deps, cursorKey: () => cursorKey(dir),
+        await assert.rejects(callT3CodeMcpTool({ ...deps, cursorDirectory: dir, cursorKey: () => cursorKey(dir),
           name: 't3_thread_list', args: { ...args, cursor: changed } }), fails('invalid_arguments'))
       }
     } while (cursor)
@@ -379,4 +328,21 @@ test('private paths, relay URLs, credentials and CLI diagnostics never escape in
   const runCli = async () => { throw new Error(privateText) }
   await assert.rejects(callT3CodeMcpTool({ name: 't3_thread_show', args: { threadId: 'local' }, runCli }),
     fails('t3_thread_read_unavailable'))
+})
+
+test('earlierPosition marks a short upstream window incomplete for linked and local references', async () => {
+  const { f, reader, show } = fixture()
+  reader.call = async (name, args) => name !== 't3_thread_read' ? f.call(name, args) : {
+    thread: item('same', 2), earlierPosition: 0,
+    items: [{ type: 'assistant_message', position: 1, text: 'latest', textTruncated: false }],
+  }
+  for (const id of ['one', 'local']) {
+    const read = async (messages: number) => show('t3:' + id + ':same', { messages }) as Promise<{
+      complete: boolean; truncated: boolean
+    }>
+    const short = await read(10)
+    assert.ok(!short.complete && short.truncated)
+    const full = await read(1)
+    assert.ok(full.complete && !full.truncated)
+  }
 })
