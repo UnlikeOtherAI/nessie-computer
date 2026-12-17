@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { ExecutorCodingSessionOwnerKeySchema, ExecutorCodingSessionSummarySchema } from './executor-coding-sessions.js'
+import { T3ThreadOrganizeStateSchema } from './t3-local-sessions.js'
 import { ExecutorSessionAnswerSchema, ExecutorSessionRequestListSchema } from './executor-session-requests.js'
 import { ExecutorCodingSessionAuthoritySchema, ExecutorManagedSessionEvidenceSchema } from './executor-session-authority.js'
 import {
@@ -155,6 +156,7 @@ export const ExecutorSessionViewResponseSchema = z.object({
 const HostSessionSummarySchema = ExecutorCodingSessionSummarySchema.omit({ ownerKey: true })
 export const ExecutorHostSessionListSchema = z.array(HostSessionSummarySchema.extend({
   executorId: z.string().uuid(), executorLabel: z.string(), shared: z.boolean(),
+  organize: T3ThreadOrganizeStateSchema.optional(),
 }).strict()).max(200)
 
 export const ExecutorSessionSharesSchema = z.array(z.object({

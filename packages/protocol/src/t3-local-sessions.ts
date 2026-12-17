@@ -113,6 +113,11 @@ export const T3LocalSessionRowSchema = z.object({
   pullRequestState: z.enum(['open', 'merged', 'closed', 'draft']).optional(),
 }).strict()
 export type T3LocalSessionRow = z.infer<typeof T3LocalSessionRowSchema>
+export const T3ThreadOrganizeStateSchema = T3LocalSessionRowSchema.pick({
+  settledAt: true, archivedAt: true, snoozedUntil: true, group: true,
+  settled: true, archived: true, pinned: true, snoozed: true,
+})
+export type T3ThreadOrganizeState = z.infer<typeof T3ThreadOrganizeStateSchema>
 export const T3SessionOrganizeRowSchema = T3LocalSessionRowSchema.extend(T3ThreadOrganizeAccessSchema.partial().shape)
 export const T3ThreadOrganizeResultSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), observedAt: z.string().datetime(), row: T3SessionOrganizeRowSchema }).strict(),
