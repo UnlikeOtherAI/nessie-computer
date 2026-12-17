@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads'
 import type { T3LocalSnapshot } from '@nessie/executor-protocol'
 
-type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'>
+type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'> & { activeT3Sessions?: number; activeT3ThreadIds?: string[] }
 export type T3SessionRead = Sample | 'busy' | undefined
 
 // Keep synchronous SQLite off the daemon's event loop. The program is embedded
@@ -53,14 +53,28 @@ const parseIcon = raw => {
   } catch {}
   return null
 }
+const read = () => {
 try {
-  const db = new DatabaseSync(workerData, { readOnly: true, allowExtension: false })
+  const db = new DatabaseSync(workerData.file, { readOnly: true, allowExtension: false })
   try {
     db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=200')
     const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
     const tableCols = name => {
       if (!hasTable(name)) return new Set()
       return new Set(db.prepare("PRAGMA table_info(" + name + ")").all().map(c => String(c.name)))
+    }
+    if (workerData.capacityOnly) {
+      const result = db.prepare(
+        "SELECT t.thread_id AS id, COUNT(*) OVER () AS count FROM orchestration_v2_projection_threads t" +
+        " JOIN projection_projects p ON p.project_id = t.project_id" +
+        " WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL" +
+        " AND (SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id" +
+        " ORDER BY r.ordinal DESC LIMIT 1) IN ('preparing', 'queued', 'starting', 'running', 'waiting')" +
+        " ORDER BY t.thread_id LIMIT 257"
+      ).all()
+      parentPort.postMessage({ activeT3Sessions: result[0]?.count ?? 0,
+        ...(result.length <= 256 ? { activeT3ThreadIds: result.map(row => row.id) } : {}), rows: [], more: false })
+      return
     }
     const tCols = tableCols('orchestration_v2_projection_threads')
     const pCols = tableCols('projection_projects')
@@ -193,10 +207,12 @@ try {
   const primary = error.errcode & 0xff
   parentPort.postMessage(primary === 5 || primary === 6 ? 'busy' : undefined)
 }
+}
+read()
 `
 
-export const readT3SessionDatabase = async (file: string): Promise<T3SessionRead> => {
-  const worker = new Worker(program, { eval: true, execArgv: [], workerData: file })
+export const readT3SessionDatabase = async (file: string, capacityOnly = false): Promise<T3SessionRead> => {
+  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly } })
   const result = await new Promise<T3SessionRead>(resolve => {
     const done = (sample: T3SessionRead) => { clearTimeout(timeout); resolve(sample) }
     const timeout = setTimeout(() => done('busy'), 5000)

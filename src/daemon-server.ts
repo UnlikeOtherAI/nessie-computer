@@ -206,9 +206,9 @@ export const serveExecutor = async (
             if (attempt.current()) monitor.connected(true)
           }, folderSync.summary(), executorApi, { status: software, onRequest: async request => {
             await requestSoftwareUpdate(request)
-          } }, monitor.current(), (request) => {
+          } }, monitor.current(), (request, devSupported) => {
             // The first upload carries the already sampled minute, without waiting for a new one.
-            if (monitor.request(request)) cadence.wake(['heartbeat'])
+            if (monitor.request(request, devSupported)) cadence.wake(['heartbeat'])
           }, pause.report(live.current.connectionEpoch), imessage.heartbeat(),
           t3Connect(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
             live.commandRules, localMcpPolicyOf(live.current)),

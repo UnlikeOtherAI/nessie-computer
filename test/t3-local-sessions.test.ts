@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,9 +8,21 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { T3SessionsReportSchema } from '@nessie/executor-protocol'
 import { readLocalT3Sessions } from '../src/t3-local-sessions.js'
+import { isT3ServerProgram } from '../src/t3-local-source.js'
+import { readT3SessionDatabase } from '../src/t3-session-reader.js'
 import { createT3SessionSampler } from '../src/t3-session-sampler.js'
 
 const environmentId = '84c37ca7-90fe-4d15-b59c-32f9bad72e88'
+
+test('admits official T3 desktop executable names and rejects nearby spellings', () => {
+  assert.ok(isT3ServerProgram('T3 Code (Beta)', 'darwin'))
+  assert.ok(isT3ServerProgram('T3 Code (Nightly) Helper (Renderer)', 'darwin'))
+  assert.ok(isT3ServerProgram('T3 Code (Beta)', 'win32'))
+  assert.ok(isT3ServerProgram('t3code', 'linux'))
+  assert.ok(!isT3ServerProgram('T3 Code (Beta) Helper (Unverified)', 'darwin'))
+  assert.ok(!isT3ServerProgram('T3 Code (Beta Backup)', 'win32'))
+  assert.ok(!isT3ServerProgram('t3code-beta', 'linux'))
+})
 const key = '336f832f-0407-4d57-8838-f22bea23690a'
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 
@@ -26,9 +38,10 @@ test('only current top-level sessions of a live local server are listed', async 
   const { port } = address
   await writeFile(join(directory, 'server-runtime.json'), JSON.stringify({
     version: 1, pid: process.pid, port, origin: `http://127.0.0.1:${port}`,
-  }))
-  await writeFile(join(directory, 'environment-id'), environmentId)
-  const db = new DatabaseSync(join(directory, 'statev2.sqlite'))
+  }), { mode: 0o600 })
+  await writeFile(join(directory, 'environment-id'), environmentId, { mode: 0o600 })
+  const database = join(directory, 'statev2.sqlite')
+  const db = new DatabaseSync(database)
   db.exec(`
     CREATE TABLE projection_projects(project_id, archived_at, deleted_at);
     INSERT INTO projection_projects VALUES ('a',NULL,NULL),('b','archived',NULL);
@@ -38,14 +51,24 @@ test('only current top-level sessions of a live local server are listed', async 
       ('child','a','hidden','2026-01-01',NULL,NULL,'{"lineage":{"parentThreadId":"top"}}'),
       ('other','b','hidden','2026-01-01',NULL,NULL,'{}'),
       ('gone','a','hidden','2026-01-01',NULL,'deleted','{}'),
-      ('old','a','hidden','2026-01-01','archived',NULL,'{}');
+      ('old','a','hidden','2026-01-01','archived',NULL,'{}'),
+      ('superseded','a','hidden','2026-01-01',NULL,NULL,'{"lineage":{"parentThreadId":"top"}}');
     CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status);
-    INSERT INTO orchestration_v2_projection_runs VALUES ('top',1,'completed'),('top',2,'running');
+    INSERT INTO orchestration_v2_projection_runs VALUES
+      ('top',1,'completed'),('top',2,'running'),('child',1,'waiting'),('gone',1,'running'),
+      ('other',1,'running'),('old',1,'running'),('superseded',1,'running'),('superseded',2,'completed');
   `)
   db.close()
-  assert.deepEqual(await readLocalT3Sessions(directory), { environmentId, more: false, rows: [
-    { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true },
-  ] })
+  await chmod(database, 0o600)
+  assert.deepEqual(await readT3SessionDatabase(database, true), {
+    activeT3Sessions: 2, activeT3ThreadIds: ['child', 'top'], rows: [], more: false,
+  })
+  const expected = { more: false, rows: [
+    { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true,
+      section: 'working', status: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
+  ] }
+  assert.deepEqual(await readT3SessionDatabase(database), expected)
+  assert.deepEqual(await readLocalT3Sessions(directory), { environmentId, ...expected })
   server.close()
   await once(server, 'close')
   assert.equal(await readLocalT3Sessions(directory), undefined)

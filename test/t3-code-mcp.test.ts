@@ -31,7 +31,7 @@ test('t3_thread_show, t3_thread_start and t3_thread_send invoke t3 CLI with safe
   await callT3CodeMcpTool({ name: 't3_thread_show', args: { threadId: 't-1', messages: 10 }, cliPath: '/bin/t3', runCli })
   await callT3CodeMcpTool({
     name: 't3_thread_start',
-    args: { project: 'proj-1', message: 'Fix tests', title: 'Test fix', branch: 'fix/tests' },
+    args: { project: 'proj-1', message: 'Fix tests', title: 'Test fix', provider: 'codex', branch: 'fix/tests' },
     cliPath: '/bin/t3',
     runCli,
   })
@@ -39,7 +39,8 @@ test('t3_thread_show, t3_thread_start and t3_thread_send invoke t3 CLI with safe
 
   assert.deepEqual(calls, [
     { cli: '/bin/t3', args: ['thread', 'show', '--json', '--messages', '10', '--', 't-1'] },
-    { cli: '/bin/t3', args: ['thread', 'start', '--json', '--title', 'Test fix', '--branch', 'fix/tests', '--', 'proj-1', 'Fix tests'] },
+    { cli: '/bin/t3', args: ['thread', 'start', '--json', '--title', 'Test fix', '--provider', 'codex',
+      '--branch', 'fix/tests', '--', 'proj-1', 'Fix tests'] },
     { cli: '/bin/t3', args: ['thread', 'send', '--json', '--', 't-1', 'Continue'] },
   ])
 })
@@ -72,5 +73,58 @@ test('resolveDirectT3Executable extracts native .exe from Windows .cmd shim and 
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const capabilityFixture = {
+  providers: [{ providerInstanceId: 'codex-2', constraints: [], models: [{ id: 'fixture', options: [
+    { id: 'reasoningEffort', values: ['high', 'medium'] }, { id: 'fastMode', values: [true, false] },
+  ] }] }],
+}
+const explicit = { project: 'proj-1', message: 'Run the focused tests', provider: 'codex-2', model: 'fixture',
+  effort: 'high', options: { fastMode: false }, worktree: 'origin/main', branch: 'fixture/launch' }
+
+test('explicit options use the live catalogue and separate configured and observed facts', async () => {
+  const calls: string[] = []
+  const result = await callT3CodeMcpTool({
+    name: 't3_thread_start', args: explicit,
+    runCli: async (_, args) => {
+      calls.push('launch')
+      assert.deepEqual(args, ['thread', 'start', '--json', '--provider', 'codex-2', '--model', 'fixture',
+        '--worktree', 'origin/main', '--branch', 'fixture/launch', '--option', 'fastMode=false',
+        '--option', 'reasoningEffort=high', '--', 'proj-1', explicit.message])
+      return { threadId: 'thread-1', runId: 'run-1' }
+    },
+    withRead: (_, _run, read) => read(async name => {
+      calls.push(name)
+      return name === 'orchestrator_capabilities' ? capabilityFixture : {
+        thread: { threadId: 'thread-1' }, recentRuns: [
+          { runId: 'different-run', executedModel: 'other', executedEffort: 'low' },
+          { runId: 'run-1', startedAt: '2026-12-16T10:00:00Z', model: 'fixture', executedModel: 'reported-model' },
+        ],
+      }
+    }),
+  })
+  assert.deepEqual(calls, ['orchestrator_capabilities', 'launch', 't3_thread_read'])
+  assert.deepEqual(result, { threadId: 'thread-1', runId: 'run-1',
+    configured: { provider: 'codex-2', model: 'fixture', options: { fastMode: false, reasoningEffort: 'high' } },
+    observed: { executedModel: 'reported-model', effort: 'unknown' } })
+})
+
+test('refuses stale, unlisted and conflicting choices before the CLI launch', async () => {
+  for (const [args, catalogue] of [
+    [{ ...explicit, effort: 'max' }, capabilityFixture],
+    [{ ...explicit, options: { fastMode: 'false' } }, capabilityFixture],
+    [{ ...explicit, options: { reasoningEffort: 'high' } }, capabilityFixture],
+    [{ ...explicit, provider: 'another-account' }, capabilityFixture],
+    [explicit, { providers: [] }],
+    [explicit, { providers: [...capabilityFixture.providers, ...capabilityFixture.providers] }],
+  ] as const) {
+    let launched = false
+    await assert.rejects(callT3CodeMcpTool({ name: 't3_thread_start', args,
+      runCli: async () => { launched = true; return { threadId: 'bad' } },
+      withRead: (_, _run, read) => read(async () => catalogue),
+    }), { code: 'invalid_model_option' })
+    assert.equal(launched, false)
   }
 })

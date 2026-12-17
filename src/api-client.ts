@@ -82,6 +82,7 @@ export type ExecutorApiClient = {
   ) => Promise<{
     connectionEpoch: string; status: string; codingSessionClose?: unknown; existingSessionsAllowed?: boolean;
     softwareUpdateRequest?: ExecutorSoftwareUpdateRequest; monitorRequest?: unknown; imessage?: unknown
+    devMonitorSupported?: true
     t3Discovery?: true
     t3SessionsRequest?: unknown
     t3SessionsSupported?: true

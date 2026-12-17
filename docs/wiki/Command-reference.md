@@ -322,3 +322,20 @@ its local model host, and exits; `serve` then keeps the connection open.
 `configure` also saves the coding-session settings, under `codingSessions`.
 [What agents can use](What-agents-can-use.md#model-and-thinking-effort)
 describes the models and thinking efforts agents may pick.
+
+### Local T3 Code bridge
+
+The pairing owner can use their agent's local-app access to start a T3 session
+on the Computer. Supply the approved Nessie project to `orchestrator_capabilities`
+and `t3_project_checkout`. Checkout discovery only returns projects whose live
+Git origin matches the approved repository, with their base availability.
+If the project has several verified repositories, supply `repository` as
+`owner/repo` or `host/owner/repo`.
+In `t3_thread_start`, give the matched local project, the provider and model
+for explicit options, and a launch key. The Computer validates the catalogue,
+checkout, base and requested executables before starting T3 in an isolated
+worktree. Reuse the original key on the same Computer when a receipt is lost.
+The reply separates configured options from executed model and effort. The
+launch receipt includes evidence T3 confirms for the original run. Evidence
+that arrives after the reply is saved for the same launch key. Missing evidence stays unknown, including on a recovered
+receipt without the original run ID. Personal T3 projects and threads stay private.

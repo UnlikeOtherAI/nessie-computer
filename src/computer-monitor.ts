@@ -1,9 +1,10 @@
 import { EXECUTOR_MONITOR_VIEW_TTL_MS,
-  type ExecutorMonitorRequest, type ExecutorMonitorSnapshot, type ExecutorSubscription } from '@nessie/executor-protocol'
+  type ExecutorDevTelemetry, type ExecutorMonitorRequest, type ExecutorMonitorSnapshot, type ExecutorSubscription } from '@nessie/executor-protocol'
 
 import { existingSessionsEnabled } from './existing-session/settings.js'
 import { readProviderSubscriptions } from './provider-subscriptions.js'
 import { createSystemMonitor } from './system-monitor.js'
+import { readDevHostTelemetry } from './dev-host-telemetry.js'
 
 /** Sampling is independent of the heartbeat: a slow provider cannot make a computer appear offline. */
 export const startComputerMonitor = (stateDir: string, dependencies: {
@@ -11,6 +12,7 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
   probe?: typeof readProviderSubscriptions
   enabled?: () => Promise<boolean>
   now?: () => number
+  devSample?: typeof readDevHostTelemetry
 } = {}) => {
   const sample = dependencies.sample ?? createSystemMonitor()
   const probe = dependencies.probe ?? readProviderSubscriptions
@@ -18,6 +20,10 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
   const now = dependencies.now ?? Date.now
   let snapshot: Omit<ExecutorMonitorSnapshot, 'subscriptions'> | null = null
   let subscriptions: ExecutorSubscription[] = []
+  let dev: ExecutorDevTelemetry | undefined
+  let devSupported = false
+  let samplingDev: Promise<void> | undefined
+  let lastDev = 0
   let subscriptionsIncomplete = false
   let connected = false
   let stopped = false
@@ -33,6 +39,12 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
       lastSample = now()
       sampling = sample().then((value) => { if (!stopped) snapshot = value }, () => undefined)
         .finally(() => { sampling = undefined })
+    }
+    if (!samplingDev && watching() && devSupported && (lastDev === 0 || now() - lastDev >= 10_000)) {
+      lastDev = now()
+      samplingDev = (dependencies.devSample ?? readDevHostTelemetry)().then(value => {
+        if (watching() && devSupported) dev = value
+      }, () => undefined).finally(() => { samplingDev = undefined })
     }
     if (!probing && watching() && (lastProbe === 0 || now() - lastProbe >= 60_000)) {
       lastProbe = now()
@@ -63,11 +75,12 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
   refresh()
   return {
     current: (): ExecutorMonitorSnapshot | undefined => watching() && snapshot
-      ? { ...snapshot, subscriptions: subscriptions.slice(0, 64),
+      ? { ...snapshot, ...(devSupported && dev ? { dev } : {}), subscriptions: subscriptions.slice(0, 64),
         ...(subscriptionsIncomplete || subscriptions.length > 64
           ? { subscriptionsIncomplete: true } : {}) } : undefined,
     watching,
-    request: (request: ExecutorMonitorRequest | null): boolean => {
+    request: (request: ExecutorMonitorRequest | null, includeDev = false): boolean => {
+      devSupported = includeDev
       const active = watching()
       requestedUntil = request ? Math.min(Date.parse(request.expiresAt), now() + EXECUTOR_MONITOR_VIEW_TTL_MS) : 0
       if (watching()) refresh()
@@ -77,13 +90,14 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
       connected = allowed
       if (!allowed) {
         subscriptions = []; subscriptionsIncomplete = false; requestedUntil = 0; lastProbe = 0
+        dev = undefined; devSupported = false; lastDev = 0
       }
       else refresh()
     },
     stop: async (): Promise<void> => {
       stopped = true
       clearInterval(interval)
-      await Promise.allSettled([sampling, probing])
+      await Promise.allSettled([sampling, probing, samplingDev])
     },
   }
 }

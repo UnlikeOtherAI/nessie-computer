@@ -10,7 +10,8 @@ on the internet can connect in. This page lists what it sends, and what stays.
 | The computer's name, system (for example macOS 26 on Apple silicon) and a public key | When you add a team | So Nessie can show which computer it is and recognise it later |
 | A short "still here" signal, including **Paused** when you paused it | About every 20 seconds while running | So Nessie knows it is online |
 | The *names* of shared folders, local apps and the kinds of work the team allows | When you change access | So Nessie only sends work the computer accepts |
-| Readings such as CPU, memory, disk and the busiest program names | Only while someone with access has the computer's monitor open in Nessie | The computer monitor |
+| Readings such as CPU, memory, disk and the busiest program names | Within a short viewing lease requested by the Computers monitor or Dev | Computer availability |
+| The number of active T3 runs and availability of common development tools | Within a Dev or Computers monitor viewing lease when the server supports it | Helps choose a suitable Computer |
 | Files an agent reads or produces | When an agent works on a task you allowed | The work itself |
 | Your documents and changes to them | While Documents is on | Keeping both copies the same |
 | iMessages you receive (sender, text and attachment names), the ones you send when they go to Clients, and your iMessage addresses | On a Mac, while you switched iMessage on in Nessie | They arrive in Clients or your Personal Assistant, and you choose the address ([iMessage](iMessage.md)) |
