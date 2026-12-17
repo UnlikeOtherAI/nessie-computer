@@ -30,7 +30,7 @@ const needsYou = (run: CliRun) => async (team: LabelledTeam): Promise<NeedsYou[]
       next: 'nessie-computer requests list' })
   }
   if (team.route !== 'local') return found
-  const sync = await describeFolderSync(team.stateDir, team.executorId).catch(() => null)
+  const sync = await describeFolderSync(team.stateDir).catch(() => null)
   const attention = sync?.enabled ? DOCUMENT_ATTENTION[sync.state] : undefined
   if (attention) {
     found.push({ executorId: team.executorId, label: team.label, kind: 'documents', text: attention,

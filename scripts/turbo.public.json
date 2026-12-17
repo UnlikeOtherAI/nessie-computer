@@ -396,6 +396,12 @@
       ],
       "cache": false
     },
+    "//#test:folder-sync": {
+      "dependsOn": [
+        "^build"
+      ],
+      "cache": false
+    },
     "//#test:cli": {
       "dependsOn": [
         "^build"
