@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { T3SessionsReportSchema } from '@nessie/executor-protocol'
+import { organizeLocalT3Thread } from '../src/t3-code-organize.js'
 import { readLocalT3Sessions } from '../src/t3-local-sessions.js'
 import { isT3ServerProgram } from '../src/t3-local-source.js'
 import { readT3SessionDatabase } from '../src/t3-session-reader.js'
@@ -134,4 +135,16 @@ test('the active opt-in executes a thread action once and drops its receipt when
   assert.deepEqual(sampler.report()?.organized, { id: organize.id, result: { ok: false, code: 'groups_unsupported' } })
   sampler.clear()
   assert.equal(sampler.report(), undefined)
+})
+
+test('a version without groups refuses grouping before invoking any local write', async () => {
+  const at = new Date().toISOString()
+  const row = { id: 'thread', title: 'Checkout', running: false, updatedAt: at }
+  const command = { id: key, threadId: row.id, environmentId,
+    expiresAt: new Date(Date.now() + 10_000).toISOString(), input: { action: 'ungroup' as const } }
+  const result = await organizeLocalT3Thread(command, {
+    read: async () => ({ environmentId, rows: [row], more: false }),
+    connect: async () => { throw new Error('must not contact an unsupported server') },
+  })
+  assert.deepEqual(result, { ok: false, code: 'groups_unsupported' })
 })
