@@ -128,7 +128,11 @@ export const hostRequests = async (paths: CodingSessionPaths, isolated: boolean)
   if (!isolated || !batch.some(r => r.kind === 'close' || r.kind === 'interrupt')) return batch
   const cleanup: CodingSessionRequest[] = []
   for (const request of batch) {
-    if (['start', 'send', 'answer'].includes(request.kind)) await removeRequest(paths, request.id)
+    if (['start', 'send', 'answer'].includes(request.kind)) {
+      // Unlike ordinary post-delivery cleanup, a failed removal must leave
+      // the stop request in place to fence the next host as well.
+      await unlink(join(paths.inbox, request.id + '.json'))
+    }
     else cleanup.push(request)
   }
   return cleanup
