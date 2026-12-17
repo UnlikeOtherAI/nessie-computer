@@ -12,6 +12,7 @@ final class ConsoleWindowController: NSObject, NSWindowDelegate, WKNavigationDel
     private var target = ConsoleTarget()
     private var connect = false
     private var update = false
+    private var attemptedReload = false
 
     init(connections: ExecutorConnections) { self.connections = connections }
 
