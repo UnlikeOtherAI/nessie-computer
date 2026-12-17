@@ -7,7 +7,12 @@ import { createServer, type AddressInfo, type Server } from 'node:net'
 import { createCodingBridge } from '../src/coding-session/bridge.js'
 import { acceptSessionPairingSource } from '../src/coding-session/session-authority.js'
 import { codingSessionPaths } from '../src/coding-session/session-files.js'
-import { writeRequest } from '../src/coding-session/session-requests.js'
+import { guardedProcessControl } from '../src/coding-session/agent-guard.js'
+import { agentFailureReason } from '../src/coding-session/agent-process.js'
+import { createCodingProcessControl } from '../src/coding-session/process-control.js'
+import { requestEffectAuthority, SessionEffectRefused } from '../src/coding-session/session-effect-authority.js'
+import type { CodingSessionMeta } from '../src/coding-session/types.js'
+import { hostRequests, listRequests, writeRequest } from '../src/coding-session/session-requests.js'
 import { readFileSync } from 'node:fs'
 import { withTicketMount } from '../src/coding-session/ticket-mount.js'
 import { ticketCredentialContext, validTicketCredential } from '../src/coding-session/ticket-credential.js'
@@ -44,7 +49,8 @@ test('stock roots keep the original path. Isolated roots never downgrade', () =>
   const plain = { ...loaded, config: { ...config, roots: [dev] } }
   assert.equal(ticketIsolation(plain, 'dev', 'relative', 'claude', undefined), undefined)
   const codex = { command: ['codex'] }
-  for (const patch of [{ roots: [...config.roots, dev] }, { agents: { codex, claude: codex } },
+  for (const patch of [{ roots: [...config.roots, { ...dev, isolationId: randomUUID() }] },
+    { roots: [...config.roots, dev] }, { agents: { codex, claude: codex } },
     { agents: { codex, terminal: codex } }, { agents: { codex: { ...codex, discoverModels: true } } },
     { agents: { codex: { ...codex, accountProfiles: [{ name: 'user', home: '/home/user' }] } } }]) {
     assert.throws(() => normalizeCodingSessionsConfig({ codingSessions: {
@@ -166,12 +172,66 @@ test('status never restarts an isolated host with outstanding requests', { skip:
         { code: 'coding_session_unknown_tool' })
     }
     await assert.rejects(bridge.call('session_start', { agent: 'terminal', command: ['pwd'] }, meta))
+    await assert.rejects(bridge.call('session_send', { sessionId, message: 'no' }, { ...meta, commandId: randomUUID() }),
+      { code: 'coding_session_authority_unavailable' })
     await bridge.call('session_status', { sessionId }, meta)
     assert.deepEqual((await readdir(paths.dir)).sort(), ['inbox', 'meta.json'])
+    await writeFile(paths.meta, JSON.stringify({ sessionId, ownerKey, version: 1, agent: 'codex', path: '.',
+      rootName: 'acme', title: 'legacy', createdAt: at }))
+    await assert.rejects(bridge.call('session_review', { sessionId }, meta), /Invalid coding root/)
+
   } finally {
     process.argv[1] = entry
     await rm(stateDir, { recursive: true, force: true })
   }
+})
+
+test('cleanup never revives queued isolated execution and unbound requests cannot run', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cleanup-'))
+  try {
+    const meta = { isolation: route } as CodingSessionMeta
+    for (const kind of ['close', 'interrupt'] as const) {
+      const paths = codingSessionPaths(dir, randomUUID())
+      await mkdir(paths.inbox, { recursive: true })
+      const at = new Date().toISOString()
+      for (const operation of ['start', 'send'] as const) {
+        const request = { id: randomUUID(), kind: operation, at }
+        assert.throws(() => requestEffectAuthority(dir, meta, request), SessionEffectRefused)
+        await writeRequest(paths, request)
+      }
+      await writeRequest(paths, { id: randomUUID(), kind, at })
+      assert.equal((await hostRequests(paths, false)).length, 3)
+      assert.deepEqual((await hostRequests(paths, true)).map(r => r.kind), [kind])
+      assert.deepEqual((await listRequests(paths)).map(r => r.kind), [kind])
+    }
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('headless guard forwards the pinned directory past the IPC and effect slots', {
+  skip: !linux, timeout: 4900,
+}, async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'guard-'))
+  try {
+    const { stat } = await import('node:fs/promises')
+    const { dev, ino } = await stat(folder, { bigint: true })
+    await writeFile(join(folder, 'marker'), 'pinned')
+    const control = guardedProcessControl(createCodingProcessControl(process.platform, {}), {
+      argv: [process.execPath, '--import', 'tsx', '--input-type=module', '-e',
+        "import {runCodingAgentGuard} from './src/coding-session/agent-guard.ts'; await runCodingAgentGuard()"],
+      cwd: process.cwd(), env: process.env,
+    })
+    const child = withTicketMount({ folder, dev, ino }, ticketFd => control.spawnAgent('/usr/bin/bwrap', [
+      '--unshare-all', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
+      '--symlink', 'usr/lib64', '/lib64', '--bind-fd', '3', '/work', '/usr/bin/cat', '/work/marker',
+    ], { ticketFd, cwd: '/', env: {} }))
+    let result = ''
+    child.stdout!.on('data', data => { result += String(data) })
+    child.stderr!.resume()
+    const [code] = await once(child, 'close')
+    assert.equal(code, 0)
+    assert.equal(result, 'pinned')
+    assert.equal(agentFailureReason([], true), 'ticket_sandbox_launch_failed')
+  } finally { await rm(folder, { recursive: true, force: true }) }
 })
 
 // Exercise the actual namespace, Git config and mount restrictions on a capable Linux worker.

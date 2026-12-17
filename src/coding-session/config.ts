@@ -394,8 +394,7 @@ export const normalizeCodingSessionsConfig = (
   }
   const structured = STRUCTURED_CODING_AGENT_NAMES.some((name) => agents[name] !== undefined)
   const roots = rootList(value.roots, value.existingSessions === true || !structured)
-  if (hasIsolatedRoots({ roots }) && (roots.some(root => !root.isolationId)
-    || new Set(roots.map(root => root.isolationId)).size !== roots.length
+  if (hasIsolatedRoots({ roots }) && (roots.length !== 1
     || agents.terminal || agents.claude || !agents.codex || agents.codex.accountProfiles
     || agents.codex.discoverModels || value.existingSessions)) return refuse('Invalid coding root isolation policy.')
   const maxBudgetUsd = boundedNumber(value.maxBudgetUsd, 'codingSessions.maxBudgetUsd', undefined, { min: 0, max: 1_000 })

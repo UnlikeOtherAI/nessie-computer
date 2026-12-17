@@ -8,12 +8,17 @@ session review and personal account profiles cannot supply this boundary.
 
 Use a dedicated, unprivileged, credential-free OS account for this Computer. Give it no
 general command or terminal access, existing-session imports, personal profiles or other
-host tools. Every root must be isolated. Only static Codex choices are supported. Do not
+host tools. Each Computer has exactly one isolated project and one root. Use a bound
+pairing with current effect permits. Local unbound pairings cannot launch isolated work.
+Close and interrupt discard pending execution before recovery. Only static Codex choices are supported. Do not
 run other programs as this account. A same-account process outside the sandbox can read
 the private recipient keys and process data. The OS account and runtime are trusted.
 Configure a clean standalone clone whose final directory name is
 the UUID. Keep every parent directory under trusted operator control. Use a dedicated
 filesystem without nested mounts, sockets, hard links to other data, or other repositories.
+The checkout is a live mount. A host process adding a hard link or socket after the
+pre-launch walk would expose it inside. Keep every other host writer out of this checkout,
+including processes running under the same account.
 Linked worktrees require shared Git metadata and are refused. Review the root as usual.
 Generate an X25519 key with `openssl genpkey -algorithm X25519` under umask 077.
 Store the private PEM in the coding session state directory as `<isolationId>.pem`,

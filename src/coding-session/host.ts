@@ -29,7 +29,7 @@ import {
   type CodingSessionPaths,
 } from './session-files.js'
 import { acquireHostLock, HOST_HEARTBEAT_MS, type HeldHostLock } from './session-lock.js'
-import { inboxHasRequests, listRequests, readSessionMeta, removeRequest } from './session-requests.js'
+import { hostRequests, inboxHasRequests, readSessionMeta, removeRequest } from './session-requests.js'
 import { markCodingSessionChanged } from './session-change-marker.js'
 import { TicketQuestionWrite } from './ticket-questions.js'
 import { readOwnerRequestsLease } from './owner-requests-lease.js'
@@ -285,7 +285,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
       await currentDriver.send(message, inputId ?? randomUUID(), effect)
     } catch (error) {
       if (error instanceof SessionEffectRefused) throw error
-      const reason = error instanceof AgentStartError ? error.reason : 'agent_exited'
+      const reason = error instanceof AgentStartError ? error.reason
+        : meta.isolation ? 'ticket_sandbox_launch_failed' : 'agent_exited'
       if (reason === 'host_superseded') throw new HostSuperseded()
       if (reason === 'containment_failed') reportExecutorFault('coding_session', 'containment_failed')
       log(`the agent could not start: ${reason}`)
@@ -407,7 +408,7 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
   let served = false
   try {
     for (;;) {
-      const requests = await listRequests(paths)
+      const requests = await hostRequests(paths, !!meta.isolation)
       // Everything after a close is still consumed: a send there is reported ignored, not left waiting.
       for (const request of requests) {
         if (request.kind === 'answer' && book.hasPending() && !await refreshOwnerLease()) continue
@@ -482,7 +483,7 @@ export const runCodingSessionHost = async (input: { configPath: string; sessionI
     if (outcome === 'retired' && await inboxHasRequests(paths)) {
       // This host runs older code. A request that arrived behind the retirement
       // goes to a successor started from the entry as it is installed now.
-      const pending = (await listRequests(paths)).find(request => request.kind !== 'retire')
+      const pending = (await hostRequests(paths, !!meta.isolation)).find(request => request.kind !== 'retire')
       if (!pending) return
       const effect = requestEffectAuthority(dirname(loaded.configPath), meta, pending)
       await ensureCodingSessionHost({

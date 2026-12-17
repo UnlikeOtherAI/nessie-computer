@@ -112,7 +112,8 @@ const NOT_LOGGED_IN = new RegExp(
   'iu',
 )
 
-export const agentFailureReason = (lines: readonly string[]): string => {
+export const agentFailureReason = (lines: readonly string[], isolated = false): string => {
+  if (isolated) return 'ticket_sandbox_launch_failed'
   const text = lines.join('\n')
   // The Windows job helper's and the agent guard's own refusals: either ran nothing, or stopped what it started.
   if (/"code":"EXECUTOR_(JOB|GUARD)_SPAWN_FAILED"/u.test(text)) return 'agent_missing'

@@ -121,6 +121,19 @@ export const removeRequest = async (paths: CodingSessionPaths, id: string): Prom
   await unlink(join(paths.inbox, `${id}.json`)).catch(() => undefined)
 }
 
+// A recovery host may exist solely to close or interrupt a dead session. Fence
+// the old batch on disk before attempting cleanup (even if its permit expired).
+export const hostRequests = async (paths: CodingSessionPaths, isolated: boolean) => {
+  const batch = await listRequests(paths)
+  if (!isolated || !batch.some(r => r.kind === 'close' || r.kind === 'interrupt')) return batch
+  const cleanup: CodingSessionRequest[] = []
+  for (const request of batch) {
+    if (['start', 'send', 'answer'].includes(request.kind)) await removeRequest(paths, request.id)
+    else cleanup.push(request)
+  }
+  return cleanup
+}
+
 export const inboxHasRequests = async (paths: CodingSessionPaths): Promise<boolean> => (
   (await listRequests(paths)).length > 0
 )

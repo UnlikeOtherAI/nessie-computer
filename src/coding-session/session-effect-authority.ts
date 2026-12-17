@@ -200,6 +200,8 @@ export const requestEffectAuthority = (
 ): SessionEffectAuthority | undefined => {
   // System retirement/withdrawal is independent of a human's expired execution carrier.
   if (request.kind === 'retire' || request.kind === 'close' && request.reason !== undefined) return undefined
+  if (meta.isolation && ['start', 'send', 'answer'].includes(request.kind)
+    && (!meta.originalManagedStart || !request.sessionAuthority)) throw new SessionEffectRefused()
   if (!meta.originalManagedStart && !request.sessionAuthority) return undefined
   const parsed = ExecutorCodingSessionAuthoritySchema.safeParse(request.sessionAuthority)
   if (!parsed.success || !meta.originalManagedStart) throw new SessionEffectRefused()

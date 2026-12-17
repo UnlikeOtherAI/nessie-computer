@@ -22,7 +22,7 @@ import {
 } from './bridge-tools.js'
 import type { LocalCommandPolicy } from '../command-policy.js'
 import { buildAgentEnvironment } from './agent-env.js'
-import { codingSessionsDigestMatches, type LoadedCodingSessionsConfig } from './config.js'
+import { codingSessionsDigestMatches, hasIsolatedRoots, type LoadedCodingSessionsConfig } from './config.js'
 import { ensureCodingSessionHost, resolveExecutorEntry } from './host-spawn.js'
 import type { PathRewriter } from './path-rewrite.js'
 import { reviewCodingSession } from './review.js'
@@ -211,6 +211,9 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   ): Promise<Record<string, unknown>> => {
     const args = argumentsFor(value, kind === 'send' ? ['sessionId', 'message', 'terminal'] : ['sessionId'])
     const { paths, meta } = await owned(args.sessionId, ownerKey, authority)
+    if (kind === 'send' && (meta.isolation || hasIsolatedRoots(loaded.config)) && !effect) {
+      throw new CodingBridgeError('coding_session_authority_unavailable', 'Original session authority is unavailable.')
+    }
     if (args.terminal === true && meta.agent !== 'terminal') invalidArguments('This is not a terminal session.')
     const raw = kind === 'send' && meta.agent === 'terminal'
     if (raw && (typeof args.message !== 'string' || !args.message.length || args.message.length > 32_000)) {
@@ -238,7 +241,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       )
     }
     // Nothing is running to interrupt: no live host, and no agent a lost host may have left behind.
-    if (kind === 'interrupt' && !derived.hostLive && !derived.hostStarting && derived.reason !== 'host_lost') {
+    if (kind === 'interrupt' && !(meta.isolation && derived.inboxPending) && !derived.hostLive && !derived.hostStarting && derived.reason !== 'host_lost') {
       return { sessionId: meta.sessionId, status: derived.status, interrupted: false }
     }
     await claimCommand(stateDir, { commandId, ownerKey, tool: `session_${kind}`, sessionId: meta.sessionId, at: new Date().toISOString() }, effect)
@@ -285,7 +288,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
   ): Promise<Record<string, unknown>> => {
     const args = argumentsFor(value, ['sessionId', 'pullRequest'])
     const { paths, meta } = await owned(args.sessionId, ownerKey, authority)
-    if (meta.isolation) return invalidArguments('Invalid coding root.')
+    if (meta.isolation || hasIsolatedRoots(loaded.config)) return invalidArguments('Invalid coding root.')
     if (meta.agent === 'terminal') {
       throw new CodingBridgeError('coding_session_review_unavailable', 'A terminal session has no review: read its screen.')
     }
@@ -368,6 +371,9 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         }
         const system = meta.daemonControl && ['session_close_all', 'session_list_all', 'session_inventory'].includes(tool)
         if (!system) await readSessionPairingSource(dirname(loaded.configPath), meta.sessionPairingSource)
+        if (tool === 'session_start' && hasIsolatedRoots(loaded.config) && !effect) {
+          throw new CodingBridgeError('coding_session_authority_unavailable', 'Original session authority is unavailable.')
+        }
         if (meta.sessionPairingSource?.kind === 'bound' && !authority
           && !['session_close_all', 'session_list_all', 'session_inventory'].includes(tool)) {
           throw new CodingBridgeError('coding_session_authority_unavailable', 'Original session authority is unavailable.')
