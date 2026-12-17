@@ -11,7 +11,9 @@ import {
   readJson,
   type CodingSessionPaths,
 } from './session-files.js'
-import { CODING_SESSION_ID_PATTERN, type CodingSessionMeta, type CodingSessionRequest } from './types.js'
+import {
+  AGENT_SESSION_ID_PATTERN, CODING_SESSION_ID_PATTERN, type CodingSessionMeta, type CodingSessionRequest,
+} from './types.js'
 
 /**
  * Requests from the bridge to a host, and the record that makes every
@@ -67,7 +69,8 @@ export const writeRequest = async (
   const temporary = effect ? join(intents, `${request.id}.json`) : join(paths.dir, `.request-${randomUUID()}.tmp`)
   await effect?.consume()
   effect?.assertLive()
-  const retained = effect ? { ...request, sessionAuthority: effect.queuedCarrier } : request
+  const retained = { ...request,
+    ...(effect ? { sessionAuthority: effect.queuedCarrier } : {}) }
   await writeFile(temporary, `${JSON.stringify(retained)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   try {
     await effect?.consume()
@@ -89,6 +92,8 @@ const validRequest = (value: unknown): value is CodingSessionRequest => {
     && ['start', 'send', 'interrupt', 'close', 'retire', 'answer'].includes(request.kind as string)
     && (request.kind !== 'answer' || (!!request.answer && typeof request.answer === 'object'))
     && (request.text === undefined || typeof request.text === 'string')
+    && (request.inputId === undefined || (request.kind === 'send' && typeof request.inputId === 'string'
+      && AGENT_SESSION_ID_PATTERN.test(request.inputId)))
     && (request.reason === undefined || typeof request.reason === 'string')
 }
 
@@ -116,6 +121,23 @@ export const removeRequest = async (paths: CodingSessionPaths, id: string): Prom
   await unlink(join(paths.inbox, `${id}.json`)).catch(() => undefined)
 }
 
+// A recovery host may exist solely to close or interrupt a dead session. Fence
+// the old batch on disk before attempting cleanup (even if its permit expired).
+export const hostRequests = async (paths: CodingSessionPaths, isolated: boolean) => {
+  const batch = await listRequests(paths)
+  if (!isolated || !batch.some(r => r.kind === 'close' || r.kind === 'interrupt')) return batch
+  const cleanup: CodingSessionRequest[] = []
+  for (const request of batch) {
+    if (['start', 'send', 'answer'].includes(request.kind)) {
+      // Unlike ordinary post-delivery cleanup, a failed removal must leave
+      // the stop request in place to fence the next host as well.
+      await unlink(join(paths.inbox, request.id + '.json'))
+    }
+    else cleanup.push(request)
+  }
+  return cleanup
+}
+
 export const inboxHasRequests = async (paths: CodingSessionPaths): Promise<boolean> => (
   (await listRequests(paths)).length > 0
 )
@@ -123,6 +145,12 @@ export const inboxHasRequests = async (paths: CodingSessionPaths): Promise<boole
 const validMeta = (value: unknown): value is CodingSessionMeta => {
   if (!value || typeof value !== 'object') return false
   const meta = value as Record<string, unknown>
+  if (meta.profilePin !== undefined) {
+    const pin = meta.profilePin as Partial<NonNullable<CodingSessionMeta['profilePin']>> | null
+    if (!pin || typeof pin.key !== 'string' || !/^[a-f0-9]{64}$/u.test(pin.key)
+      || typeof pin.identity !== 'string' || !/^[a-f0-9]{64}$/u.test(pin.identity)
+      || !['highest_comparable', 'only_eligible', 'unknown'].includes(pin.selection ?? '')) return false
+  }
   return meta.version === 1 && typeof meta.sessionId === 'string' && typeof meta.ownerKey === 'string'
     && (meta.agent === 'claude' || meta.agent === 'codex' || meta.agent === 'terminal') && typeof meta.rootName === 'string'
     && typeof meta.path === 'string' && typeof meta.title === 'string' && typeof meta.createdAt === 'string'

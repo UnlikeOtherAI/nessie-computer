@@ -135,6 +135,8 @@ export const ObservedLocalModelSchema = z.object({
   /** A Claude Code or Codex CLI engine on a `local_cli` host (docs/local-cli-engines.md). */
   cliEngine: LocalCliEngineSchema.optional(),
   cliEngineState: LocalCliEngineStateSchema.optional(),
+  /** Owner approval generation for a named Codex API profile on this pairing. */
+  cliTeamGrant: z.string().uuid().optional(),
   modelRevision: NonEmptyStringSchema.max(256).optional(),
   manifestDigest: z.string().regex(/^[a-f0-9]{64}$/),
   name: NonEmptyStringSchema.max(200),
@@ -145,6 +147,9 @@ export const ObservedLocalModelSchema = z.object({
   reportedAt: TimestampSchema,
   sizeBytes: z.number().int().nonnegative().nullable(),
 }).superRefine((model, ctx) => {
+  if (model.cliTeamGrant && (model.cliEngine !== 'codex' || model.cliEngineState !== 'ready' || model.inferenceSource)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Team inference requires a ready Codex API profile' })
+  }
   if (model.personalBackgroundConsentRevision != null
     && model.inferenceSource?.kind !== 'chatgpt') {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Background consent belongs to a personal ChatGPT source' })
@@ -461,10 +466,15 @@ export type LocalInferenceHostSocketMessage = z.infer<typeof LocalInferenceHostS
 export const LocalInferenceAttemptControlStateSchema = z.enum(['active', 'cancelled', 'expired', 'fenced'])
 export type LocalInferenceAttemptControlState = z.infer<typeof LocalInferenceAttemptControlStateSchema>
 
+export const LOCAL_INFERENCE_SOCKET_BEAT_SECONDS = 15
+export const LOCAL_INFERENCE_SOCKET_BEAT_HEADER = 'x-nessie-local-inference-beat'
+
 export const LocalInferenceServerSocketMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('connected'), connectionId: z.string().uuid(),
     connectionEpoch: z.string().regex(/^[1-9][0-9]{0,18}$/), serverTime: TimestampSchema,
+    /** Present when the client opted into application-level beats on upgrade. */
+    beatSeconds: z.number().int().min(5).max(60).optional(),
   }).strict(),
   z.object({ type: z.literal('response'), id: z.number().int().positive(), data: z.unknown() }).strict(),
   z.object({
@@ -480,6 +490,8 @@ export const LocalInferenceServerSocketMessageSchema = z.discriminatedUnion('typ
     type: z.literal('control'), attemptId: z.string().uuid(),
     state: LocalInferenceAttemptControlStateSchema.exclude(['active']),
   }).strict(),
+  /** Sent after silence when negotiated so a host can detect half-open sockets. */
+  z.object({ type: z.literal('beat') }).strict(),
 ])
 export type LocalInferenceServerSocketMessage = z.infer<typeof LocalInferenceServerSocketMessageSchema>
 

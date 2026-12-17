@@ -22,6 +22,26 @@ const detection = (signedIn = true): LocalCliDetection => ({
   program: { path: process.execPath, version: 'fixture 1' }, env: process.env,
 })
 
+test('only a named Codex API profile advertises pairing consent and withdrawal changes its digest', async () => {
+  const profileId = 'cacdb89a-a377-47d4-883b-08b64b3bb251'
+  let grant: string | null = '90b542b8-53fc-40da-8d28-8f0ad1879aee'
+  let apiKeyAuth = false
+  let now = 0
+  const backend = createLocalCliEngineBackend({ engine: 'codex', profileId, name: 'Team',
+    teamGrant: async () => grant,
+    detect: async () => ({ ...detection(), engine: 'codex', profileId, apiKeyAuth }),
+  }, { run: fakeRun(), now: () => now })
+  const read = async () => { now += 61_000; return (await backend.observe())[0]! }
+  const personal = await read()
+  assert.equal(personal.cliTeamGrant, undefined)
+  apiKeyAuth = true
+  const shared = await read()
+  assert.equal(shared.cliTeamGrant, grant)
+  assert.notEqual(shared.manifestDigest, personal.manifestDigest)
+  grant = null
+  assert.equal((await read()).cliTeamGrant, undefined)
+})
+
 const fakeRun = (signedIn = true) => async (_file: string, args: string[]) => ({
   code: 0, missing: false,
   stdout: args.includes('--help') ? HELP : args.includes('--version') ? 'fixture 1'
@@ -216,4 +236,37 @@ test('Codex: a notice item is not a tool, a tool item ends the turn incomplete',
   await assert.rejects(codexTurn([{ type: 'command_execution', command: 'ls', status: 'completed' },
     { type: 'agent_message', text: 'done' }]), (error: unknown) =>
     error instanceof LocalCliEngineError && error.code === 'inference_incomplete')
+})
+
+test('Codex streams incremental item.updated deltas without duplicating on item.completed', async () => {
+  const control = createCodingProcessControl(process.platform, { packaged: false })
+  const events: Array<[number, unknown]> = [
+    [0, { type: 'thread.started' }],
+    [0, { type: 'item.updated', item: { id: 'msg-1', type: 'agent_message', text: 'Hello' } }],
+    [20, { type: 'item.updated', item: { id: 'msg-1', type: 'agent_message', text: 'Hello world' } }],
+    [20, { type: 'item.completed', item: { id: 'msg-1', type: 'agent_message', text: 'Hello world!' } }],
+    [0, { type: 'turn.completed', usage: { input_tokens: 4, output_tokens: 3 } }],
+  ]
+  let detectCalls = 0
+  const initialDetection = { ...detection(), engine: 'codex' as const }
+  const backend = createLocalCliEngineBackend({
+    engine: 'codex', profileId: null, name: null,
+    detect: async () => { detectCalls += 1; return initialDetection },
+  }, {
+    initialDetection,
+    run: fakeRun(),
+    control: () => ({
+      ...control,
+      spawnAgent: (_program, _args, options) => spawn(process.execPath, ['-e', claudeFixture(events)],
+        { ...options, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }),
+    }),
+  })
+  const attempt = await attemptFor(backend as ReturnType<typeof setUp>['backend'], { tools: [] })
+  const chunks: string[] = []
+  for await (const event of backend.stream({ attempt, origin: 'x', signal: new AbortController().signal, think: false })) {
+    if (event.text) chunks.push(event.text)
+  }
+  assert.equal(chunks.join(''), 'Hello world!')
+  assert.ok(chunks.length >= 2, 'text streamed incrementally across item.updated and item.completed')
+  assert.equal(detectCalls, 0, 'initialDetection avoided a duplicate detect() call')
 })

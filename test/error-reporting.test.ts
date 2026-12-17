@@ -46,6 +46,10 @@ test('the real CLI reports failed commands without reporting ordinary use or cha
     assert.equal(failure.code, 1, failure.stderr)
     assert.equal(failure.stdout, '')
     assert.ok(failure.stderr.length > 0, 'The original command failure is still shown')
+    const report = bodies.join('\n')
+    assert.match(report, /command_failed/)
+    assert.ok(!report.includes(state), 'Local filesystem paths are excluded from fault reports')
+    assert.ok(!report.includes(failure.stderr.trim()), 'The original exception is only shown locally')
     assert.ok(bodies.some(body => body.includes('"exception"')),
       'A real exception reached the collector; stderr: ' + failure.stderr)
     const itemTypes = bodies.flatMap(body => body.split('\n').filter((_, index) => index % 2 === 1)

@@ -35,6 +35,8 @@ func acceptGuestEgressConnections(
 	dial guestEgressDialer,
 	slots chan struct{},
 ) {
+	defer recoverGuestRoutine(guestEgressPanic)
+	defer listener.Close()
 	for {
 		client, err := listener.Accept()
 		if err != nil {
@@ -43,6 +45,7 @@ func acceptGuestEgressConnections(
 		select {
 		case slots <- struct{}{}:
 			go func() {
+				defer recoverGuestRoutine(guestEgressPanic)
 				defer func() { <-slots }()
 				proxyGuestEgressConnection(client, sessionToken, dial)
 			}()
@@ -64,8 +67,15 @@ func proxyGuestEgressConnection(client net.Conn, sessionToken string, dial guest
 	}
 	clientDone := make(chan struct{})
 	go func() {
+		defer close(clientDone)
+		defer func() {
+			if recover() != nil {
+				noteGuestRoutineFault(guestEgressPanic)
+				_ = tunnel.Close()
+				_ = client.Close()
+			}
+		}()
 		_, _ = io.Copy(tunnel, client)
-		close(clientDone)
 	}()
 	_, _ = io.Copy(client, tunnel)
 	<-clientDone

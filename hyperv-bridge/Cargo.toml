@@ -19,6 +19,7 @@ path = "src/main.rs"
 # byte pump — is deliberately portable and has no dependencies at all, so it is
 # compiled and tested on Linux in CI. Only the sockets are Windows.
 [dependencies]
+nessie-executor-telemetry = { path = "../telemetry-rs" }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61.2", features = [

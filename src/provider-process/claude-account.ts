@@ -3,11 +3,17 @@ import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
 
 /** Read-only SDK control protocol: no user message is written, so no inference turn starts. */
-export const probeClaudeAccount = async (program: string, env: NodeJS.ProcessEnv): Promise<{
+export const probeClaudeAccount = async (
+  program: string, env: NodeJS.ProcessEnv,
+  options: { usage?: boolean; isolateMcp?: boolean; prefix?: readonly string[] } = {},
+): Promise<{
   initialization: unknown; usage: unknown
 }> => {
-  const child = spawn(program, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
-    '--verbose', '--no-session-persistence', '--permission-prompts', 'none', '--setting-sources', 'user'],
+  const child = spawn(program, [...(options.prefix ?? []), '-p',
+    '--input-format', 'stream-json', '--output-format', 'stream-json',
+    '--verbose', '--no-session-persistence', '--permission-prompts', 'none', '--setting-sources', 'user',
+    ...(options.usage === false || options.isolateMcp
+      ? ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'] : [])],
   { env, cwd: homedir(), windowsHide: true, stdio: 'pipe' })
   child.stderr.resume()
   let serial = 0
@@ -52,7 +58,8 @@ export const probeClaudeAccount = async (program: string, env: NodeJS.ProcessEnv
     })
   try {
     const initialization = await request('initialize')
-    const usage = await request('get_usage', { skip_behaviors: true }).catch(() => null)
+    const usage = options.usage === false ? null
+      : await request('get_usage', { skip_behaviors: true }).catch(() => null)
     return { initialization, usage }
   } finally {
     lines.close()

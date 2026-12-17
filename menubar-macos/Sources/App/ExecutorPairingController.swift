@@ -66,13 +66,15 @@ final class ExecutorPairingController: ObservableObject {
         work.async { [weak self] in
             let completion = try? runner.run(invocation)
             let result: Result<ExecutorPairing, ExecutorRefusal>
-            if let completion, completion.succeeded,
-               let state = try? ExecutorPairing.decode(Data(completion.standardOutput.utf8)) {
-                result = .success(state)
-            } else if let completion, !completion.succeeded {
-                result = .failure(ExecutorRefusal(
-                    ExecutorPairing.failureMessage(from: Data(completion.standardOutput.utf8))
-                ))
+            let reply = completion
+            if let completion = reply, !completion.succeeded {
+                let output = Data(completion.standardOutput.utf8)
+                result = .failure(ExecutorRefusal(ExecutorPairing.failureMessage(from: output)))
+            } else if let completion = reply,
+                      let pairing = ExecutorProcessRunner.decode(
+                          completion, fault: .pairingDecode, using: ExecutorPairing.decode
+                      ) {
+                result = .success(pairing)
             } else {
                 result = .failure(ExecutorRefusal(ExecutorPairing.genericFailureMessage))
             }

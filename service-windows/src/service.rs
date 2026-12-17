@@ -74,6 +74,7 @@ mod imp {
         // Nothing above this has a console to report to, so a refusal reaches a
         // person through the log folder the tray opens.
         if let Err(reason) = run_service() {
+            crate::fault("service_main", "service_startup_failed", None);
             if let Ok(root) = service_root() {
                 log_line(&root, &reason);
             }

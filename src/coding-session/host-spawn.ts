@@ -1,5 +1,6 @@
 import type { SessionEffectAuthority } from './session-effect-authority.js'
 import { executorChildCommand } from '../executor-child-command.js'
+import { reportExecutorFault } from '../error-reporting.js'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -170,7 +171,10 @@ export const ensureCodingSessionHost = async (input: {
   const tookOver = lock !== undefined && typeof marker?.at === 'number' && Date.parse(lock.startedAt) >= marker.at
   if (requestedRecently && !tookOver) return 'starting'
   const attempts = options.fresh || typeof marker?.at !== 'number' ? 0 : marker.attempts ?? 1
-  if (attempts >= MAX_HOST_SPAWN_ATTEMPTS) return 'failed'
+  if (attempts >= MAX_HOST_SPAWN_ATTEMPTS) {
+    reportExecutorFault('coding_session', 'host_startup_exhausted')
+    return 'failed'
+  }
   await unlink(input.paths.spawnMarker).catch(() => undefined)
   const next: SpawnMarker = { at: now, attempts: attempts + 1 }
   if (!await createJsonExclusive(input.paths.spawnMarker, next, options.effect)) return 'starting'
@@ -186,8 +190,10 @@ export const ensureCodingSessionHost = async (input: {
 /** The bridge gave up starting hosts for the requests waiting: every attempt died before it served one. */
 export const codingHostSpawnFailed = async (paths: CodingSessionPaths): Promise<boolean> => {
   const marker = await readJson<SpawnMarker>(paths.spawnMarker)
-  return typeof marker?.at === 'number' && (marker.attempts ?? 1) >= MAX_HOST_SPAWN_ATTEMPTS
+  const failed = typeof marker?.at === 'number' && (marker.attempts ?? 1) >= MAX_HOST_SPAWN_ATTEMPTS
     && !hostStillStarting(marker)
+  if (failed) reportExecutorFault('coding_session', 'host_startup_exhausted')
+  return failed
 }
 
 /** A host was asked for and has not had the time to take the lock yet. */

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, open, readFile, rename, unlink } from 'node:fs/promises'
+import { lstat, open, readdir, readFile, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -241,11 +241,10 @@ export class LocalInferenceCoordinator {
     })
   }
 
-  async healthReason(): Promise<'termination_uncertain' | null> {
+  async healthReason(presentSlots?: Map<number, unknown>): Promise<'termination_uncertain' | null> {
     if (this.inferenceSource) return null
-    for (let index = 0; index < 16; index += 1) {
-      const slot = await this.read(`slot-${index}.json`)
-      if (slot === null) continue
+    const slots = presentSlots ?? await this.readPresentSlots()
+    for (const slot of slots.values()) {
       if (!slotIsValid(slot) || slot.state === 'uncertain'
         || slot.state === 'running' && !processIsAlive(slot.pid)) return 'termination_uncertain'
     }
@@ -258,9 +257,9 @@ export class LocalInferenceCoordinator {
         await this.reconcileCloudSlots()
         if ((await this.cloudReceipts!.count()) >= 1024) return null
       }
-      for (let index = 0; index < 16; index += 1) {
+      const slots = await this.readPresentSlots()
+      for (const [index, slot] of [...slots]) {
         const name = `slot-${index}.json`
-        const slot = await this.read(name)
         if (!slotIsValid(slot) || slot.state !== 'reserved' || slot.termination) continue
         // Reuse a dead owner's unbound token to reconcile its interrupted admission.
         if (hostId && slot.hostId === hostId && (slot.pid === 0 || (this.inferenceSource
@@ -269,19 +268,20 @@ export class LocalInferenceCoordinator {
           return this.lease(name, slot.owner)
         }
         // Stale unbound tokens are fenced; an accepted generation never expires.
-        if (await this.reservationIsStale(name, slot)) await this.remove(name)
+        if (await this.reservationIsStale(name, slot)) {
+          await this.remove(name)
+          slots.delete(index)
+        }
       }
       const control = await this.control()
-      if (control.paused || await this.healthReason()) return null
+      if (control.paused || await this.healthReason(slots)) return null
       // Count all slots, including those above a newly lowered limit: lowering
       // capacity drains existing calls rather than admitting under new indices.
-      let occupied = 0
-      const empty: number[] = []
-      for (let index = 0; index < 16; index += 1) {
-        if (await this.read(`slot-${index}.json`) === null) empty.push(index)
-        else occupied += 1
+      const occupied = slots.size
+      let index: number | undefined
+      for (let candidate = 0; candidate < 16; candidate += 1) {
+        if (!slots.has(candidate)) { index = candidate; break }
       }
-      const index = empty[0]
       if (!await this.takePollTurn(hostId, occupied < control.capacity && index !== undefined)) return null
       if (index === undefined) return null
       const name = `slot-${index}.json`
@@ -374,9 +374,8 @@ export class LocalInferenceCoordinator {
       await this.cloudReceipts!.flush(submit, () => this.reconcileCloudSlots())
       return
     }
-    for (let index = 0; index < 16; index += 1) {
+    for (const [index, slot] of await this.readPresentSlots()) {
       const name = `slot-${index}.json`
-      const slot = await this.read(name)
       if (!slotIsValid(slot) || !slot.termination || !['confirmed', 'uncertain'].includes(slot.state)) continue
       await submit(slot.termination)
       if (slot.state !== 'confirmed') continue
@@ -403,10 +402,8 @@ export class LocalInferenceCoordinator {
     await this.remove(name)
   }
   private async reconcileCloudSlots(): Promise<void> {
-    for (let index = 0; index < 16; index++) {
+    for (const [index, slot] of await this.readPresentSlots()) {
       const name = `slot-${index}.json`
-      const slot = await this.read(name)
-      if (slot === null) continue
       if (!slotIsValid(slot)) throw new Error('Cloud slot metadata needs repair.')
       const receipt = await this.cloudReceipts!.pending(slot.owner)
       if (receipt !== null) {
@@ -442,6 +439,18 @@ export class LocalInferenceCoordinator {
     if (!slot.processStartedAt) throw new Error('Cloud transport process generation needs repair.')
     const current = await this.processes.identify(slot.pid)
     return current ? current.startedAt !== slot.processStartedAt : !this.processes.isAlive(slot.pid)
+  }
+
+  private async readPresentSlots(): Promise<Map<number, unknown>> {
+    const entries = new Set(await readdir(this.directory))
+    const slots = new Map<number, unknown>()
+    for (let index = 0; index < 16; index += 1) {
+      const name = `slot-${index}.json`
+      if (!entries.has(name)) continue
+      const slot = await this.read(name)
+      if (slot !== null) slots.set(index, slot)
+    }
+    return slots
   }
 
   private async read(name: string, validate?: (value: unknown) => boolean): Promise<unknown | null> {

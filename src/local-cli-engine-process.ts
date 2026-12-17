@@ -23,7 +23,7 @@ const text = (value: unknown): string => {
   return value
 }
 const projector: Projector = { text, line: text, toolInput: () => '', toolResult: () => '', denials: () => [],
-  redact: () => undefined, redactSecrets: () => undefined }
+  transcript: () => '', redact: () => undefined, redactSecrets: () => undefined }
 
 /** Keep the native credential authority, while every assessment-bearing Claude sink is disposable. */
 export const cliEngineEnvironment = (
@@ -59,6 +59,7 @@ export const cliEngineEnvironment = (
 }
 
 export type CliTurnOptions = {
+  apiKeyOnly?: boolean
   systemPrompt: string
   model?: string
   effort?: 'low' | 'medium' | 'high'
@@ -76,6 +77,7 @@ export const cliEngineArguments = (engine: CliProgram, folder: string, options: 
       '--system-prompt', options.systemPrompt, ...(options.partialMessages ? ['--include-partial-messages'] : []),
       ...(options.model ? ['--model', options.model] : []), ...(options.effort ? ['--effort', options.effort] : [])]
     : ['exec', '--strict-config', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
+      ...(options.apiKeyOnly ? ['-c', 'forced_login_method="api"'] : []),
       '--sandbox', 'read-only', '-C', folder, '-c', 'approval_policy="never"',
       '-c', 'project_doc_max_bytes=0', '-c', 'web_search="disabled"', '-c', 'mcp_servers={}',
       ...['shell_tool', 'apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'browser_use', 'computer_use',
@@ -96,8 +98,10 @@ export const cliEngineRequiredFlags = (engine: CliProgram): string[] => engine =
 export const inspectCliEngine = async (
   engine: CliProgram, program: string, env: NodeJS.ProcessEnv, run: CommandRunner,
 ): Promise<{ help: string; version: string } | undefined> => {
-  const help = await run(program, engine === 'codex' ? ['exec', '--help'] : ['--help'], { env })
-  const version = await run(program, ['--version'], { env, maxBytes: 4096 })
+  const [help, version] = await Promise.all([
+    run(program, engine === 'codex' ? ['exec', '--help'] : ['--help'], { env }),
+    run(program, ['--version'], { env, maxBytes: 4096 }),
+  ])
   if (help.code !== 0 || version.code !== 0
     || !cliEngineRequiredFlags(engine).every((flag) => help.stdout.includes(flag))) return undefined
   return { help: help.stdout, version: version.stdout.trim() }
@@ -132,12 +136,43 @@ export const runCliEngineTurn = async (input: {
     let response = ''
     let complete = false
     let streamedDeltas = false
+    let codexItems = 0
+    const codexStreamedById = new Map<string, string>()
     let failure: Error | undefined
     let inputTokens: number | null = null
     let outputTokens: number | null = null
     let pending = ''
     let bytes = 0
     const hear = (value: unknown) => { if (typeof value === 'string' && value) input.onText?.(value) }
+    const hearCodexMessage = (item: Record<string, unknown>, completed: boolean) => {
+      if (typeof item.text !== 'string' || !item.text) return
+      const id = typeof item.id === 'string' && item.id ? item.id : null
+      if (!id) {
+        if (completed) {
+          hear(codexItems > 0 ? `\n\n${item.text}` : item.text)
+          codexItems += 1
+        }
+        return
+      }
+      const prior = codexStreamedById.get(id)
+      if (prior === undefined) {
+        const prefix = codexItems > 0 ? '\n\n' : ''
+        codexItems += 1
+        codexStreamedById.set(id, item.text)
+        hear(`${prefix}${item.text}`)
+        return
+      }
+      if (item.text.startsWith(prior)) {
+        const suffix = item.text.slice(prior.length)
+        if (suffix) {
+          codexStreamedById.set(id, item.text)
+          hear(suffix)
+        }
+      } else if (completed && item.text !== prior) {
+        codexStreamedById.set(id, item.text)
+        hear(item.text)
+      }
+    }
     const accept = (line: string) => {
       try {
         const parsed = JSON.parse(line) as unknown
@@ -148,8 +183,9 @@ export const runCliEngineTurn = async (input: {
           if (record(parsed.item) && !['agent_message', 'reasoning', 'error'].includes(String(parsed.item.type))) {
             throw new Error('INFERENCE_INCOMPLETE')
           }
-          if (parsed.type === 'item.completed' && record(parsed.item) && parsed.item.type === 'agent_message') {
-            hear(parsed.item.text)
+          if ((parsed.type === 'item.updated' || parsed.type === 'item.completed')
+            && record(parsed.item) && parsed.item.type === 'agent_message') {
+            hearCodexMessage(parsed.item, parsed.type === 'item.completed')
           }
           const signals = codex.accept(line)
           if (signals.turnEnded) {

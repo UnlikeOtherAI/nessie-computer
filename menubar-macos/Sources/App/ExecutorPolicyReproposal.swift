@@ -23,7 +23,10 @@ struct ExecutorPolicyReproposal {
             ), let configured = try? runner.run(invocation), configured.succeeded else {
                 break
             }
-            guard let connected = try? runner.run(ExecutorCLI.connect(stateDirectory: stateDirectory)) else { break }
+            guard let connected = runner.run(
+                ExecutorCLI.connect(stateDirectory: stateDirectory),
+                launchFault: .connectLaunch, signalFault: .connectSignal
+            ) else { break }
             if connected.succeeded { return .success(()) }
             lastRefusal = ExecutorProcessRunner.refusal(from: connected, fallback: lastRefusal).message
             // Only a rollback is worth another revision. Other refusals need

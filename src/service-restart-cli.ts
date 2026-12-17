@@ -1,3 +1,4 @@
+import { ExecutorUsageError } from './error-reporting.js'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -49,7 +50,7 @@ export const runServiceRestartCli = async (
   if (args[0] !== 'autorestart') return false
   const [, id, choice, ...rest] = args
   if (!id || id.startsWith('--') || rest.length > 0 || (choice !== undefined && choice !== 'on' && choice !== 'off')) {
-    throw new Error(USAGE)
+    throw new ExecutorUsageError(USAGE)
   }
   if (environment.platform === 'win32') throw new Error(WINDOWS_AUTORESTART)
   if (environment.platform !== 'darwin' && environment.platform !== 'linux') {

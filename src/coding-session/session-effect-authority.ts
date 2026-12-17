@@ -200,6 +200,8 @@ export const requestEffectAuthority = (
 ): SessionEffectAuthority | undefined => {
   // System retirement/withdrawal is independent of a human's expired execution carrier.
   if (request.kind === 'retire' || request.kind === 'close' && request.reason !== undefined) return undefined
+  if (meta.isolation && ['start', 'send', 'answer'].includes(request.kind)
+    && (!meta.originalManagedStart || !request.sessionAuthority)) throw new SessionEffectRefused()
   if (!meta.originalManagedStart && !request.sessionAuthority) return undefined
   const parsed = ExecutorCodingSessionAuthoritySchema.safeParse(request.sessionAuthority)
   if (!parsed.success || !meta.originalManagedStart) throw new SessionEffectRefused()
@@ -208,7 +210,8 @@ export const requestEffectAuthority = (
     || scope.executorId !== meta.originalManagedStart.executorId
     || scope.originalOwnerGeneration !== meta.originalManagedStart.originalOwnerGeneration
     || scope.commandId !== (request.kind === 'answer' ? request.id.replace(/^answer-/u, '') : request.id)
-    || (scope.operation !== `session_${request.kind}` && !(scope.operation === 'session_user_action'
+    || (scope.operation !== `session_${request.kind}` && !(scope.operation === 'session_question_answer' && request.kind === 'answer')
+      && !(scope.operation === 'session_user_action'
       && ['send', 'interrupt', 'answer'].includes(request.kind)))) throw new SessionEffectRefused()
   if (request.kind === 'start') {
     if (scope.commandId !== meta.originalManagedStart.startCommandId) throw new SessionEffectRefused()

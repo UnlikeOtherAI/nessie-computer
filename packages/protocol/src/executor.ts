@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { T3SessionsReportSchema, T3SessionsRequestSchema } from './t3-local-sessions.js'
 import { ExecutorSoftwareStatusSchema, ExecutorSoftwareUpdateRequestSchema } from './executor-updates.js'
 import {
   EXECUTOR_IMESSAGE_OUTBOX_MAXIMUM, ExecutorIMessageOutboxWireItemSchema, ExecutorIMessageReportSchema,
@@ -727,7 +728,13 @@ export const ExecutorDaemonClaimRequestSchema = z.object({
 }).strict()
 export type ExecutorDaemonClaimRequest = z.infer<typeof ExecutorDaemonClaimRequestSchema>
 
+export const T3ConnectHostSchema = z.string().max(80)
+  .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.t3coderelay\.com$/u)
+
 export const ExecutorDaemonHeartbeatRequestSchema = z.object({
+  t3Sessions: T3SessionsReportSchema.optional(),
+  t3SessionsServiceOnly: z.literal(true).optional(),
+  t3ConnectHost: T3ConnectHostSchema.optional(),
   monitor: ExecutorMonitorSnapshotSchema.optional(),
   monitorVersion: z.literal(1).optional(),
   connectionEpoch: z.string().regex(/^\d+$/),
@@ -818,6 +825,9 @@ export type ExecutorDaemonConnectionResponse = z.infer<typeof ExecutorDaemonConn
  * field it does not know yet never fails its heartbeat.
  */
 export const ExecutorDaemonHeartbeatResponseSchema = ExecutorDaemonConnectionResponseSchema.extend({
+  t3SessionsRequest: T3SessionsRequestSchema.optional(),
+  t3SessionsSupported: z.literal(true).optional(),
+  t3Discovery: z.literal(true).optional(),
   monitorRequest: ExecutorMonitorRequestSchema.nullable().optional(),
   codingSessionClose: ExecutorCodingSessionCloseListSchema.optional(),
   existingSessionsAllowed: z.boolean().optional(),

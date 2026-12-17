@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { ExecutorDaemonHeartbeatRequestSchema } from '@nessie/executor-protocol'
+import { t3ConnectHost } from '../src/t3-connect-discovery.js'
+import { createT3ConnectHeartbeat } from '../src/t3-connect-heartbeat.js'
+
+const host = 'studio.t3coderelay.com'
+const origin = 'http://127.0.0.1:3773'
+const ready = { readyConnections: 1 }
+const report = (hostname: string, service = origin) => ({ config: { ingress: [{ hostname, service }, { service: 'http_status:404' }] } })
+
+test('only a ready T3 tunnel to this runtime can supply a hostname', () => {
+  assert.equal(t3ConnectHost(origin, ready, report(host)), host)
+  assert.equal(t3ConnectHost(origin, { readyConnections: 0 }, report(host)), undefined)
+  assert.equal(t3ConnectHost(origin, ready, report(host, 'http://127.0.0.1:8080')), undefined)
+  assert.equal(t3ConnectHost(origin, ready, {}), undefined)
+  for (const value of [host, 'localhost', host + '.example', 'token@' + host, 'https://' + host, host + '/mcp']) {
+    assert.equal(t3ConnectHost(origin, ready, report(value)), value === host ? host : undefined)
+    assert.equal(ExecutorDaemonHeartbeatRequestSchema.shape.t3ConnectHost.safeParse(value).success, value === host)
+  }
+})
+
+const apps = { mode: 'installed' as const, disabled: [] }
+const rules = { mode: 'allowlist' as const, allowlist: ['t3 *'], denylist: [] }
+const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+
+test('only an opted-in, permitted connection reports the host and pause invalidates outstanding reads', async () => {
+  let reads = 0
+  const heartbeat = createT3ConnectHeartbeat(async () => { reads++; return host })
+  assert.equal(heartbeat('1', false, { ...rules, allowlist: [] }, apps), undefined)
+  assert.equal(heartbeat('1', false, { ...rules, denylist: ['t3 *'] }, apps), undefined)
+  assert.equal(heartbeat('1', false, rules, { ...apps, mode: 'listed' })?.host, undefined)
+  assert.equal(heartbeat('1', false, rules, { ...apps, disabled: ['t3-code'] }), undefined)
+  heartbeat('1', false, rules, apps)?.accepted(false)
+  assert.equal(reads, 0)
+  heartbeat('1', false, rules, apps)?.accepted(true)
+  assert.equal(heartbeat('1', true, rules, apps), undefined)
+  await tick()
+  assert.equal(heartbeat('1', false, rules, apps)?.host, undefined)
+  heartbeat('1', false, rules, apps)?.accepted(true)
+  await tick()
+  assert.equal(heartbeat('1', false, rules, apps)?.host, host)
+  assert.equal(heartbeat('2', false, rules, apps)?.host, undefined)
+})

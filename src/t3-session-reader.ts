@@ -1,0 +1,209 @@
+import { Worker } from 'node:worker_threads'
+import type { T3LocalSnapshot } from '@nessie/executor-protocol'
+
+type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'>
+export type T3SessionRead = Sample | 'busy' | undefined
+
+// Keep synchronous SQLite off the daemon's event loop. The program is embedded
+// so the standalone runtime uses the same worker without an extra bundle entry.
+const program = String.raw`
+const { parentPort, workerData } = require('node:worker_threads')
+const { DatabaseSync } = require('node:sqlite')
+const COLORS = [
+  'gray', 'red', 'orange', 'amber', 'yellow', 'lime', 'green', 'emerald',
+  'teal', 'cyan', 'sky', 'blue', 'indigo', 'violet', 'purple', 'fuchsia', 'pink', 'rose',
+]
+const COLOR_SET = new Set(COLORS)
+const toIso = value => {
+  if (typeof value !== 'string' || !value) return null
+  const ms = Date.parse(value)
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null
+}
+const projectMonogram = name => {
+  const words = String(name || '').normalize('NFKC').trim().match(/[\p{L}\p{N}]+/gu) || []
+  const firstWord = words[0]
+  if (!firstWord) return 'PR'
+  const glyphs = Array.from(firstWord)
+  const first = glyphs[0] || 'P'
+  if (/^[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u.test(first)) return first
+  const digit = glyphs.slice(1).find(g => /\p{N}/u.test(g))
+  const second = digit || (words.length > 1 ? Array.from(words[words.length - 1])[0] : glyphs[glyphs.length - 1]) || first
+  return (first.toUpperCase()[0] || first) + (second.toUpperCase()[0] || second)
+}
+const projectColor = name => {
+  const seed = String(name || '').normalize('NFKC').trim().toLowerCase() || 'project'
+  let index = 0
+  for (const ch of seed) index = (index * 31 + (ch.codePointAt(0) || 0)) % COLORS.length
+  return COLORS[index] || 'blue'
+}
+const parseIcon = raw => {
+  if (typeof raw !== 'string' || !raw) return null
+  try {
+    const icon = JSON.parse(raw)
+    if (!icon || typeof icon !== 'object') return null
+    if (icon.kind === 'emoji' && typeof icon.emoji === 'string' && icon.emoji.length > 0 && icon.emoji.length <= 16) {
+      return { kind: 'emoji', emoji: icon.emoji }
+    }
+    if (icon.kind === 'monogram' && typeof icon.text === 'string' && icon.text.length > 0 && icon.text.length <= 4 && COLOR_SET.has(icon.color)) {
+      return { kind: 'monogram', text: icon.text, color: icon.color }
+    }
+    if (icon.kind === 'lucide' && typeof icon.name === 'string' && icon.name.length > 0 && icon.name.length <= 60 && COLOR_SET.has(icon.color)) {
+      return { kind: 'lucide', name: icon.name, color: icon.color }
+    }
+  } catch {}
+  return null
+}
+try {
+  const db = new DatabaseSync(workerData, { readOnly: true, allowExtension: false })
+  try {
+    db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=200')
+    const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
+    const tableCols = name => {
+      if (!hasTable(name)) return new Set()
+      return new Set(db.prepare("PRAGMA table_info(" + name + ")").all().map(c => String(c.name)))
+    }
+    const tCols = tableCols('orchestration_v2_projection_threads')
+    const pCols = tableCols('projection_projects')
+    const rCols = tableCols('orchestration_v2_projection_runs')
+    const hasRequests = hasTable('orchestration_v2_projection_runtime_requests')
+    const hasPrs = hasTable('projection_thread_pull_requests')
+    const hasRuntime = hasTable('provider_session_runtime')
+    const nowMs = Date.now()
+    const col = (cols, alias, name) => (cols.has(name) ? alias + "." + name : "NULL AS " + name)
+    const sql =
+      "WITH recent AS MATERIALIZED (" +
+      " SELECT t.thread_id, substr(t.title,1,240) AS title, t.updated_at," +
+      "   " + col(tCols, 't', 'created_at') + "," +
+      "   " + col(tCols, 't', 'default_provider') + "," +
+      "   " + col(tCols, 't', 'provider_instance_id') + "," +
+      "   " + col(tCols, 't', 'payload_json') + "," +
+      "   " + (pCols.has('title') ? "substr(p.title,1,120) AS project_title," : "NULL AS project_title,") +
+      "   " + col(pCols, 'p', 'workspace_root') + "," +
+      "   " + col(pCols, 'p', 'project_icon_json') +
+      " FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id=t.project_id" +
+      " WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL" +
+      (tCols.has('payload_json')
+        ? " AND (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END) IS NULL"
+        : "") +
+      " ORDER BY t.updated_at DESC, t.thread_id DESC LIMIT 1001)" +
+      " SELECT t.thread_id AS id, t.title, t.updated_at AS updatedAt, t.created_at AS createdAt," +
+      "   t.default_provider AS defaultProvider, t.provider_instance_id AS providerInstanceId, t.payload_json AS payloadJson," +
+      "   t.project_title AS projectTitle, t.workspace_root AS workspaceRoot, t.project_icon_json AS projectIconJson," +
+      "   (SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runStatus," +
+      (rCols.has('requested_at')
+        ? " (SELECT r.requested_at FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runRequestedAt,"
+        : " NULL AS runRequestedAt,") +
+      (rCols.has('completed_at')
+        ? " (SELECT r.completed_at FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runCompletedAt,"
+        : " NULL AS runCompletedAt,") +
+      (rCols.has('provider')
+        ? " (SELECT r.provider FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runProvider,"
+        : " NULL AS runProvider,") +
+      (hasRequests
+        ? " (SELECT q.kind FROM orchestration_v2_projection_runtime_requests q WHERE q.thread_id=t.thread_id AND q.status='pending' ORDER BY CASE q.kind WHEN 'approval' THEN 0 ELSE 1 END, q.created_at ASC LIMIT 1) AS pendingKind,"
+        : " NULL AS pendingKind,") +
+      (hasRuntime
+        ? " (SELECT ps.status FROM provider_session_runtime ps WHERE ps.thread_id=t.thread_id LIMIT 1) AS runtimeStatus,"
+        : " NULL AS runtimeStatus,") +
+      (hasPrs
+        ? " (SELECT COUNT(*) FROM projection_thread_pull_requests pr WHERE pr.thread_id=t.thread_id) AS prCount,"
+        : " 0 AS prCount,") +
+      "   1 AS ok" +
+      " FROM recent t ORDER BY t.updated_at DESC, t.thread_id DESC"
+    const threads = db.prepare(sql)
+    const rows = []
+    let bytes = 0
+    let more = false
+    for (const item of threads.iterate()) {
+      let payload = {}
+      try { payload = JSON.parse(String(item.payloadJson || '{}')) } catch {}
+      const updatedAt = toIso(item.updatedAt) || new Date().toISOString()
+      const runStatus = item.runStatus ? String(item.runStatus) : null
+      const runtimeStatus = item.runtimeStatus ? String(item.runtimeStatus) : null
+      const pendingKind = item.pendingKind ? String(item.pendingKind) : null
+      const runRequestedAt = toIso(item.runRequestedAt)
+      const runCompletedAt = toIso(item.runCompletedAt)
+      const lastVisitedAt = toIso(payload.lastVisitedAt)
+      const settledAt = toIso(payload.settledAt)
+      const pinnedAt = toIso(payload.pinnedAt)
+      const snoozedUntil = toIso(payload.snoozedUntil)
+      const isSnoozed = snoozedUntil !== null && Date.parse(snoozedUntil) > nowMs
+      const isSettled = payload.settledOverride === 'settled'
+      const isRunning = runStatus === 'running' || runStatus === 'queued' || runStatus === 'starting' || runtimeStatus === 'running'
+      let status = 'ready'
+      if (pendingKind === 'approval') status = 'approval'
+      else if (pendingKind === 'user_input') status = 'input'
+      else if (runtimeStatus === 'preparing') status = 'preparing'
+      else if (isRunning) status = 'working'
+      else if (runtimeStatus === 'idle' || runStatus === 'waiting') status = 'waiting'
+      else if (runStatus === 'failed' || runtimeStatus === 'failed') {
+        const unseenFail = !lastVisitedAt || (runCompletedAt && Date.parse(runCompletedAt) > Date.parse(lastVisitedAt))
+        status = unseenFail ? 'failed' : 'ready'
+      } else if (runCompletedAt && runStatus !== 'interrupted' && runStatus !== 'cancelled' && lastVisitedAt && Date.parse(runCompletedAt) > Date.parse(lastVisitedAt)) {
+        status = 'done'
+      }
+      const section = isSnoozed ? 'snoozed' : isSettled ? 'settled' : pinnedAt ? 'pinned'
+        : (status === 'working' || status === 'preparing' || status === 'waiting') ? 'working' : 'active'
+      const activityCandidates = [toIso(payload.latestUserMessageAt), runRequestedAt, runCompletedAt, updatedAt].filter(Boolean)
+      let activityAt = updatedAt
+      for (const c of activityCandidates) if (Date.parse(c) > Date.parse(activityAt)) activityAt = c
+      if (section === 'settled' && settledAt) activityAt = settledAt
+      const projectTitle = String(item.projectTitle || '').slice(0, 120)
+      const wsRoot = String(item.workspaceRoot || '').toLowerCase()
+      const isScratch = wsRoot.endsWith('/scratch') || wsRoot.endsWith('\\scratch') || projectTitle.toLowerCase() === 'scratch'
+      const icon = parseIcon(item.projectIconJson)
+      const monogram = icon && icon.kind === 'monogram' ? icon.text : projectMonogram(projectTitle)
+      const color = icon && (icon.kind === 'monogram' || icon.kind === 'lucide') ? icon.color : projectColor(projectTitle)
+      const providerRaw = String(payload.providerInstanceId || item.providerInstanceId || item.runProvider || item.defaultProvider || '').slice(0, 60)
+      const modelRaw = payload.modelSelection && typeof payload.modelSelection.model === 'string'
+        ? payload.modelSelection.model.slice(0, 120) : ''
+      const branchRaw = typeof payload.branch === 'string'
+        ? payload.branch.slice(0, 160)
+        : (payload.git && typeof payload.git.branch === 'string' ? payload.git.branch.slice(0, 160) : '')
+      const prArrayCount = Array.isArray(payload.pullRequests) ? payload.pullRequests.length : 0
+      const prCount = Math.max(Number(item.prCount || 0), prArrayCount)
+      const row = {
+        id: String(item.id),
+        title: String(item.title ?? '').slice(0, 280),
+        updatedAt,
+        running: isRunning,
+        section,
+        status,
+        ...(isRunning && runRequestedAt ? { workingStartedAt: runRequestedAt } : {}),
+        activityAt,
+        ...(typeof payload.activeOrderKey === 'string' ? { activeOrderKey: payload.activeOrderKey.slice(0, 120) } : {}),
+        ...(pinnedAt ? { pinnedAt } : {}),
+        ...(snoozedUntil ? { snoozedUntil } : {}),
+        ...(settledAt ? { settledAt } : {}),
+        ...(projectTitle ? { projectTitle, projectMonogram: monogram, projectColor: color } : {}),
+        ...(icon ? { projectIcon: icon } : {}),
+        ...(isScratch ? { isScratch: true } : {}),
+        ...(providerRaw ? { provider: providerRaw } : {}),
+        ...(modelRaw ? { model: modelRaw } : {}),
+        ...(branchRaw ? { branch: branchRaw } : {}),
+        ...(prCount > 0 ? { pullRequestCount: Math.min(prCount, 999) } : {}),
+      }
+      bytes += Buffer.byteLength(JSON.stringify(row))
+      if (rows.length >= 1000 || bytes > 512 * 1024) { more = true; break }
+      rows.push(row)
+    }
+    parentPort.postMessage({ rows, more })
+  } finally { db.close() }
+} catch (error) {
+  const primary = error.errcode & 0xff
+  parentPort.postMessage(primary === 5 || primary === 6 ? 'busy' : undefined)
+}
+`
+
+export const readT3SessionDatabase = async (file: string): Promise<T3SessionRead> => {
+  const worker = new Worker(program, { eval: true, execArgv: [], workerData: file })
+  const result = await new Promise<T3SessionRead>(resolve => {
+    const done = (sample: T3SessionRead) => { clearTimeout(timeout); resolve(sample) }
+    const timeout = setTimeout(() => done('busy'), 5000)
+    worker.once('message', done)
+    worker.once('error', () => done(undefined))
+    worker.once('exit', () => done(undefined))
+  })
+  await worker.terminate()
+  return result
+}

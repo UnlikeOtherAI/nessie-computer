@@ -1,3 +1,5 @@
+import { reportExecutorFault } from './error-reporting.js'
+import { beginCodingSessionExchange, pollSessionCommands } from './daemon-session-exchange.js'
 import type { Readable, Writable } from 'node:stream'
 import { createRetainedDaemonRuntime } from './t3-session/runtime/daemon-handoff.js'
 import { attachRetainedParentHandoff } from './t3-session/runtime/parent-handoff.js'
@@ -14,7 +16,6 @@ import { createExecutorCommandSessionManager } from './command-session-manager.j
 import { claimExecutor, heartbeatExecutor } from './daemon.js'
 import { createDaemonCommands } from './daemon-commands.js'
 import { createNonOverlappingExecutorTask, waitForExecutorDaemonShutdown } from './daemon-tasks.js'
-import { commandPollFailureStopsSessions } from './command-attachments.js'
 import { FolderSyncEngine } from './folder-sync/engine.js'
 import { startFolderSyncLoop } from './folder-sync/engine-loop.js'
 import { createFolderSyncTransport } from './folder-sync/transport.js'
@@ -24,6 +25,7 @@ import { createDaemonLiveApply } from './daemon-live-apply.js'
 import { createDaemonLiveState } from './daemon-live-state.js'
 import { watchLocalFiles } from './daemon-local-watch.js'
 import { createDaemonOwnerPause } from './daemon-owner-pause.js'
+import { createT3ConnectHeartbeat } from './t3-connect-heartbeat.js'
 import { createDaemonIMessage } from './imessage/imessage-daemon.js'
 import { createDaemonToolbox } from './daemon-tools.js'
 import { stopKelpieDescribes } from './kelpie-detect.js'
@@ -164,18 +166,11 @@ export const serveExecutor = async (
     const commandPoll = createNonOverlappingExecutorTask(async () => {
       if (toolbox.stale()) void refreshTools.run().catch(() => undefined)
       try {
-        await commands.poll()
+        await pollSessionCommands(toolbox, live, commands, async () => {
+          await Promise.all([browserSessions.stopAll(), commandSessions.stopAll(), codingSessions.stopAll()])
+        })
       } catch (error) {
-        // Held commands report on their own receipts and the heartbeat watches
-        // the connection; a failed poll beside running work ends none of it.
-        // Idle, it stops the sessions as it always has.
-        if (commands.dispatcher.idle() && commandPollFailureStopsSessions(error)) {
-          await browserSessions.stopAll()
-          await commandSessions.stopAll()
-          await codingSessions.stopAll()
-          // Host coding sessions outlive a failed poll; only a definitive or lasting failure closes them.
-          await tools().codingBridge.connectionFailed('command_poll_failed', error).catch(() => undefined)
-        }
+        reportExecutorFault('daemon', 'command_poll_failed', error)
         console.error('[nessie-executor] command poll failed:', error instanceof Error ? error.message : String(error))
       }
     })
@@ -186,63 +181,77 @@ export const serveExecutor = async (
       stateDir, executorId: live.current.executorId, transport: createFolderSyncTransport(() => live.current),
     }), {
       onError: (error) => {
+        reportExecutorFault('daemon', 'folder_sync_failed', error)
         console.error('[nessie-executor] folder sync failed:', error instanceof Error ? error.message : String(error))
       },
     })
     const readSoftware = heartbeatSoftwareReader()
+    const t3Connect = createT3ConnectHeartbeat(undefined, () => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const heartbeat = createNonOverlappingExecutorTask(async () => {
+      let attempt = beginCodingSessionExchange(toolbox, live)
       try {
         const software = await readSoftware()
         if (software?.canInstall && software.draining !== undefined) {
           drainingForUpdate = software.draining && software.installedVersion !== software.targetVersion
           await settleLocalInference()
         }
-        const bridge = tools().codingBridge
         // Closing never delays the next heartbeat: it runs beside it, serialised on its own,
         // and every heartbeat retries whatever an earlier one could not carry out.
+        attempt = beginCodingSessionExchange(toolbox, live)
+        const report = attempt.current()
+          ? reportForServer(tools().localMcp.current(), ownerRequestsGate.understood()) : undefined
         const close = await heartbeatExecutor(
-          live.view, reportForServer(tools().localMcp.current(), ownerRequestsGate.understood()), (allowed) => {
-            bridge.connectionHealthy(allowed)
-            monitor.connected(true)
+          attempt.state, report, async (allowed) => {
+            await attempt.accepted(allowed)
+            if (attempt.current()) monitor.connected(true)
           }, folderSync.summary(), executorApi, { status: software, onRequest: async request => {
             await requestSoftwareUpdate(request)
           } }, monitor.current(), (request) => {
             // The first upload carries the already sampled minute, without waiting for a new one.
             if (monitor.request(request)) cadence.wake(['heartbeat'])
           }, pause.report(live.current.connectionEpoch), imessage.heartbeat(),
+          t3Connect(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
+            live.commandRules, localMcpPolicyOf(live.current)),
         )
+        if (!attempt.current()) return
         await reportConnecting(false)
-        void bridge.close(close).catch(() => undefined)
+        void attempt.close(close).catch(() => undefined)
         await liveApply.retry().catch(() => undefined)
       } catch (error) {
-        await reportConnecting(true)
-        await executingRuntime.stopCurrent()
-        await retainedRuntime.stopCurrent()
-        await browserSessions.stopAll()
-        await commandSessions.stopAll()
-        await codingSessions.stopAll()
-        monitor.connected(false)
-        await tools().codingBridge.connectionFailed('heartbeat_failed', error).catch(() => undefined)
+        if (!await attempt.failed('heartbeat_failed', error, async () => {
+          monitor.connected(false)
+          await reportConnecting(true)
+          await executingRuntime.stopCurrent()
+          await retainedRuntime.stopCurrent()
+          await browserSessions.stopAll()
+          await commandSessions.stopAll()
+          await codingSessions.stopAll()
+        })) return
         if (!shuttingDown) {
+          let claim = beginCodingSessionExchange(toolbox, live)
           try {
             // The claim submits the saved revision itself, under its new epoch.
-            live.set(await claimExecutor(stateDir, live.current))
+            live.set(await claimExecutor(stateDir, claim.state))
+            claim = beginCodingSessionExchange(toolbox, live)
             await reportConnecting(false)
             liveApply.submitted()
             live.set(await localInference.supervisor.reconnect(live.current))
             // The doorbell proved the old connection epoch; it rings again under the new one.
             doorbell.restart()
           } catch (claimError) {
-            await tools().codingBridge.connectionFailed('claim_failed', claimError).catch(() => undefined)
+            await claim.failed('claim_failed', claimError)
+            reportExecutorFault('daemon', 'reconnect_failed', claimError)
             console.error('[nessie-executor] reconnect failed:', claimError instanceof Error ? claimError.message : String(claimError))
           }
         }
+        reportExecutorFault('daemon', 'heartbeat_failed', error)
         console.error('[nessie-executor] heartbeat failed:', error instanceof Error ? error.message : String(error))
         return
       }
       try {
         await localInference.supervisor.heartbeat()
       } catch (error) {
+        reportExecutorFault('daemon', 'inference_heartbeat_failed', error)
         console.error('[nessie-executor] local inference heartbeat failed:', error instanceof Error ? error.message : String(error))
       }
     })
@@ -283,6 +292,7 @@ export const serveExecutor = async (
       },
       onWake: (topics) => { if (!shuttingDown) cadence.wake(topics) },
       onDown: () => cadence.down(),
+      onRefused: () => { if (!shuttingDown) cadence.wake(['heartbeat']) },
     })
     const sessionChanged = (): void => {
       if (shuttingDown) return
@@ -301,6 +311,7 @@ export const serveExecutor = async (
     })
     const refreshApps = (): void => {
       void proposeLocalApps.run().catch((error: unknown) => {
+        reportExecutorFault('daemon', 'local_apps_refresh_failed', error)
         console.error('[nessie-executor] local apps were not refreshed:', error instanceof Error ? error.message : String(error))
       })
     }
@@ -308,7 +319,7 @@ export const serveExecutor = async (
     localAppsInterval.unref()
     // The owner's saves on this computer, applied where the daemon stands.
     const applySaved = createNonOverlappingExecutorTask(async () => {
-      if (await liveApply.reload()) cadence.wake(['commands'])
+      if (await liveApply.reload()) cadence.wake(['commands', 'heartbeat'])
     })
     const applyPause = createNonOverlappingExecutorTask(async () => {
       if (!await pause.load()) return
@@ -346,6 +357,7 @@ export const serveExecutor = async (
       await waitForExecutorDaemonShutdown(options.parentLiveness, updateReady)
     } finally {
       shuttingDown = true
+      const withdrawn = toolbox.stopConnection()
       imessage.bridge?.stop()
       tools().localMcp.stop()
       saved.stop()
@@ -367,7 +379,7 @@ export const serveExecutor = async (
         ...(commandPoll.current() ? [commandPoll.current()] : []),
         ...(heartbeat.current() ? [heartbeat.current()] : []),
         ...(screenPoll.current() ? [screenPoll.current()] : []),
-        commands.stop(),
+        withdrawn, commands.stop(),
       ])
       const { codingBridge, mcpSessions } = tools()
       await Promise.allSettled([

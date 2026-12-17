@@ -1,4 +1,4 @@
-import { lstat, readdir, realpath } from 'node:fs/promises'
+import { readdir, realpath } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
@@ -9,6 +9,7 @@ import {
   safeRelativeWorkspacePath,
 } from '../workspace-paths.js'
 import { CodingSessionConfigError, type LoadedCodingSessionsConfig } from './config.js'
+import { folderErrorCode, workingFolderError } from './folder-access.js'
 import { readHostIdentity } from './host-identity.js'
 import { createPathRewriter, type PathRewriter } from './path-rewrite.js'
 
@@ -26,6 +27,7 @@ export type ResolvedCodingRoot = {
   declared: string
   /** Absent while the directory is missing (an unplugged drive): that root alone is unavailable. */
   canonical?: string
+  unavailableCode?: string
 }
 
 export type CodingRootSet = {
@@ -35,10 +37,15 @@ export type CodingRootSet = {
 
 export class CodingRootError extends Error {
   override readonly name = 'CodingRootError'
-  constructor(readonly code: 'root_unknown' | 'root_unavailable' | 'path_invalid', message: string) {
+  constructor(readonly code: 'root_unknown' | 'root_unavailable' | 'path_invalid' | 'folder_unreachable',
+    message: string, readonly detail?: string) {
     super(message)
   }
 }
+
+const unreachable = (code: string) => new CodingRootError(
+  'folder_unreachable', `The computer could not enter the working folder (${code}).`, code,
+)
 
 const folded = (path: string, platform: NodeJS.Platform): string => (
   platform === 'win32' || platform === 'darwin' ? resolve(path).toLowerCase() : resolve(path)
@@ -75,7 +82,11 @@ export const resolveCodingRoots = async (loaded: LoadedCodingSessionsConfig): Pr
   ]
   const roots: ResolvedCodingRoot[] = []
   for (const root of loaded.config.roots) {
-    const canonical = await configureOrdinaryDirectory(root.path, `The coding root "${root.name}"`).catch(() => undefined)
+    let unavailableCode: string | undefined
+    const canonical = await configureOrdinaryDirectory(root.path, `The coding root "${root.name}"`).catch((error: unknown) => {
+      unavailableCode = folderErrorCode(error)
+      return undefined
+    })
     const spellings = [resolve(root.path), ...(canonical ? [canonical] : [])]
     if (spellings.some((spelling) => guarded.some((path) => overlapping(spelling, path)))) {
       throw new CodingSessionConfigError(
@@ -88,7 +99,7 @@ export const resolveCodingRoots = async (loaded: LoadedCodingSessionsConfig): Pr
         throw new CodingSessionConfigError(`The coding roots "${earlier.name}" and "${root.name}" overlap.`)
       }
     }
-    roots.push({ name: root.name, declared: root.path, ...(canonical ? { canonical } : {}) })
+    roots.push({ name: root.name, declared: root.path, ...(canonical ? { canonical } : {}), unavailableCode })
   }
   const home = homedir()
   // Every profile beside this one, and the program directories: named outright,
@@ -132,13 +143,17 @@ export const normalizeCodingPath = (value: unknown): string => {
 
 /** The canonical working folder for a session: an existing directory beneath the root, no links. */
 export const resolveCodingFolder = async (root: ResolvedCodingRoot, path: string): Promise<string> => {
+  if (root.unavailableCode) throw unreachable(root.unavailableCode)
   if (!root.canonical) throw new CodingRootError('root_unavailable', `The root "${root.name}" is not available right now.`)
   let folder: string
   try {
     folder = await resolveExistingWorkspacePath(root.canonical, path)
-  } catch {
+  } catch (error) {
+    const code = folderErrorCode(error)
+    if (code) throw unreachable(code)
     throw new CodingRootError('path_invalid', 'path must name an existing folder inside the root.')
   }
-  if (!(await lstat(folder)).isDirectory()) throw new CodingRootError('path_invalid', 'path must name a folder.')
+  const code = await workingFolderError(folder)
+  if (code) throw unreachable(code)
   return folder
 }

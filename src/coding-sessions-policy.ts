@@ -10,6 +10,7 @@ import {
 
 import {
   CODING_SESSIONS_CONFIG_DIGEST_ENV,
+  assertCodingSessionsConfigSize,
   codingAgentChoices,
   CodingSessionConfigError,
   codingSessionsConfigDigest,
@@ -92,7 +93,8 @@ export const codingSessionsFacts = (
   const prompting = agents.some((agent) => agent !== 'terminal')
   return ExecutorCodingSessionsFactsSchema.parse({
     serverName: EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME,
-    existingSessions: true,
+    ...(agents.includes('terminal') ? { existingSessions: true, terminalCommands: 'commandRules' } : {}),
+    ...(config.ticketQuestions && prompting && ownerAnswers ? { ticketQuestions: true } : {}),
     agents,
     permissionMode: Object.fromEntries(agents.map((agent) => [
       agent, agent === 'terminal' ? 'hostUser'
@@ -102,15 +104,11 @@ export const codingSessionsFacts = (
     environmentNames: [...new Set([...Object.keys(config.agentEnv.set), ...config.agentEnv.pass])].sort(),
     rootNames: config.roots.map((root) => root.name).sort(),
     configDigest,
-    // Only Claude Code is given the budget; nothing bounds a Codex turn.
-    maxBudgetUsd: Object.fromEntries(agents.map((agent) => [
-      agent, agent === 'claude' ? config.maxBudgetUsd ?? null : null,
-    ])),
+    // No turn has a spending cap, so the facts state none; only older daemons signed `maxBudgetUsd`.
     maxLiveSessionsPerOwner: config.maxLiveSessionsPerOwner,
     mergeCommands: claudeMergeCommands(config.agents.claude),
     // Standing machine access needs its author's "run any command" tick for `any`.
     unaskedCommands: claudeUnaskedCommands(config.agents.claude),
-    terminalCommands: 'commandRules',
     // The coding agents' own prompts go to the owner; a terminal has none.
     ...(ownerAnswers && prompting ? { ownerAnswers: true } : {}),
     // What a start may choose, per agent, defaults included: the review shows what the bridge accepts.
@@ -269,10 +267,15 @@ const chosenPolicy = async (
     }
     return { policy: previous, write: nothingToWrite }
   }
-  // The file holds what the owner wrote; the digest is over its normalised
-  // form, which is exactly what the bridge computes when it loads the file.
-  const file = JSON.parse(JSON.stringify({ codingSessions: input.requested })) as unknown
+  // Only reviewed writes materialize these values. Untouched files keep their signed defaults. The
+  // retired maxTurnMinutes is written too (null when omitted), so the reloaded file keeps this digest.
+  const file = JSON.parse(JSON.stringify({ codingSessions: input.requested })) as {
+    codingSessions: Record<string, unknown>
+  }
   const config = normalizeCodingSessionsConfig(file)
+  file.codingSessions.maxLiveSessionsPerOwner = config.maxLiveSessionsPerOwner
+  file.codingSessions.maxTurnMinutes = config.maxTurnMinutes
+  assertCodingSessionsConfigSize(Buffer.byteLength(JSON.stringify(file)) + 1)
   await assertCodingRootsClear({ config, configPath, stateDir, workspaceFolders })
   const digest = codingSessionsConfigDigest(config)
   return {

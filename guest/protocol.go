@@ -101,6 +101,9 @@ func readControlFrame(reader io.Reader) (controlEnvelope, error) {
 	}
 	body := make([]byte, length)
 	if _, err := io.ReadFull(reader, body); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return controlEnvelope{}, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))

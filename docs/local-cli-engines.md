@@ -13,6 +13,24 @@ it), and the local shapes the apps read. The schemas are in
 `packages/protocol/src/local-agent-inference.ts`; where this page and the
 schemas differ, the schemas win.
 
+## Team Codex inference
+
+To let one team use a shared agent without sharing the computer, pipe a
+dedicated OpenAI project service account key from a secret manager to
+`nessie-computer ai local add-team "Project Codex" --team "Team name"`.
+Codex login reads standard input directly. Never put the key in a command
+argument. Use `ai local unshare "Project Codex" --team "Team name"` to withdraw
+or `ai local share "Project Codex" --team "Team name"` for a fresh approval.
+Only the selected pairing receives a grant. The normal availability switch
+still governs individual use. Turning it off also ends the team grant.
+
+A named profile must report API-key authentication. Default accounts and
+personal subscriptions never advertise a team grant. The signed inventory
+carries a random approval generation in `cliTeamGrant`, bound into the model
+digest. The computer checks it and the sign-in again at launch and restricts
+Codex to API authentication. Nessie separately checks its live team policy
+and who may configure the agent. API calls bill the project.
+
 ## What runs where
 
 - The computer runs the installed CLI headless, with **its own sign-in**:

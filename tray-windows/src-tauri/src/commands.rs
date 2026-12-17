@@ -125,8 +125,8 @@ pub fn open_logs<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 pub fn show_status<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("status") {
         let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        crate::dispatch("status_window_show", window.show());
+        crate::dispatch("status_window_focus", window.set_focus());
     }
 }
 

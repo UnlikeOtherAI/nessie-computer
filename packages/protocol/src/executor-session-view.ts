@@ -2,7 +2,11 @@ import { z } from 'zod'
 
 import { ExecutorCodingSessionOwnerKeySchema, ExecutorCodingSessionSummarySchema } from './executor-coding-sessions.js'
 import { ExecutorSessionAnswerSchema, ExecutorSessionRequestListSchema } from './executor-session-requests.js'
-import { ExecutorCodingSessionAuthoritySchema } from './executor-session-authority.js'
+import { ExecutorCodingSessionAuthoritySchema, ExecutorManagedSessionEvidenceSchema } from './executor-session-authority.js'
+import {
+  EXECUTOR_TRANSCRIPT_BATCH_SIZE, EXECUTOR_TRANSCRIPT_PAGE_SIZE, EXECUTOR_TRANSCRIPT_VERSION,
+  ExecutorTranscriptCursorSchema, ExecutorTranscriptEventSchema, ExecutorTranscriptSummarySchema,
+} from './executor-session-transcript.js'
 
 export const EXECUTOR_TERMINAL_COLS = 120
 export const EXECUTOR_TERMINAL_ROWS = 36
@@ -47,6 +51,20 @@ export const ExecutorSessionConversationSchema = z.object({
 }).strict()
 export type ExecutorSessionConversation = z.infer<typeof ExecutorSessionConversationSchema>
 export type ExecutorSessionMessage = z.infer<typeof ExecutorSessionMessageSchema>
+
+const transcriptControls = ExecutorSessionConversationSchema.omit({ messages: true, truncated: true })
+const transcriptTarget = ExecutorSessionViewRequestSchema.omit({ codingSessionAuthority: true })
+export const ExecutorTranscriptUploadSchema = transcriptTarget.extend({
+  evidence: ExecutorManagedSessionEvidenceSchema.optional(),
+  events: z.array(ExecutorTranscriptEventSchema).max(EXECUTOR_TRANSCRIPT_PAGE_SIZE),
+  controls: transcriptControls,
+  summary: ExecutorTranscriptSummarySchema,
+}).strict()
+export type ExecutorTranscriptUpload = z.infer<typeof ExecutorTranscriptUploadSchema>
+
+export const ExecutorTranscriptAckSchema = z.object({
+  sessionId: z.string().uuid(), cursor: ExecutorTranscriptCursorSchema,
+}).strict()
 
 export const ExecutorSessionViewFrameSchema = ExecutorSessionViewRequestSchema.extend({
   screen: ExecutorSessionScreenSchema.nullable(),
@@ -111,6 +129,7 @@ export const ExecutorSessionViewExchangeSchema = z.object({
   inventory: ExecutorSessionInventorySchema.optional(),
   receipts: z.array(ExecutorSessionActionReceiptSchema).max(8).optional(),
   conversationVersion: z.literal(1).optional(),
+  transcripts: z.array(ExecutorTranscriptUploadSchema).max(EXECUTOR_TRANSCRIPT_BATCH_SIZE).optional(),
   signature: z.string().min(1).max(256),
 }).strict()
 export type ExecutorSessionViewExchange = z.infer<typeof ExecutorSessionViewExchangeSchema>
@@ -118,6 +137,8 @@ export type ExecutorSessionViewExchange = z.infer<typeof ExecutorSessionViewExch
 export const ExecutorSessionViewOffersSchema = z.object({
   requests: z.array(ExecutorSessionViewRequestSchema).max(8),
   actions: z.array(ExecutorSessionActionSchema).max(8).optional(),
+  transcriptVersion: z.literal(EXECUTOR_TRANSCRIPT_VERSION).optional(),
+  transcriptAcks: z.array(ExecutorTranscriptAckSchema).max(EXECUTOR_TRANSCRIPT_BATCH_SIZE).optional(),
 }).strict()
 
 export const ExecutorSessionViewResponseSchema = z.object({
@@ -128,6 +149,7 @@ export const ExecutorSessionViewResponseSchema = z.object({
   canShare: z.boolean(),
   canInteract: z.boolean().optional(),
   executorLabel: z.string().optional(),
+  transcriptVersion: z.literal(EXECUTOR_TRANSCRIPT_VERSION).optional(),
 }).strict()
 
 const HostSessionSummarySchema = ExecutorCodingSessionSummarySchema.omit({ ownerKey: true })

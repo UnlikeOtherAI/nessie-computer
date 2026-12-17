@@ -4,7 +4,9 @@ package main
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -21,8 +23,8 @@ const (
 	vmaddrCIDHost      = 2
 	// Linux UAPI `AF_VSOCK`, which is 0x28 on every architecture: it is a
 	// socket family in include/linux/socket.h, not an arch-specific number.
-	// Go's syscall package only generates the constant for some targets — it
-	// is absent on linux/amd64 — so the guest declares it once here rather
+	// Go's syscall package only generates the constant for some targets â€” it
+	// is absent on linux/amd64 â€” so the guest declares it once here rather
 	// than growing a per-architecture file that would say the same thing.
 	afVSock = 0x28
 )
@@ -98,7 +100,7 @@ func readBootstrapToken() ([]byte, error) {
 // per session. Hyper-V's generation 2 firmware boots \EFI\BOOT\BOOTX64.EFI with
 // **empty UEFI load options** and offers no way to set them, so on that host the
 // only command line the kernel has is the one compiled into it
-// (CONFIG_CMDLINE) — the same static string for every session, which cannot
+// (CONFIG_CMDLINE) â€” the same static string for every session, which cannot
 // carry this session's runtime-manifest digest or say whether it has a gateway.
 // The host therefore writes those per-session arguments into the initrd, beside
 // the one-use bootstrap token, and the built-in line says so with
@@ -123,7 +125,19 @@ func readGuestCommandLine() (string, error) {
 	return line + " " + strings.TrimSpace(string(extra)), nil
 }
 
+func failGuestBoot(stage string) {
+	// Only the call sites' fixed stage names go to the guest serial console.
+	_, _ = fmt.Fprintln(os.Stderr, "NESSIE_GUEST_FAULT:"+stage)
+	os.Exit(1)
+}
+
 func main() {
+	stage := "command_line"
+	defer func() {
+		if recover() != nil {
+			failGuestBoot(stage)
+		}
+	}()
 	if len(os.Args) >= 2 && os.Args[1] == codingConformanceProbeArgument {
 		os.Exit(runCodingConformanceProbe(os.Args[2:]))
 	}
@@ -135,59 +149,68 @@ func main() {
 	}
 	commandLine, err := readGuestCommandLine()
 	if err != nil {
-		os.Exit(1)
+		failGuestBoot(stage)
 	}
+	stage = "mount_shares"
 	shares, runtimeManifest, err := mountGuestShares(commandLine)
 	if err != nil {
-		os.Exit(1)
+		failGuestBoot(stage)
 	}
+	stage = "identity"
 	identity, err := guestIdentityForWorkspace(shares.workspaceAttached)
 	if err != nil {
-		os.Exit(1)
+		failGuestBoot(stage)
 	}
+	stage = "runtime_prepare"
 	runtimeController := newRuntimeController(runtimeManifest, newDraftReader(shares.draftRoot))
 	defer runtimeController.close()
 	if runtimeController != nil {
 		if runtimeController.coding != nil && prepareCodingRuntime(identity) != nil {
-			os.Exit(1)
+			failGuestBoot(stage)
 		}
 		if runtimeController.coding == nil && runtimeController.command != nil && prepareCommandRuntime(identity) != nil {
-			os.Exit(1)
+			failGuestBoot(stage)
 		}
 	}
+	stage = "bootstrap_token"
 	token, err := readBootstrapToken()
 	if err != nil {
-		os.Exit(1)
+		failGuestBoot(stage)
 	}
+	stage = "privileges"
 	if err := dropGuestPrivilegesTo(identity); err != nil {
 		clearBytes(token)
-		os.Exit(1)
+		failGuestBoot(stage)
 	}
+	stage = "request_id"
 	requestID, err := newRequestID()
 	if err != nil {
 		clearBytes(token)
-		os.Exit(1)
+		failGuestBoot(stage)
 	}
+	stage = "control_connect"
 	connection, err := connectGuestControl()
 	if err != nil {
 		clearBytes(token)
-		os.Exit(1)
+		failGuestBoot(stage)
 	}
 	defer connection.Close()
+	stage = "egress_start"
 	if egressRequested(commandLine) {
 		egressToken, err := deriveEgressToken(string(token))
 		if err != nil {
 			clearBytes(token)
-			os.Exit(1)
+			failGuestBoot(stage)
 		}
 		// The listener is live before hello makes the host session ready. The
 		// Codex conformance probe can therefore distinguish a policy denial
 		// from a merely absent loopback service.
 		if _, err := startGuestEgressProxy(guestEgressProxyAddress, egressToken, dialGuestEgress); err != nil {
 			clearBytes(token)
-			os.Exit(1)
+			failGuestBoot(stage)
 		}
 	}
+	stage = "control_hello"
 	if err := writeControlFrame(connection, controlEnvelope{
 		Kind:         "hello",
 		Payload:      []byte{},
@@ -196,16 +219,19 @@ func main() {
 		Version:      guestControlVersion,
 	}); err != nil {
 		clearBytes(token)
-		os.Exit(1)
+		failGuestBoot(stage)
 	}
 	clearBytes(token)
+	stage = "runtime_panic"
 
 	for {
 		request, err := readControlFrame(connection)
-		if err != nil || request.Kind == "close" {
+		if errors.Is(err, errInvalidFrame) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			(err == nil && request.Kind != "request" && request.Kind != "close") {
+			_, _ = fmt.Fprintln(os.Stderr, "NESSIE_GUEST_FAULT:control_framing")
 			return
 		}
-		if request.Kind != "request" {
+		if err != nil || request.Kind == "close" {
 			return
 		}
 		if err := writeControlFrame(connection, controlEnvelope{

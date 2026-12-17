@@ -96,9 +96,8 @@ test('configure generates the bridge entry itself and states its power facts', a
       environmentNames: [],
       rootNames: ['nessie'],
       configDigest: 'x',
-      // No budget configured: nothing bounds a turn of either agent, and the fact says so rather than being left out.
-      maxBudgetUsd: { claude: null, codex: null, terminal: null },
-      maxLiveSessionsPerOwner: 3,
+      // No turn has a spending cap, so the facts state none.
+      maxLiveSessionsPerOwner: null,
       // Bash(git *) and Bash(gh *) cover every command a ticket needs to reach a merge.
       mergeCommands: ['git push', 'gh pr create', 'gh pr checks', 'gh pr merge'],
       // Only the commands those rules name run unasked: a narrower grant than "run any command".
@@ -117,7 +116,10 @@ test('configure generates the bridge entry itself and states its power facts', a
     assert.equal(written[0]?.path, configPath)
     // The bridge loading that file computes exactly the digest the daemon will pass it.
     await writeFile(configPath, JSON.stringify(written[0]!.value))
-    assert.equal((await loadCodingSessionsConfig(configPath)).digest, plan.facts!.configDigest)
+    const loaded = await loadCodingSessionsConfig(configPath)
+    assert.equal(loaded.digest, plan.facts!.configDigest)
+    assert.equal(loaded.config.maxTurnMinutes, null)
+    assert.equal(loaded.config.maxLiveSessionsPerOwner, null)
   } finally {
     await rm(s.dir, { recursive: true, force: true })
   }
@@ -279,8 +281,8 @@ test('the facts are part of the signed descriptor and of its policy digest', asy
       requested: request(s.root, { maxBudgetUsd: 500, maxLiveSessionsPerOwner: 5 }), runtime,
       current: {}, mcpServers: [], stateDir: s.stateDir, workspaceFolders: [],
     })
-    // Claude Code's turns get the budget; Codex has no budget flag, so nothing bounds its turns.
-    assert.deepEqual(wider.facts?.maxBudgetUsd, { claude: 500, codex: null, terminal: null })
+    // The retired maxBudgetUsd is read and never stated: no turn has a spending cap.
+    assert.equal(wider.facts?.maxBudgetUsd, undefined)
     assert.equal(wider.facts?.maxLiveSessionsPerOwner, 5)
     const key = generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
     const policy = (facts: typeof plan.facts) => ({
@@ -294,9 +296,8 @@ test('the facts are part of the signed descriptor and of its policy digest', asy
     const signed = buildSignedDescriptor(key, policy(plan.facts), noSandboxHost)
     assert.deepEqual(ExecutorCapabilityDescriptorSchema.parse(signed.descriptor).codingSessions, plan.facts)
     const widened = buildSignedDescriptor(key, policy(wider.facts), noSandboxHost)
-    assert.deepEqual(ExecutorCapabilityDescriptorSchema.parse(widened.descriptor).codingSessions?.maxBudgetUsd, {
-      claude: 500, codex: null, terminal: null,
-    }, 'the signed facts name the budget, so the server can check it')
+    const widenedFacts = ExecutorCapabilityDescriptorSchema.parse(widened.descriptor).codingSessions
+    assert.equal(widenedFacts?.maxLiveSessionsPerOwner, 5, 'the signed facts name the session limit, so the server can check it')
     assert.notEqual(widened.descriptor.localPolicyDigest, signed.descriptor.localPolicyDigest)
     // A bare Bash lets Claude Code run any command unasked, and the signed facts say so.
     const anyCommand = await planCodingSessions({
@@ -386,6 +387,42 @@ const olderState = (s: Scratch, executorId: string): ExecutorLocalState => ({
   workspaceFolders: [{ name: 'docs', path: s.folder }],
 })
 
+test('configure reloads the largest supported coding file and keeps it when a replacement is too large', {
+  skip: WINDOWS_STATE_HELPER_SKIP,
+}, async () => {
+  const s = await scratch()
+  try {
+    const state = olderState(s, '00000000-0000-4000-8000-000000000609')
+    await saveExecutorState(s.stateDir, state)
+    const configure = (current: ExecutorLocalState, requested: unknown) => configureExecutorLocalPolicy(
+      s.stateDir, current, ['file.read', 'mcp.tools', 'mcp.call'], undefined, noSandboxHost,
+      current.workspaceFolders, undefined, undefined, { requested, runtime },
+    )
+    const set = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`EXAMPLE_${i}`, 'é'.repeat(2_000)]))
+    set.EXAMPLE_LAST = ''
+    const requested = request(s.root, { agentEnv: { set } })
+    const file = { codingSessions: { ...requested, maxLiveSessionsPerOwner: null, maxTurnMinutes: null } }
+    const remainingBytes = 64 * 1024 - Buffer.byteLength(JSON.stringify(file)) - 1
+    set.EXAMPLE_LAST = 'é'.repeat(Math.floor(remainingBytes / 2)) + 'x'.repeat(remainingBytes % 2)
+    const configured = await configure(state, requested)
+    const configPath = codingSessionsConfigPath(s.stateDir)
+    const statePath = join(s.stateDir, 'executor-state.json')
+    const reviewedConfig = await readFile(configPath)
+    const reviewedState = await readFile(statePath)
+    assert.equal(reviewedConfig.length, 64 * 1024)
+    const loaded = await loadCodingSessionsConfig(configPath)
+    assert.equal(loaded.digest, configured.descriptor.codingSessions?.configDigest)
+    assert.deepEqual(loaded.config.agentEnv.set, set)
+
+    set.EXAMPLE_LAST += 'x'
+    await assert.rejects(configure(configured, requested), /coding-sessions configuration is too large/u)
+    assert.deepEqual(await readFile(configPath), reviewedConfig)
+    assert.deepEqual(await readFile(statePath), reviewedState)
+  } finally {
+    await rm(s.dir, { recursive: true, force: true })
+  }
+})
+
 test('older Codex pairings gain existing sessions and terminal commands without changing their managed configuration', {
   skip: WINDOWS_STATE_HELPER_SKIP,
 }, async () => {
@@ -405,7 +442,8 @@ test('older Codex pairings gain existing sessions and terminal commands without 
     delete facts.ownerAnswers
     facts.agents = ['codex']
     delete facts.permissionMode.terminal
-    delete facts.maxBudgetUsd!.terminal
+    // An older daemon stated the retired turn budget; the upgrade states none.
+    facts.maxBudgetUsd = { codex: null }
     await saveExecutorState(s.stateDir, legacy, configured)
     const before = await loadCodingSessionsConfig(codingSessionsConfigPath(s.stateDir))
     const upgraded = await enableLocalSessionBridge(s.stateDir, legacy, runtime)
@@ -415,6 +453,7 @@ test('older Codex pairings gain existing sessions and terminal commands without 
     assert.equal(upgraded.descriptor.codingSessions?.terminalCommands, 'commandRules')
     assert.deepEqual(upgraded.descriptor.codingSessions?.agents, ['codex', 'terminal'])
     assert.equal(upgraded.descriptor.codingSessions?.permissionMode.terminal, 'hostUser')
+    assert.equal(upgraded.descriptor.codingSessions?.maxBudgetUsd, undefined)
     assert.equal(upgraded.descriptor.codingSessions?.ownerAnswers, undefined,
       'the daemon\'s own upgrade never adds owner answers: a person states that by applying the configuration')
     assert.equal(upgraded.descriptor.revision, configured.descriptor.revision + 1)
@@ -436,6 +475,7 @@ test('a pairing without the bridge gains it, terminal included, with no roots', 
     const upgraded = await enableLocalSessionBridge(s.stateDir, state, runtime)
     assert.deepEqual(upgraded.descriptor.operationKeys.filter((key) => key.startsWith('mcp.')).sort(), ['mcp.call', 'mcp.tools'])
     assert.deepEqual(upgraded.descriptor.codingSessions?.agents, ['terminal'])
+    assert.equal(upgraded.descriptor.codingSessions?.maxLiveSessionsPerOwner, 3)
     assert.deepEqual(upgraded.descriptor.codingSessions?.rootNames, [])
     assert.equal(upgraded.descriptor.codingSessions?.terminalCommands, 'commandRules')
     assert.equal(upgraded.descriptor.codingSessions?.ownerAnswers, undefined, 'a terminal has no prompts to answer')
@@ -460,6 +500,8 @@ test('an older build\'s terminal program is removed from the file, and its roots
     // What an older build wrote: the same file with a configured terminal program, and facts signed over it.
     const configPath = codingSessionsConfigPath(s.stateDir)
     const file = JSON.parse(await readFile(configPath, 'utf8')) as { codingSessions: { agents: Record<string, unknown> } }
+    Reflect.deleteProperty(file.codingSessions, 'maxLiveSessionsPerOwner')
+    Reflect.deleteProperty(file.codingSessions, 'maxTurnMinutes')
     file.codingSessions.agents.terminal = { command: ['/usr/local/bin/claude'], args: [] }
     await replaceOwnerOnlyJson(configPath, file)
     const legacyDigest = (await loadCodingSessionsConfig(configPath)).digest
@@ -473,6 +515,8 @@ test('an older build\'s terminal program is removed from the file, and its roots
 
     const upgraded = await enableLocalSessionBridge(s.stateDir, legacy, runtime)
     const after = await loadCodingSessionsConfig(configPath)
+    assert.equal(after.config.maxLiveSessionsPerOwner, 3)
+    assert.equal(after.config.maxTurnMinutes, 45)
     assert.equal(after.config.agents.terminal, undefined, 'the configured program is gone')
     assert.deepEqual(Object.keys(after.config.agents), ['codex'])
     assert.deepEqual(after.config.roots.map((root) => root.name), ['nessie'])

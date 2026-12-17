@@ -1,3 +1,4 @@
+import { executorFaultHandler } from './error-reporting.js'
 import {
   ExecutorCommandRunArgumentsSchema,
   type ExecutorCommandEnvelope,
@@ -60,6 +61,7 @@ export const createExecutorCommandSessionManager = (
     verifyLease?: (lease: GuestWorkspaceLease, command: ExecutorCommandEnvelope) => Promise<boolean>
   } = {},
 ): ExecutorCommandSessionManager => {
+  const cleanupFailed = executorFaultHandler('command_session', 'cleanup_failed')
   const activeByRun = new Map<string, ActiveCommandSession>()
   const openingByRun = new Map<string, OpeningCommandSession>()
   const startedRunIds = new Set<string>()
@@ -76,7 +78,10 @@ export const createExecutorCommandSessionManager = (
     if (opening) opening.cancelled = true
     const active = activeByRun.get(runId)
     if (!active) return Boolean(opening)
-    await active.session.stop()
+    await active.session.stop().catch((error: unknown) => {
+      cleanupFailed(error)
+      throw error
+    })
     clear(runId, active)
     return true
   }
@@ -142,20 +147,20 @@ export const createExecutorCommandSessionManager = (
         return null
       }
     } catch {
-      await stopSessionAndReleaseLease().catch(() => undefined)
+      await stopSessionAndReleaseLease().catch(cleanupFailed)
       return null
     } finally {
-      await prepared?.release().catch(() => undefined)
+      await prepared?.release().catch(cleanupFailed)
       if (openingByRun.get(runId) === opening) openingByRun.delete(runId)
       opening.finish()
     }
     if (!session || opening.cancelled) {
-      await stopSessionAndReleaseLease().catch(() => undefined)
+      await stopSessionAndReleaseLease().catch(cleanupFailed)
       return null
     }
     const active: ActiveCommandSession = {
       session,
-      stopTimer: setTimeout(() => { void stop(runId).catch(() => undefined) }, COMMAND_SESSION_MAX_MS),
+      stopTimer: setTimeout(() => { void stop(runId).catch(cleanupFailed) }, COMMAND_SESSION_MAX_MS),
     }
     activeByRun.set(runId, active)
     void session.closed
@@ -163,9 +168,9 @@ export const createExecutorCommandSessionManager = (
         clear(runId, active)
         if (lease) await releaseGuestWorkspaceLeaseIfCurrent(stateDir, lease)
       })
-      .catch(() => undefined)
+      .catch(cleanupFailed)
     if (opening.cancelled) {
-      await stop(runId).catch(() => undefined)
+      await stop(runId).catch(cleanupFailed)
       return null
     }
     return session

@@ -36,31 +36,37 @@ impl DuplexStream for TcpStream {
     }
 }
 
-/// Copies until end of stream, then signals the far end. A read or write error
-/// ends the copy rather than being reported: the far side of a bridged channel
-/// going away is an ordinary session teardown, not a fault.
-pub fn copy_stream<R: Read, W: Write>(
-    reader: &mut R,
-    writer: &mut W,
-    shutdown: impl FnOnce(),
-) -> u64 {
+pub fn is_teardown(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::NotConnected)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(109 | 232 | 233 | 995 | 10058)))
+}
+
+/// Copies until EOF or teardown. An unexpected error remains available to
+/// the bridge without including any of the bytes it relays.
+fn copy_stream<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> io::Result<u64> {
     let mut buffer = vec![0u8; BUFFER_BYTES];
     let mut total = 0u64;
     loop {
         let read = match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => count,
+            Err(error) if is_teardown(&error) => return Ok(total),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(error) => return Err(error),
         };
-        if writer.write_all(&buffer[..read]).is_err() {
-            break;
+        match writer.write_all(&buffer[..read]) {
+            Ok(()) => total += read as u64,
+            Err(error) if is_teardown(&error) => return Ok(total),
+            Err(error) => return Err(error),
         }
-        total += read as u64;
     }
-    let _ = writer.flush();
-    shutdown();
-    total
+    if let Err(error) = writer.flush() {
+        if !is_teardown(&error) {
+            return Err(error);
+        }
+    }
+    Ok(total)
 }
 
 /// Runs both directions and returns as soon as either has ended, shutting both
@@ -75,20 +81,49 @@ pub fn pump_bidirectional<A: DuplexStream + 'static, B: DuplexStream + 'static>(
     let mut right_writer = right.duplicate()?;
     let mut right_reader = right.duplicate()?;
     let mut left_writer = left.duplicate()?;
-    let (finished, ended) = mpsc::channel::<()>();
+    let (finished, ended) = mpsc::channel();
     let forward = finished.clone();
-    thread::spawn(move || {
-        copy_stream(&mut left_reader, &mut right_writer, || ());
-        let _ = forward.send(());
-    });
-    thread::spawn(move || {
-        copy_stream(&mut right_reader, &mut left_writer, || ());
-        let _ = finished.send(());
-    });
+    struct Finished(mpsc::Sender<()>);
+    impl Drop for Finished {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let (forward_thread, reverse_thread) = (
+        thread::spawn(move || {
+            let _finished = Finished(forward);
+            copy_stream(&mut left_reader, &mut right_writer)
+        }),
+        thread::spawn(move || {
+            let _finished = Finished(finished);
+            copy_stream(&mut right_reader, &mut left_writer)
+        }),
+    );
     let _ = ended.recv();
     left.shutdown();
     right.shutdown();
-    Ok(())
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::IO::CancelSynchronousIo;
+        // Shutdown may precede the peer's next synchronous pipe operation.
+        // Keep cancelling until both threads have left their I/O loops.
+        while !forward_thread.is_finished() || !reverse_thread.is_finished() {
+            unsafe {
+                CancelSynchronousIo(forward_thread.as_raw_handle());
+                CancelSynchronousIo(reverse_thread.as_raw_handle());
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let forward = forward_thread.join();
+    let reverse = reverse_thread.join();
+    // Evaluate both joins and prefer a concrete transport error over a panic.
+    match (forward, reverse) {
+        (Ok(Err(error)), _) | (_, Ok(Err(error))) => Err(error),
+        (Ok(Ok(_)), Ok(Ok(_))) => Ok(()),
+        _ => Err(io::Error::other("bridge pump thread panicked")),
+    }
 }
 
 #[cfg(test)]
@@ -109,7 +144,7 @@ mod tests {
         });
         let (mut accepted, _) = listener.accept().expect("accept");
         let mut received = Vec::new();
-        let copied = copy_stream(&mut accepted, &mut received, || ());
+        let copied = copy_stream(&mut accepted, &mut received).expect("copy");
         sender.join().expect("sender");
         assert_eq!(copied, expected.len() as u64);
         assert_eq!(received, expected);
@@ -127,9 +162,19 @@ mod tests {
             }
         }
         let mut source = &b"nessie"[..];
-        let mut signalled = false;
-        assert_eq!(copy_stream(&mut source, &mut Broken, || signalled = true), 0);
-        assert!(signalled, "the far end must still be signalled");
+        assert_eq!(copy_stream(&mut source, &mut Broken).expect("normal teardown"), 0);
+    }
+
+    #[test]
+    fn an_unexpected_pump_error_preserves_its_os_code() {
+        struct FailedRead;
+        impl Read for FailedRead {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(5))
+            }
+        }
+        let error = copy_stream(&mut FailedRead, &mut Vec::new()).expect_err("unexpected read failure");
+        assert_eq!(error.raw_os_error(), Some(5));
     }
 
     /// The shape a session actually uses: bytes the guest wrote reach the

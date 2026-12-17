@@ -9,7 +9,7 @@ import { createExistingProjection } from '../existing-session/projection.js'
 import { argumentsFor, CodingBridgeError, requiredText, sessionIdArgument } from './bridge-tools.js'
 import { codingSessionPaths } from './session-files.js'
 import { readSessionMeta } from './session-requests.js'
-import type { LoadedCodingSessionsConfig } from './config.js'
+import { hasIsolatedRoots, type LoadedCodingSessionsConfig } from './config.js'
 import { createCodingBridge as createManagedBridge, type CodingBridge } from './managed-bridge.js'
 import { readSessionConversation } from './session-view.js'
 import { sessionUserAction } from '../session-user-action.js'
@@ -22,12 +22,13 @@ export type { CodingBridge, CodingBridgeCallMeta } from './managed-bridge.js'
 export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Promise<CodingBridge> => {
   const managed = await createManagedBridge(loaded)
   const project = createExistingProjection(managed.rewriter)
-  const existing = new ExistingSessions(dirname(loaded.configPath))
+  const existing = hasIsolatedRoots(loaded.config) ? undefined : new ExistingSessions(dirname(loaded.configPath))
   let inventory: { id: string; observedAt: string; complete: boolean; sessions: Record<string, unknown>[] } | undefined
-  process.stdin.once('end', () => { void existing.close() })
+  process.stdin.once('end', () => { void existing?.close() })
   return { rewriter: managed.rewriter, call: async (tool, value, meta) => {
     // Inventory/withdrawal are system operations. They never establish content or input authority.
-    const system = ['session_inventory', 'session_list_all', 'session_close_all', 'existing_session_refresh'].includes(tool)
+    const system = ['session_inventory', 'session_list_all', 'session_close_all', 'existing_session_refresh',
+      'session_model_catalog'].includes(tool)
     const authority = system && meta.daemonControl ? null
       : await prepareManagedBridgeCall(dirname(loaded.configPath), loaded.stateDir, tool, value, meta)
     if (authority) {
@@ -39,8 +40,14 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       }
       if (tool !== 'session_user_action' && tool !== 'session_conversation') return managed.call(tool, value, meta)
     }
+    if (!existing && tool === 'session_user_action' && !(value && typeof value === 'object'
+      && 'kind' in value && value.kind === 'interrupt')) {
+      throw new CodingBridgeError('coding_session_action_unavailable', 'Original session authority is unavailable.')
+    }
     if (tool === 'session_user_action' && meta.daemonControl) {
       const receipt = await sessionUserAction(value, dirname(loaded.configPath), managed, async (...args) => {
+        if (!existing) throw new CodingBridgeError('coding_session_action_unavailable',
+          'Original session authority is unavailable.')
         return existing.send(...args)
       }, meta)
       return { receipt }
@@ -51,8 +58,9 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       const cursor = typeof args.cursor === 'string' ? /^([a-f0-9-]{36}):(\d+)$/u.exec(args.cursor) : null
       if (!cursor || !inventory || cursor[1] !== inventory.id) {
         const result = await managed.call(tool, {}, meta)
-        const native = project(await existing.inventory())
-        inventory = { id: randomUUID(), observedAt: new Date().toISOString(), complete: existing.inventoryIsComplete(),
+        const native = existing ? project(await existing.inventory()) : []
+        inventory = { id: randomUUID(), observedAt: new Date().toISOString(),
+          complete: existing?.inventoryIsComplete() ?? true,
           sessions: openFirst([...(result.sessions as Record<string, unknown>[]), ...native], 5000) }
       }
       const offset = cursor?.[1] === inventory.id ? Math.min(5000, Number(cursor[2])) : 0
@@ -64,6 +72,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
     }
     if (tool === 'session_list_all') {
       const result = await managed.call(tool, value, meta)
+      if (!existing) return result
       const native = project(await existing.inventory())
       return { ...result, sessions: openFirst([...(result.sessions as Record<string, unknown>[]), ...native]) }
     }
@@ -71,6 +80,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       const args = argumentsFor(value, ['sessionId', 'ownerKey'])
       const id = sessionIdArgument(args.sessionId)
       if (args.ownerKey === EXISTING_CODING_SESSION_OWNER_KEY) {
+        if (!existing) return { conversation: null }
         const result = project(await existing.read(id, true))
         return { conversation: result.conversation ?? null }
       }
@@ -79,6 +89,13 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       const session = await readSessionMeta(paths)
       if (!session || session.ownerKey !== args.ownerKey) return { conversation: null }
       return { conversation: await readSessionConversation(paths, session) }
+    }
+    if (!existing) {
+      if (tool === 'session_list') {
+        argumentsFor(value, ['managedOnly'])
+        return managed.call(tool, {}, meta)
+      }
+      return managed.call(tool, value, meta)
     }
     if (tool === 'existing_session_refresh' && meta.daemonControl) {
       argumentsFor(value, [])
@@ -96,7 +113,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       return managed.call(tool, value, meta)
     }
     if (tool === 'session_list') {
-      const args = argumentsFor(value, ['provider', 'cursor', 'search'])
+      const args = argumentsFor(value, ['provider', 'cursor', 'search', 'managedOnly'])
+      if (args.managedOnly === true) return managed.call(tool, {}, meta)
       if (args.provider !== undefined && args.provider !== 'codex' && args.provider !== 'claude') {
         throw new CodingBridgeError('coding_session_invalid_arguments', 'provider must be codex or claude.')
       }

@@ -249,7 +249,7 @@ fn run(command: &Command) -> Result<(), NativeError> {
         // The program owns stdout and the exit code from here on, so the
         // helper says nothing on success and leaves with the program's code.
         Command::ManagedCustodyInstall => install_managed_custody(),
-        Command::ManagedRuntime(argv) => std::process::exit(run_managed(argv)?),
+        Command::ManagedRuntime(argv) => exit_with_child(run_managed(argv)?),
         Command::ManagedInventoryBarrier(nonce) => managed_barrier(nonce),
         Command::ManagedProtectionStatus
         | Command::ManagedProtectionCleanup => {
@@ -461,16 +461,52 @@ fn reject(command: Option<&Command>, error: &NativeError) {
     }
 }
 
+const COMPONENT: nessie_executor_telemetry::Component =
+    nessie_executor_telemetry::Component::NativeHelper;
+
+fn report(stage: &'static str, error: &NativeError) {
+    // Conflicts, invalid input and unsupported commands are ordinary refusals.
+    if error.code == "EXECUTOR_PROMOTION_CONFLICT"
+        && (error.os_code.is_none() || error.os_code == Some(libc::EEXIST))
+    {
+        return;
+    }
+    if error.code == "EXECUTOR_PROMOTION_UNSAFE_PATH"
+        && matches!(error.os_code, None | Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP))
+    {
+        return;
+    }
+    if !matches!(error.code, "EXECUTOR_NATIVE_UNSUPPORTED_PLATFORM"
+        | "EXECUTOR_PROMOTION_MANIFEST_INVALID" | "EXECUTOR_JOB_PARENT_GONE") {
+        nessie_executor_telemetry::capture_fault(COMPONENT, error.stage.unwrap_or(stage), error.code, error.os_code);
+    }
+}
+
+fn exit_with_child(code: i32) -> ! {
+    nessie_executor_telemetry::flush();
+    std::process::exit(code);
+}
+
 fn main() {
+    let _telemetry = nessie_executor_telemetry::init(COMPONENT, env!("CARGO_PKG_VERSION"));
     let arguments: Vec<String> = env::args().skip(1).collect();
     let outcome = match parse_command(&arguments) {
         Ok(command) => run(&command).map_err(|error| (Some(command), error)),
         Err(error) => Err((None, error)),
     };
     if let Err((command, error)) = outcome {
+        let stage = match command.as_ref() {
+            Some(Command::JobRun(_) | Command::JobRunAuthorized(_)) => "job_run",
+            Some(Command::TerminalRun(_) | Command::TerminalRunAuthorized(_)) => "terminal_run",
+            Some(Command::WorkspacePreflight) => "workspace_preflight",
+            Some(Command::WorkspaceApply) => "workspace_promotion",
+            Some(_) => "native_command",
+            None => "parse_command",
+        };
+        report(stage, &error);
         reject(command.as_ref(), &error);
         let refused = matches!(command, Some(Command::JobRun(_) | Command::JobRunAuthorized(_)));
-        std::process::exit(if refused {
+        exit_with_child(if refused {
             JOB_RUN_REFUSED_EXIT_CODE
         } else {
             1

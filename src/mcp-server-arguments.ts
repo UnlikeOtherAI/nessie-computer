@@ -1,3 +1,4 @@
+import { ExecutorUsageError } from './error-reporting.js'
 import type { ExecutorLocalMcpServer } from './mcp-servers.js'
 
 /**
@@ -24,7 +25,7 @@ export const parseExecutorMcpServerArguments = (
 ): ExecutorLocalMcpServer[] | undefined => {
   if (args.includes('--clear-mcp-servers')) {
     if (args.includes('--mcp-server')) {
-      throw new Error('Name MCP servers with --mcp-server, or remove them all with --clear-mcp-servers.')
+      throw new ExecutorUsageError('Name MCP servers with --mcp-server, or remove them all with --clear-mcp-servers.')
     }
     return []
   }
@@ -34,11 +35,11 @@ export const parseExecutorMcpServerArguments = (
     if (args[index] !== '--mcp-server') continue
     const value = args[index + 1]
     if (!value || value.startsWith('--')) {
-      throw new Error('--mcp-server needs <name>=<command and arguments>.')
+      throw new ExecutorUsageError('--mcp-server needs <name>=<command and arguments>.')
     }
     const separator = value.indexOf('=')
     if (separator < 1) {
-      throw new Error(`--mcp-server needs <name>=<command and arguments>, not "${value.slice(0, 80)}".`)
+      throw new ExecutorUsageError(`--mcp-server needs <name>=<command and arguments>, not "${value.slice(0, 80)}".`)
     }
     const command = value
       .slice(separator + 1)
@@ -46,7 +47,7 @@ export const parseExecutorMcpServerArguments = (
       .map((part) => part.trim())
       .filter((part) => part.length > 0)
     if (command.length === 0) {
-      throw new Error(`The MCP server "${value.slice(0, separator)}" needs a command to start.`)
+      throw new ExecutorUsageError(`The MCP server "${value.slice(0, separator)}" needs a command to start.`)
     }
     servers.push({ command, name: value.slice(0, separator) })
   }

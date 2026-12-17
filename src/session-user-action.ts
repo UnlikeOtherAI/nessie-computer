@@ -51,7 +51,8 @@ export const sessionUserAction = async (
             sessionId: action.sessionId, ...(action.message ? { message: action.message } : {}),
           }, operationMeta ? managedActionOperationMeta(operationMeta,
             action.kind === 'interrupt' ? 'session_interrupt' : 'session_send', action.sessionId)
-            : { daemonControl: true, ownerKey: action.ownerKey, commandId: action.id })
+            : { daemonControl: true, ownerKey: action.ownerKey, commandId: action.id },
+          action.kind === 'managed' ? action.id : undefined)
           return { ...value, state: 'accepted', code: action.kind === 'interrupt' ? 'interrupt_requested' : 'input_queued' }
         } })
     }

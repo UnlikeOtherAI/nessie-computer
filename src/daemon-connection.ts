@@ -14,6 +14,7 @@ import {
   type ExecutorSoftwareStatus,
   type ExecutorSoftwareUpdateRequest,
 } from '@nessie/executor-protocol'
+import type { T3ConnectHeartbeat } from './t3-connect-heartbeat.js'
 import { executorApi, ExecutorApiError, type ExecutorApiClient } from './api-client.js'
 import { signExecutorDaemonPayload } from './daemon-signature.js'
 import { signedDescriptorForState } from './pair.js'
@@ -85,7 +86,7 @@ export const claimExecutor = async (
 export const heartbeatExecutor = async (
   state: ExecutorLocalState,
   localMcp?: ExecutorLocalMcpReport,
-  onExistingSessionAccess?: (allowed: boolean) => void,
+  onExistingSessionAccess?: (allowed: boolean) => void | Promise<void>,
   folderSync?: FolderSyncHeartbeatSummary,
   api: Pick<ExecutorApiClient, 'heartbeat'> = executorApi,
   updates?: { status: ExecutorSoftwareStatus | undefined;
@@ -94,11 +95,12 @@ export const heartbeatExecutor = async (
   onMonitorRequest?: (request: ExecutorMonitorRequest | null) => void,
   ownerPause?: OwnerPauseReport,
   imessage?: IMessageHeartbeat,
+  t3?: T3ConnectHeartbeat,
 ): Promise<unknown> => {
   const report = ownerPause?.paused === true
   try {
     return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, monitor,
-      onMonitorRequest, imessage)
+      onMonitorRequest, imessage, t3)
   } catch (error) {
     if (!report || !ownerPausedFieldRefused(error)) throw error
     // An older Nessie parses the heartbeat strictly and refuses the field it
@@ -106,7 +108,7 @@ export const heartbeatExecutor = async (
     // what Nessie hears changes, so the heartbeat goes again without it.
     ownerPause?.refused()
     return sendHeartbeat(state, false, localMcp, onExistingSessionAccess, folderSync, api, updates, monitor,
-      onMonitorRequest, imessage)
+      onMonitorRequest, imessage, t3)
   }
 }
 
@@ -138,7 +140,7 @@ const sendHeartbeat = async (
   state: ExecutorLocalState,
   ownerPaused: boolean,
   localMcp: ExecutorLocalMcpReport | undefined,
-  onExistingSessionAccess: ((allowed: boolean) => void) | undefined,
+  onExistingSessionAccess: ((allowed: boolean) => void | Promise<void>) | undefined,
   folderSync: FolderSyncHeartbeatSummary | undefined,
   api: Pick<ExecutorApiClient, 'heartbeat'>,
   updates: { status: ExecutorSoftwareStatus | undefined;
@@ -146,6 +148,7 @@ const sendHeartbeat = async (
   monitor: ExecutorMonitorSnapshot | undefined,
   onMonitorRequest: ((request: ExecutorMonitorRequest | null) => void) | undefined,
   imessage: IMessageHeartbeat | undefined,
+  t3: T3ConnectHeartbeat | undefined,
 ): Promise<unknown> => {
   if (!state.connectionEpoch) {
     throw new Error('This team is not connected from this computer right now.')
@@ -165,13 +168,18 @@ const sendHeartbeat = async (
     observedAt,
     ...(monitor === undefined ? {} : { monitor: ExecutorMonitorSnapshotSchema.parse(monitor) }),
     ...(onMonitorRequest ? { monitorVersion: 1 as const } : {}),
+    ...(t3?.serviceOnly ? { t3SessionsServiceOnly: true as const } : {}),
+    ...(t3?.sessions && !ownerPaused ? { t3Sessions: t3.sessions } : {}),
+    ...(t3?.host && !ownerPaused ? { t3ConnectHost: t3.host } : {}),
     ...(ownerPaused ? { ownerPaused: true as const } : {}),
   }
   const signature = signExecutorDaemonPayload(state.machinePrivateKey, 'heartbeat', signed)
   type HeartbeatBody = Omit<ExecutorDaemonHeartbeatWithFolderSyncRequest, 'executorId'> & { executorId: string }
   const body: HeartbeatBody = { ...signed, signature }
   const response = await api.heartbeat(state.apiBaseUrl, body)
-  onExistingSessionAccess?.(response.existingSessionsAllowed === true)
+  await onExistingSessionAccess?.(response.existingSessionsAllowed === true)
+  t3?.accepted(response.t3Discovery === true && response.status === 'online', response.t3SessionsRequest,
+    response.t3SessionsSupported)
   imessage?.onSwitch(response.imessage)
   // Every answer, with replies or without: outcomes still owed are reported again.
   imessage?.onOutbox(response.imessageOutbox)

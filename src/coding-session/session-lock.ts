@@ -1,8 +1,9 @@
+import { reportExecutorFault } from '../error-reporting.js'
 import { randomUUID } from 'node:crypto'
 import { open, rename, stat, unlink } from 'node:fs/promises'
 
 import { codingProcessIsAlive } from './process-control.js'
-import { readJsonFile, readJsonPatiently, writeJsonAtomic } from './session-files.js'
+import { readJsonFile, writeJsonAtomic } from './session-files.js'
 import { CODING_SESSION_PROTOCOL_VERSION } from './types.js'
 
 /**
@@ -45,8 +46,9 @@ const validLock = (value: unknown): value is HostLockRecord => {
 }
 
 export const readHostLock = async (path: string): Promise<HostLockRecord | undefined> => {
-  const value = await readJsonPatiently<unknown>(path)
-  return validLock(value) ? value : undefined
+  const read = await readJsonFile<unknown>(path)
+  if (read.found === 'unreadable') reportExecutorFault('coding_session', 'host_lock_read_failed')
+  return read.found === 'yes' && validLock(read.value) ? read.value : undefined
 }
 
 export const hostLockIsStale = (lock: HostLockRecord, now = Date.now()): boolean => {
@@ -60,6 +62,7 @@ const createLock = async (path: string, record: HostLockRecord): Promise<boolean
     handle = await open(path, 'wx', 0o600)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+    reportExecutorFault('coding_session', 'host_lock_create_failed', error)
     throw error
   }
   try {
@@ -98,9 +101,13 @@ export const acquireHostLock = async (path: string, runtimeDigest: string): Prom
   if (!created) return undefined
   // Gone, or a lock with another token, is a takeover. A lock a scanner holds
   // past the read's own retries is not: the next heartbeat looks again.
+  let heartbeatWriteFailures = 0
   const stillOurs = async (): Promise<boolean> => {
     const read = await readJsonFile<unknown>(path)
-    if (read.found === 'unreadable') return true
+    if (read.found === 'unreadable') {
+      reportExecutorFault('coding_session', 'host_lock_read_failed')
+      return true
+    }
     return read.found === 'yes' && validLock(read.value) && read.value.token === record.token
   }
   return {
@@ -109,7 +116,13 @@ export const acquireHostLock = async (path: string, runtimeDigest: string): Prom
     heartbeat: async () => {
       if (!await stillOurs()) return false
       record.heartbeatAt = new Date().toISOString()
-      await writeJsonAtomic(path, record)
+      try {
+        await writeJsonAtomic(path, record)
+        heartbeatWriteFailures = 0
+      } catch (error) {
+        if (++heartbeatWriteFailures === 2) reportExecutorFault('coding_session', 'host_lock_write_failed', error)
+        throw error
+      }
       return true
     },
     release: async () => {

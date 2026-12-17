@@ -11,6 +11,8 @@ export {
 export {
   canonicalLocalInferenceEnvelope,
   digestCanonicalLocalInferenceBody,
+  parseLocalInferencePrivateKey,
+  parseLocalInferencePublicKey,
   signLocalInferenceEnvelope,
   verifyLocalInferenceEnvelope,
   type LocalInferenceEnvelopeVerification,

@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import test from 'node:test'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { pathToFileURL } from 'node:url'
 
 import {
   EXISTING_CODING_SESSION_OWNER_KEY, ExecutorSessionConversationSchema,
   type ExecutorSessionRequest,
 } from '@nessie/executor-protocol'
 
+import { ownerRequestsLeaseWriter } from '../src/coding-session/owner-requests-lease.js'
 import { codingSessionPaths } from '../src/coding-session/session-files.js'
-import { alive, createCodingHarness, waitUntil, type CodingHarness } from './coding-session-harness.js'
+import { alive, createCodingHarness, SCRIPTED_AGENT, waitUntil, type CodingHarness } from './coding-session-harness.js'
 
 const delay = (ms: number): Promise<void> => new Promise((settle) => { setTimeout(settle, ms) })
 
@@ -22,6 +25,28 @@ const delay = (ms: number): Promise<void> => new Promise((settle) => { setTimeou
  */
 
 const OWNER = `sha256:${'a'.repeat(64)}`
+
+const profiledQuestionHarness = async (t: TestContext, agent: 'claude' | 'codex') => {
+  const profile = await mkdtemp(join(tmpdir(), 'nessie-question-profile-'))
+  t.after(() => rm(profile, { recursive: true, force: true, maxRetries: 5 }))
+  await writeFile(join(profile, 'fixture.json'), JSON.stringify({ name: 'original-organization', model: 'role-model', used: 20 }))
+  const entry = agent === 'claude' ? join(profile, '@anthropic-ai', 'claude-code', 'cli.js')
+    : join(profile, '@openai', 'codex', 'bin', 'codex.js')
+  await mkdir(dirname(entry), { recursive: true })
+  await writeFile(entry, `void import(${JSON.stringify(pathToFileURL(SCRIPTED_AGENT).href)})\n`)
+  let command = [process.execPath, entry]
+  if (agent === 'claude' && process.platform === 'darwin') {
+    const executable = join(profile, 'claude')
+    const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'"
+    await writeFile(executable, '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(entry) + ' "$@"\n', { mode: 0o700 })
+    command = [executable]
+  }
+  return createCodingHarness({ reviewedDigest: true, ownerRequests: true,
+    codingSessions: { ticketQuestions: true,
+      agents: { [agent]: { command, accountProfiles: [profile], discoverModels: true } } },
+    agentEnv: { inheritUserSession: false, set: { NESSIE_SCRIPTED_PROFILES: '1' } },
+  })
+}
 
 type Receipt = { id: string; state: string; code: string }
 
@@ -66,6 +91,239 @@ const reportedPending = async (harness: CodingHarness, sessionId: string) => {
   const sessions = report.body.sessions as { sessionId: string; pending?: unknown }[]
   return sessions.find((row) => row.sessionId === sessionId)?.pending
 }
+
+for (const agent of ['claude', 'codex'] as const) {
+  test(`ticket question reaches the same ${agent} turn after a bridge reconnect`, { timeout: 150_000 }, async t => {
+    const harness = await profiledQuestionHarness(t, agent)
+    try {
+      const prompt = agent === 'claude' ? '#permit #question #concurrent-permit' : '#permit #question'
+      const sessionId = await startSession(harness, agent, prompt)
+      const target = { sessionId, role: 'implementer' }
+      const status = async () => (await harness.call('session_question_status', target, { owner: OWNER })).body
+      const permission = await pendingOf(harness, sessionId, 'command')
+      assert.equal((await status()).providerQuestion, undefined)
+      const answer = (args: Record<string, unknown>, command = randomUUID()) =>
+        harness.call('session_question_answer', { ...target, ...args }, { owner: OWNER, command })
+      assert.equal((await answer({ requestId: permission.id, providerRequestId: '1', answers: [] })).ok, false)
+      await reply(harness, sessionId, { requestId: permission.id, decision: 'decline' })
+      type Question = { requestId: string; providerRequestId: string; questions: { id: string; question: string;
+        options: { label: string }[] }[] }
+      const question = await waitUntil(async () => (await status()).providerQuestion as Question | undefined)
+      assert.equal(question.questions[0]?.question, 'Which database?')
+      assert.deepEqual(question.questions[0]?.options.map(o => o.label), ['Postgres', 'SQLite'])
+      const lease = ownerRequestsLeaseWriter(harness.stateDir)
+      if (agent === 'claude') {
+        const sibling = await pendingOf(harness, sessionId, 'command')
+        await lease(false)
+        await reply(harness, sessionId, { requestId: sibling.id, decision: 'decline' })
+        const received = await recorded(harness, agent, 'concurrent-permit')
+        assert.equal((received.response as { behavior: string }).behavior, 'deny')
+      } else {
+        await lease(false)
+      }
+      await harness.restartBridge()
+      assert.deepEqual((await status()).providerQuestion, question)
+      await lease(true)
+      const args = { requestId: question.requestId, providerRequestId: question.providerRequestId,
+        answers: [{ questionId: question.questions[0]!.id, values: ['SQLite'] }] }
+      assert.equal((await answer({ ...args, providerRequestId: 'wrong' })).ok, false)
+      assert.equal((await answer({ ...args, answers: [] })).ok, false)
+      assert.equal((await answer({ ...args, sessionId: randomUUID() })).ok, false)
+      assert.equal((await harness.call('session_question_answer', { ...target, ...args }, { owner: 'other-owner' })).ok, false)
+      const inputId = randomUUID()
+      assert.equal((await answer(args, inputId)).body.delivery, 'queued_for_host')
+      const evidence = async () => ((await status()).inputReceipts as {
+        inputId: string; requestId: string; turn: number; kind: string; result?: { text: string }
+      }[]).find(r => r.inputId === inputId && r.result)
+      const receipt = await waitUntil(evidence)
+      assert.deepEqual(receipt, { inputId, requestId: args.requestId, turn: 1, kind: 'question_reply_written',
+        result: { text: 'Selected database: SQLite', isError: false } })
+      assert.deepEqual(((await status()).inputReceipts as unknown[]), [receipt],
+        'the initial prompt and the owner permission answer do not mint agent input receipts')
+      await harness.restartBridge()
+      assert.deepEqual(await evidence(), receipt)
+      // Reconstruct the exact on-disk cut between queuing and updating the bridge claim.
+      const claimPath = join(codingSessionPaths(harness.stateDir, sessionId).answers, question.requestId + '.json')
+      const claim = JSON.parse(await readFile(claimPath, 'utf8'))
+      const stopped = { ...claim, stage: 'delivering', at: '2000-01-01T00:00:00.000Z' }
+      await writeFile(claimPath, JSON.stringify(stopped))
+      assert.equal((await answer(args, inputId)).body.delivery, 'queued_for_host')
+      assert.equal((await answer({ ...args, role: 'reviewer' }, inputId)).ok, false)
+      assert.equal((await answer({ ...args, answers: [{ questionId: question.questions[0]!.id, values: ['Postgres'] }] }, inputId)).ok, false)
+      const unconfirmed = randomUUID()
+      await writeFile(claimPath, JSON.stringify({ ...stopped, commandId: unconfirmed }))
+      assert.equal((await answer(args, unconfirmed)).code, 'coding_session_question_uncertain')
+      await writeFile(claimPath, JSON.stringify({
+        ...stopped, commandId: unconfirmed, pid: process.pid, at: new Date().toISOString(),
+      }))
+      assert.equal((await answer(args, unconfirmed)).code, 'coding_session_question_in_progress')
+      assert.equal((await answer(args, inputId)).ok, false)
+      await writeFile(claimPath, JSON.stringify(claim))
+      assert.equal((await answer(args)).ok, false)
+      assert.equal((await harness.agents()).filter(e => e.event === 'question').length, 1)
+      const original = JSON.parse(await readFile(codingSessionPaths(harness.stateDir, sessionId).state, 'utf8'))
+      const frames = (await harness.agents()).filter(e => e.providerRequestId === question.providerRequestId)
+      const asker = frames.find(e => e.event === 'provider-question')
+      assert.equal(asker?.sessionId, original.agentSessionId)
+      assert.deepEqual(frames.filter(e => e.event === 'provider-reply').map(e => [e.pid, e.sessionId]), [[asker!.pid, original.agentSessionId]])
+      const follow = randomUUID()
+      const sent = await harness.call('session_send', { sessionId, message: 'follow up' }, { owner: OWNER, command: follow })
+      assert.equal(sent.body.inputId, follow)
+      await harness.waitForStatus(sessionId, s => s.turn === 2 && s.status === 'waiting_for_input', OWNER)
+      const followReceipt = await waitUntil(async () => ((await status()).inputReceipts as {
+        inputId: string; turn: number; result?: { text: string }
+      }[]).find(r => r.inputId === follow), 30_000, 'the provider to confirm the original follow-up command')
+      assert.equal(followReceipt.turn, 2)
+      assert.match(followReceipt.result?.text ?? '', /follow up/u, JSON.stringify(followReceipt))
+      const viewerId = randomUUID()
+      assert.equal((await act(harness, sessionId, { kind: 'managed', message: 'owner follow up' }, viewerId)).state, 'accepted')
+      await harness.waitForStatus(sessionId, s => s.turn === 3 && s.status === 'waiting_for_input', OWNER)
+      assert.equal(((await status()).inputReceipts as { inputId: string }[]).some(r => r.inputId === viewerId), false)
+    } finally { await harness.cleanup() }
+  })
+
+  test(`ticket answer refuses changed or unverified ${agent} accounts on the original pending question`,
+    { timeout: 150_000 }, async t => {
+      const harness = await profiledQuestionHarness(t, agent)
+      try {
+        const override = join(harness.root, 'fixture-routing.json')
+        for (const [name, reason] of [['another-organization', 'agent_connection_changed'],
+          [null, 'agent_connection_unverified']] as const) {
+          const sessionId = await startSession(harness, agent, '#question')
+          const target = { sessionId, role: 'reviewer' }
+          const status = async () => (await harness.call('session_question_status', target, { owner: OWNER })).body
+          type Question = { requestId: string; providerRequestId: string; turn: number; status: string;
+            reason?: string; questions: { id: string }[] }
+          const question = await waitUntil(async () => (await status()).providerQuestion as Question | undefined)
+          const paths = codingSessionPaths(harness.stateDir, sessionId)
+          const original = JSON.parse(await readFile(paths.state, 'utf8'))
+          const args = { ...target, requestId: question.requestId, providerRequestId: question.providerRequestId,
+            answers: [{ questionId: question.questions[0]!.id, values: ['SQLite'] }] }
+          const inputId = randomUUID()
+          const answer = (command: string) => harness.call('session_question_answer', args, { owner: OWNER, command })
+          await writeFile(override, JSON.stringify({ name }))
+          const first = await answer(inputId)
+          assert.ok(['coding_session_question_stale', 'coding_session_question_in_progress'].includes(first.code!), JSON.stringify(first))
+          const expired = await waitUntil(async () => {
+            const row = (await status()).providerQuestion as Question
+            return row?.status === 'expired' ? row : undefined
+          })
+          assert.deepEqual(expired, { requestId: question.requestId, providerRequestId: question.providerRequestId,
+            turn: question.turn, status: 'expired', reason })
+          await rm(override)
+          await harness.restartBridge()
+          for (const command of [inputId, randomUUID()]) assert.equal((await answer(command)).code, 'coding_session_question_stale')
+          const after = await status()
+          assert.equal(after.reason, reason)
+          assert.deepEqual(after.inputReceipts, [])
+          const frames = (await harness.agents()).filter(e =>
+            e.sessionId === original.agentSessionId && e.providerRequestId === question.providerRequestId)
+          assert.deepEqual(frames.map(e => e.event), ['provider-question'])
+          assert.doesNotMatch(JSON.stringify(after), /original-organization|another-organization|@example\.com/u)
+          await harness.call('session_close', { sessionId }, { owner: OWNER })
+        }
+      } finally { await harness.cleanup() }
+    })
+}
+
+test('Codex ticket follow-ups keep their native turn result in either start reply order', { timeout: 120_000 }, async () => {
+  const harness = await createCodingHarness({ reviewedDigest: true, codingSessions: { ticketQuestions: true } })
+  try {
+    const sessionId = await startSession(harness, 'codex', 'first turn')
+    await harness.waitForStatus(sessionId, s => s.turn === 1 && s.status === 'waiting_for_input', OWNER)
+    await harness.restartBridge()
+    const send = (message: string, command: string) =>
+      harness.call('session_send', { sessionId, message }, { owner: OWNER, command })
+    const receipts = async () => {
+      const status = await harness.call('session_question_status', { sessionId, role: 'implementer' }, { owner: OWNER })
+      assert.equal(status.ok, true, JSON.stringify(status.body))
+      return status.body.inputReceipts as {
+        inputId: string; turn: number; kind: string; result?: { text: string; isError: boolean }
+      }[]
+    }
+    const early = { command: randomUUID(), text: 'ack first #foreign-completions #hold=finish', turn: 2 }
+    const late = { command: randomUUID(), text: 'result first #late-start-reply', turn: 3 }
+    for (const input of [early, late]) {
+      assert.equal((await send(input.text, input.command)).body.inputId, input.command)
+      if (input === early) {
+        const accepted = await waitUntil(async () => (await receipts()).find(r => r.inputId === input.command))
+        assert.deepEqual(accepted, { inputId: input.command, turn: input.turn, kind: 'provider_input_seen' })
+        await harness.release('finish')
+      } else {
+        await waitUntil(async () => {
+          const { body } = await harness.call('session_status', { sessionId, detail: 'events', cursor: '0.0.0' },
+            { owner: OWNER })
+          return (body.events as { kind: string; text?: string }[]).find(e =>
+            e.kind === 'assistant' && e.text?.includes(input.text))
+        })
+        assert.equal((await receipts()).some(r => r.inputId === input.command), false)
+        await harness.release('start-reply')
+      }
+      await harness.waitForStatus(sessionId, s => s.turn === input.turn && s.status === 'waiting_for_input', OWNER)
+      const acknowledged = await waitUntil(async () => (await receipts()).find(r => r.inputId === input.command))
+      assert.deepEqual(acknowledged, { inputId: input.command, turn: input.turn, kind: 'provider_input_seen',
+        result: { text: `Codex done: ${input.text}`, isError: false } })
+    }
+    await harness.restartBridge()
+    assert.equal((await send(late.text, late.command)).body.replayed, true)
+    const mismatch = { command: randomUUID(), text: 'wrong turn #late-start-reply #wrong-start-id' }
+    assert.equal((await send(mismatch.text, mismatch.command)).body.inputId, mismatch.command)
+    await harness.waitForStatus(sessionId, s => s.turn === 4 && s.status === 'interrupted', OWNER)
+    assert.deepEqual((await receipts()).map(r => [r.inputId, r.turn, r.result?.text]), [
+      [early.command, 2, `Codex done: ${early.text}`], [late.command, 3, `Codex done: ${late.text}`],
+    ])
+    const messages = (await harness.agents()).filter(e => e.agent === 'codex' && e.event === 'message')
+    assert.deepEqual(messages.map(m => m.text), ['first turn', early.text, late.text, mismatch.text])
+    assert.equal(new Set(messages.map(m => m.threadId)).size, 1)
+    assert.equal(new Set(messages.map(m => m.turnId)).size, 4)
+  } finally { await harness.cleanup() }
+})
+
+test('withdrawing owner access refuses the original Claude waiter even after an immediate regrant',
+  { timeout: 120_000 }, async () => {
+    const harness = await createCodingHarness({
+      reviewedDigest: true, ownerRequests: true, codingSessions: { ticketQuestions: true },
+    })
+    try {
+      const sessionId = await startSession(harness, 'claude', '#question')
+      const pending = await pendingOf(harness, sessionId, 'question')
+      const lease = ownerRequestsLeaseWriter(harness.stateDir)
+      await lease('revoked')
+      await lease(true)
+      const lost = await reply(harness, sessionId, { requestId: pending.id,
+        answers: [{ questionId: pending.questions![0]!.id, values: ['SQLite'] }] })
+      assert.equal(lost.code, 'request_not_pending')
+      const event = await recorded(harness, 'claude', 'question')
+      assert.deepEqual(event.response, {
+        behavior: 'deny', message: 'This request ended before the owner answered (owner_access_revoked).',
+      })
+      const expired = await requestWhere(harness, sessionId,
+        request => request.id === pending.id && request.status === 'expired', 'the old question to expire')
+      assert.equal(expired.reason, 'owner_access_revoked')
+    } finally { await harness.cleanup() }
+  })
+
+test('ticket question expires with the original host', { timeout: 120_000 }, async () => {
+  const harness = await createCodingHarness({
+    reviewedDigest: true, ownerRequests: true, codingSessions: { ticketQuestions: true },
+  })
+  try {
+    const sessionId = await startSession(harness, 'claude', '#question')
+    const target = { sessionId, role: 'implementer' }
+    const status = async () => (await harness.call('session_question_status', target, { owner: OWNER })).body.providerQuestion as
+      { requestId: string; providerRequestId: string; status: string; reason?: string } | undefined
+    const pending = await waitUntil(status)
+    const paths = codingSessionPaths(harness.stateDir, sessionId)
+    const lock = JSON.parse(await readFile(paths.lock, 'utf8')) as { pid: number }
+    process.kill(lock.pid, 'SIGKILL')
+    const expired = await waitUntil(async () => { const row = await status(); return row?.status === 'expired' ? row : undefined })
+    assert.equal(expired.reason, 'executor_restarted')
+    assert.equal(expired.requestId, pending.requestId)
+    const result = await harness.call('session_question_answer', { ...target, requestId: pending.requestId,
+      providerRequestId: pending.providerRequestId, answers: [{ questionId: 'q1', values: ['SQLite'] }] }, { owner: OWNER })
+    assert.equal(result.code, 'coding_session_question_stale')
+  } finally { await harness.cleanup() }
+})
 
 test('a Claude permission prompt waits for the owner, is answered once, and stale answers say why', { timeout: 120_000 },
   async () => {

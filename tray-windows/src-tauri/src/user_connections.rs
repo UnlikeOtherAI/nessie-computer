@@ -214,6 +214,7 @@ impl Connections {
         );
         for id in new {
             if let Err(reason) = self.start(&id) {
+                crate::fault("team_daemon_start", "start_failed", None);
                 eprintln!("Nessie Computer could not start team {id}: {reason}");
                 self.failures.insert(id, classify(&reason));
             }
@@ -259,6 +260,7 @@ impl Connections {
                 // the attempt counts as a start, or a connection that fails
                 // for five minutes would be retried at the shortest wait.
                 if let Err(reason) = self.start(&id) {
+                    crate::fault("team_daemon_restart", "start_failed", None);
                     eprintln!("Nessie Computer could not restart team {id}: {reason}");
                     if let Some(daemon) = self.daemons.get_mut(&id) { daemon.started_at = now; }
                 }

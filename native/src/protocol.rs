@@ -1,7 +1,6 @@
 #[cfg(unix)]
 use serde::Deserialize;
 use serde::Serialize;
-#[cfg(unix)]
 use std::io;
 
 /// The workspace-promotion protocol below is POSIX-only: it acts on inherited
@@ -157,17 +156,27 @@ pub struct PromotionResponse {
 #[derive(Debug)]
 pub struct NativeError {
     pub code: &'static str,
+    pub stage: Option<&'static str>,
+    pub os_code: Option<i32>,
 }
 
 impl NativeError {
     pub const fn new(code: &'static str) -> Self {
-        Self { code }
+        Self { code, stage: None, os_code: None }
+    }
+
+    pub fn io(code: &'static str, stage: &'static str, error: io::Error) -> Self {
+        Self { code, stage: Some(stage), os_code: error.raw_os_error() }
+    }
+
+    pub fn last_os(code: &'static str, stage: &'static str) -> Self {
+        Self::io(code, stage, io::Error::last_os_error())
     }
 }
 
 #[cfg(unix)]
 impl From<io::Error> for NativeError {
-    fn from(_: io::Error) -> Self {
-        Self::new("EXECUTOR_PROMOTION_IO_FAILURE")
+    fn from(error: io::Error) -> Self {
+        Self { os_code: error.raw_os_error(), ..Self::new("EXECUTOR_PROMOTION_IO_FAILURE") }
     }
 }

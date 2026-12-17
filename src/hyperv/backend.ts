@@ -2,7 +2,10 @@ import { constants } from 'node:fs'
 import { open, mkdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Socket } from 'node:net'
+import { finished } from 'node:stream/promises'
 
+import { executorFaultHandler } from '../error-reporting.js'
+import { reportGuestSerialFault } from '../guest-vm-faults.js'
 import {
   GUEST_CONTROL_PORT,
   GUEST_EGRESS_PORT,
@@ -44,8 +47,8 @@ const CONSOLE_PORT = 49_151
  * The kernel command line **compiled into** the guest kernel. Hyper-V's
  * generation 2 firmware boots `\EFI\BOOT\BOOTX64.EFI` with empty UEFI load
  * options and offers no way to set them, so this static line is the only one
- * the kernel has. Everything that varies per session — which shares are
- * attached, the runtime manifest digest, whether there is a gateway — travels
+ * the kernel has. Everything that varies per session â€” which shares are
+ * attached, the runtime manifest digest, whether there is a gateway â€” travels
  * in the initrd instead, which `nessie.args=initrd` tells the guest to read.
  *
  * `executor/guest/kernel/config` must carry exactly this as `CONFIG_CMDLINE`,
@@ -73,7 +76,7 @@ export const hyperVSessionBootArgs = (input: {
 
 /**
  * Windows has no POSIX identity to mirror, and the guest's only requirement is
- * that the account owning `/work` is not root — it refuses to boot otherwise
+ * that the account owning `/work` is not root â€” it refuses to boot otherwise
  * rather than leave a privileged workload inside the sandbox. So the images are
  * built for one fixed unprivileged id, which exists only inside the guest.
  */
@@ -108,7 +111,7 @@ const defaultHostProbe = (): HyperVHostProbe => ({
  * The serial console, so a boot that dies before the control hello leaves
  * evidence. Hyper-V connects a virtual COM port to a named pipe **as a
  * client**, so the daemon is the listener, exactly as it is for the two guest
- * channels — one transport, three uses.
+ * channels â€” one transport, three uses.
  */
 const startConsoleSink = async (
   listen: GuestChannelListener,
@@ -119,16 +122,26 @@ const startConsoleSink = async (
     consolePath,
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
     0o600,
-  ).catch(() => undefined)
+  ).catch(executorFaultHandler('hyperv', 'console_open_failed'))
   const sink = handle?.createWriteStream()
+  const written = sink && finished(sink, { cleanup: true })
+    .catch(executorFaultHandler('hyperv', 'console_write_failed'))
   const listener = await listen(pipePrefix, CONSOLE_PORT, (socket: Socket) => {
-    if (sink) socket.pipe(sink)
+    if (sink && !sink.destroyed) socket.pipe(sink, { end: false })
     else socket.resume()
+  }).catch(async (error: unknown) => {
+    sink?.end()
+    await written
+    throw error
   })
   return {
     close: async () => {
-      await listener.close()
-      sink?.end()
+      try {
+        await listener.close()
+      } finally {
+        sink?.end()
+        await written
+      }
     },
   }
 }
@@ -137,18 +150,22 @@ const releaseSession = async (
   resources: HyperVSessionResources,
   vm: ReturnType<typeof createGuestVmController>,
   vmName: string,
+  consolePath: string,
 ): Promise<void> => {
-  await resources.egress?.close().catch(() => undefined)
-  await resources.control?.close().catch(() => undefined)
-  await resources.bridges?.close().catch(() => undefined)
-  await resources.console?.close().catch(() => undefined)
+  const cleanupFailed = executorFaultHandler('hyperv', 'teardown_failed')
+  resources.bridges?.expectStop()
+  if (resources.started) await vm.stop(vmName, 'turnoff').catch(cleanupFailed)
+  await resources.bridges?.close().catch(cleanupFailed)
+  await resources.egress?.close().catch(cleanupFailed)
+  await resources.control?.close().catch(cleanupFailed)
+  await resources.console?.close().catch(cleanupFailed)
+  if (resources.console) await reportGuestSerialFault(consolePath)
   if (resources.created) {
-    if (resources.started) await vm.stop(vmName, 'turnoff').catch(() => undefined)
-    await vm.remove(vmName).catch(() => undefined)
+    await vm.remove(vmName).catch(cleanupFailed)
   }
   if (resources.diskDirectory) {
     // A surviving disk is a surviving copy of the workspace.
-    await rm(resources.diskDirectory, { force: true, recursive: true }).catch(() => undefined)
+    await rm(resources.diskDirectory, { force: true, recursive: true }).catch(cleanupFailed)
   }
 }
 
@@ -157,8 +174,8 @@ const delay = (ms: number): Promise<void> => new Promise((resolvePromise) => { s
 /**
  * Windows: one Hyper-V generation 2 virtual machine per session, created and
  * destroyed through four pinned PowerShell scripts and reached over Hyper-V
- * sockets. It configures **no network adapter** — `New-VM` always makes one, so
- * `create.ps1` removes it — and the guest's only route off the machine is the
+ * sockets. It configures **no network adapter** â€” `New-VM` always makes one, so
+ * `create.ps1` removes it â€” and the guest's only route off the machine is the
  * same forced-egress gateway it has on every other host.
  *
  * On Windows the executor's stored `vmHelperPath` is
@@ -186,6 +203,11 @@ export const createHyperVBackend = (
     const layout = hyperVLayout({ sessionDirectory: input.sessionDirectory, sessionId: input.sessionId })
     const listen = dependencies.listenPort ?? createGuestPipeListener()
     const resources: HyperVSessionResources = { diskDirectory: layout.diskDirectory }
+    let teardown: Promise<void> | undefined
+    const finalize = (): Promise<void> => {
+      teardown ??= releaseSession(resources, vm, layout.vmName, input.consolePath)
+      return teardown
+    }
     try {
       await mkdir(layout.diskDirectory, { mode: 0o700, recursive: true })
       const images = await buildGuestBlockImages({
@@ -230,29 +252,35 @@ export const createHyperVBackend = (
         ...(dependencies.spawnBridge ? { spawnProcess: dependencies.spawnBridge } : {}),
         vmId,
       })
-      await vm.start(layout.vmName)
       resources.started = true
+      await vm.start(layout.vmName)
+      const bridgeExited = resources.bridges.exited.then(() => {
+        throw new WorkspacePathError('The executor Hyper-V bridge stopped before the guest was ready.')
+      })
+      void bridgeExited.catch(() => undefined)
       const guest = await Promise.race([
         resources.control.connected,
+        bridgeExited,
         delay(input.readyTimeoutMs).then(() => {
           throw new WorkspacePathError('The guest did not open its control channel in time.')
         }),
       ])
       const control = new GuestVmControlClient(guest.input, guest.output)
-      await control.waitForReady(input.readyTimeoutMs)
+      await Promise.race([control.waitForReady(input.readyTimeoutMs), bridgeExited])
       let stopping: Promise<void> | undefined
-      const closed = new Promise<void>((resolvePromise) => { guest.input.once('close', resolvePromise) })
-        .finally(() => control.close())
+      const closed = Promise.race([control.drained, resources.bridges.exited]).then(finalize)
       const stop = async (): Promise<void> => {
         stopping ??= (async () => {
           // Closing the control channel is what ends this guest: its init
-          // returns on EOF. `Stop-VM` — with or without `-Force` — asks the
+          // returns on EOF. `Stop-VM` â€” with or without `-Force` â€” asks the
           // guest to shut itself down through the shutdown integration
           // service, which an initramfs does not run, so there is nobody there
           // to answer it; `-TurnOff` is what the timeout falls to.
+          resources.bridges?.expectStop()
+          control.expectStop()
           guest.input.end()
           await Promise.race([closed, delay(GRACEFUL_STOP_TIMEOUT_MS)])
-          await releaseSession(resources, vm, layout.vmName)
+          await finalize()
         })()
         await stopping
       }
@@ -262,7 +290,7 @@ export const createHyperVBackend = (
         scanDrafts: (cursor) => control.scanDrafts(cursor),
       }
     } catch (error) {
-      await releaseSession(resources, vm, layout.vmName)
+      await finalize()
       throw error
     }
   },

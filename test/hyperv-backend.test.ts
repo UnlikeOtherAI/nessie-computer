@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -165,7 +166,7 @@ const startBackend = async (staged: Awaited<ReturnType<typeof stageBackend>>): P
     },
     listenPort: staged.listen,
     runScript: staged.runScript,
-    spawnBridge: () => ({ kill: () => true, exitCode: 0, signalCode: null } as never),
+    spawnBridge: () => (Object.assign(new EventEmitter(), { exitCode: 0, signalCode: null }) as never),
     systemRoot: 'C:\\Windows',
   })
   assert.equal(backend.kind, 'hyperv')

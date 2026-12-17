@@ -1,5 +1,6 @@
 import type { SessionEffectAuthority } from './session-effect-authority.js'
 import { randomUUID } from 'node:crypto'
+import { AgentStartError } from './agent-process.js'
 
 import {
   EXECUTOR_SESSION_REQUEST_MAXIMUM, ExecutorSessionRequestSchema,
@@ -35,6 +36,8 @@ export type SessionRequestDraft = Omit<ExecutorSessionRequest, 'id' | 'status' |
 export type HostAnswer = Omit<ExecutorSessionAnswer, 'secret'> & { secretSaved?: true; sealed?: unknown }
 
 export type SessionRequestResponder = {
+  /** Verify the selected principal on the provider that opened this ticket question. */
+  verifyTicketPrincipal?: (requestId: string, effect?: SessionEffectAuthority) => Promise<void>
   answer: (answer: HostAnswer, effect?: SessionEffectAuthority) => void | Promise<void>
   /** The request ended unanswered; the provider is told so if it still listens. */
   withdraw: (status: 'cancelled' | 'expired', reason: string) => void | Promise<void>
@@ -50,7 +53,12 @@ export const answerProblem = (
   secret: 'secret' in answer && answer.secret !== undefined || 'secretSaved' in answer && answer.secretSaved === true,
 })
 
-type Entry = { request: ExecutorSessionRequest; responder?: SessionRequestResponder; settled: number }
+type Entry = {
+  request: ExecutorSessionRequest
+  responder?: SessionRequestResponder
+  settled: number
+  writingTicketAnswer?: true
+}
 
 export class SessionRequestBook {
   #entries: Entry[] = []
@@ -96,11 +104,42 @@ export class SessionRequestBook {
     return this.#entries.find((entry) => entry.request.id === id)?.request
   }
 
+  async answerTicketQuestion(answer: HostAnswer, effect?: SessionEffectAuthority) {
+    const entry = this.#entries.find(candidate => candidate.request.id === answer.requestId)
+    const problem = answerProblem(entry?.request, answer)
+    if (problem || !entry || entry.writingTicketAnswer) return problem ?? 'request_not_pending'
+    if (entry.request.kind !== 'question' || entry.request.questions?.some(q => q.secret)
+      || !answer.answers || answer.decision || answer.sealed || answer.secretSaved) return 'answer_shape_mismatch'
+    effect?.assertLive()
+    try {
+      if (!entry.responder?.verifyTicketPrincipal) throw new AgentStartError('agent_connection_unverified')
+      await entry.responder.verifyTicketPrincipal(answer.requestId, effect)
+    } catch (error) {
+      if (entry.request.status !== 'pending' || entry.writingTicketAnswer) return 'request_not_pending'
+      const reason = error instanceof AgentStartError && error.reason === 'agent_connection_changed'
+        ? 'agent_connection_changed' : 'agent_connection_unverified'
+      // Settling locally sends neither the answer nor a withdrawal to an unverified principal.
+      this.settle(entry, 'expired', reason)
+      return reason
+    }
+    // The provider could cancel, end its turn, or exit during the identity read.
+    if (entry.request.status !== 'pending' || entry.writingTicketAnswer) return 'request_not_pending'
+    effect?.assertLive()
+    entry.writingTicketAnswer = true
+    try {
+      await entry.responder.answer(answer, effect)
+      this.settle(entry, 'answered')
+    } catch {
+      this.settle(entry, 'expired', 'delivery_unknown')
+      return 'delivery_unknown'
+    }
+  }
+
   /** Settles the request with the owner's answer and hands it to the provider; a problem changes nothing. */
   answer(answer: HostAnswer, effect?: SessionEffectAuthority): AnswerProblem | undefined | Promise<undefined> {
     const entry = this.#entries.find((candidate) => candidate.request.id === answer.requestId)
     const problem = answerProblem(entry?.request, answer)
-    if (problem || !entry) return problem ?? 'request_not_pending'
+    if (problem || !entry || entry.writingTicketAnswer) return problem ?? 'request_not_pending'
     effect?.assertLive()
     this.settle(entry, 'answered', undefined, answer.decision)
     const delivered = entry.responder?.answer(answer, effect)
@@ -114,7 +153,7 @@ export class SessionRequestBook {
   /** The provider resolved or withdrew one request itself. */
   async withdraw(id: string, status: 'cancelled' | 'expired', reason: string): Promise<void> {
     const entry = this.#entries.find((candidate) => candidate.request.id === id && candidate.request.status === 'pending')
-    if (!entry) return
+    if (!entry || entry.writingTicketAnswer) return
     this.settle(entry, status, reason)
     try { await entry.responder?.withdraw(status, reason) }
     catch (error) { this.settle(entry, 'expired', 'delivery_unknown'); throw error }

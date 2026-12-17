@@ -1,3 +1,4 @@
+import { closeSync } from 'node:fs'
 import { Socket } from 'node:net'
 import { attachEffectTransport } from './effect-transport.js'
 import { EffectPipe, EffectReceiver } from './effect-channel.js'
@@ -63,7 +64,9 @@ const TEARDOWN_MS = 10_000
 /** After the agent's `exit`, how long its pipes stay quiet before a descendant holding them is all that is left. */
 const DRAIN_MS = 1_000
 
-type AgentStart = { sessionEffect?: unknown; command: string; args: string[]; cwd: string; env: Record<string, string> }
+const TICKET_SLOT = 5
+type AgentStart = { ticketFd?: number; sessionEffect?: unknown
+  command: string; args: string[]; cwd: string; env: Record<string, string> }
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
 
@@ -72,7 +75,8 @@ const agentStart = (message: unknown): AgentStart | undefined => {
   const env = value?.env as unknown
   if (typeof value?.command !== 'string' || !strings(value.args) || typeof value.cwd !== 'string') return undefined
   if (!env || typeof env !== 'object' || !Object.values(env).every((item) => typeof item === 'string')) return undefined
-  return { sessionEffect: value.sessionEffect, command: value.command, args: value.args,
+  if (value.ticketFd !== undefined && value.ticketFd !== TICKET_SLOT) return undefined
+  return { ticketFd: value.ticketFd, sessionEffect: value.sessionEffect, command: value.command, args: value.args,
     cwd: value.cwd, env: env as Record<string, string> }
 }
 
@@ -94,11 +98,20 @@ export const guardedProcessControl = (
     // Detached: on Windows libuv puts every other child in its parent's kill-on-close job, which
     // would end the guard with the host before it could act; on POSIX a kill of the host's group
     // would reach it too.
+    // IPC stays on 3, the optional effect transport on 4. Only the directory crosses on 5.
+    const ticket = options.ticketFd
     const guard = spawn(launch.argv[0]!, launch.argv.slice(1), {
-      cwd: launch.cwd, env: { ...launch.env, ...(options.sessionEffect ? { NESSIE_SESSION_EFFECT_REQUIRED: '1' } : {}) }, stdio: options.sessionEffect ? ['pipe', 'pipe', 'pipe', 'ipc', 'pipe'] : ['pipe', 'pipe', 'pipe', 'ipc'], windowsHide: true, shell: false, detached: true,
+      cwd: launch.cwd,
+      env: { ...launch.env, ...(options.sessionEffect ? { NESSIE_SESSION_EFFECT_REQUIRED: '1' } : {}) },
+      stdio: ticket === undefined
+        ? options.sessionEffect ? ['pipe', 'pipe', 'pipe', 'ipc', 'pipe'] : ['pipe', 'pipe', 'pipe', 'ipc']
+        : ['pipe', 'pipe', 'pipe', 'ipc', options.sessionEffect ? 'pipe' : 'ignore', ticket],
+      windowsHide: true, shell: false, detached: true,
     })
     // A guard that dies before reading this exits on its own, and that exit is the failure the host sees.
-    guard.send({ kind: 'start', sessionEffect: options.sessionEffect?.reference, command, args, cwd: options.cwd, env: options.env }, () => undefined)
+    guard.send({ kind: 'start', ticketFd: ticket === undefined ? undefined : TICKET_SLOT,
+      sessionEffect: options.sessionEffect?.reference, command, args,
+      cwd: options.cwd, env: options.env }, () => undefined)
     if (options.sessionEffect) {
       attachEffectTransport(guard, 4, options.sessionEffect, { command, args, cwd: options.cwd })
     }
@@ -329,15 +342,27 @@ export const runCodingAgentGuard = async (
     command: request.command, args: request.args, cwd: request.cwd,
   }))) throw new SessionEffectRefused()
   await launch?.consume()
-  const child = control.spawnAgent(request.command, request.args, { cwd: request.cwd, env: request.env })
+  let child: ChildProcess
+  try {
+    child = control.spawnAgent(request.command, request.args, {
+      cwd: request.cwd, env: request.env, ticketFd: request.ticketFd,
+    })
+  } finally {
+    if (request.ticketFd !== undefined) closeSync(request.ticketFd)
+  }
   agent = child
   const ending = watchAgentEnding(child)
-  const spawned = await new Promise<boolean>((settle) => {
-    child.once('spawn', () => settle(true))
-    child.once('error', () => settle(false))
+  const spawnError = await new Promise<NodeJS.ErrnoException | undefined>((settle) => {
+    child.once('spawn', () => settle(undefined))
+    child.once('error', settle)
   })
   child.on('error', () => undefined)
-  if (!spawned || child.pid === undefined) {
+  if (spawnError || child.pid === undefined) {
+    if (child.pid === undefined) {
+      await new Promise<void>((resolve) => {
+        send({ kind: 'spawn_refused', code: spawnError?.code }, () => resolve())
+      })
+    }
     process.stderr.write(refusal('EXECUTOR_GUARD_SPAWN_FAILED'))
     await flushed()
     process.exit(REFUSED)

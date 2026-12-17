@@ -53,7 +53,11 @@ const runCommand = async (args: string[]): Promise<void> => {
 
 const entry = executorCliEntry(process.argv[1], process.env.NESSIE_EXECUTOR_PACKAGED_CLI)
 if (entry === 'run') {
-  import('./error-reporting.js').then(async ({ reportError, flushErrors }) => {
+  import('./error-reporting.js').then(async ({
+    reportError, flushErrors, initializeExecutorErrorReporting, installExecutorFatalHandlers,
+  }) => {
+    initializeExecutorErrorReporting()
+    installExecutorFatalHandlers()
     try {
       await runCommand(process.argv.slice(2))
     } catch (error) {

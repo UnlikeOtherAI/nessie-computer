@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFile, readdir } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -23,6 +24,111 @@ const started = async (harness: CodingHarness, args: Record<string, unknown>): P
 }
 
 const lastResultText = (body: Record<string, unknown>): string => (body.lastResult as { text: string } | undefined)?.text ?? ''
+
+const configureMacSdk = async (harness: CodingHarness): Promise<void> => {
+  const executable = join(harness.dir, 'claude')
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+  const script = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(SCRIPTED_AGENT)} "$@"\n`
+  await writeFile(executable, script, { mode: 0o700 })
+  const config = JSON.parse(await readFile(harness.configPath, 'utf8'))
+  config.codingSessions.agents.claude = { command: [executable], permissionMode: 'plan' }
+  await writeFile(harness.configPath, JSON.stringify(config))
+}
+
+test('macOS starts the configured Claude executable through the SDK and keeps the same agent for a follow-up', {
+  skip: process.platform !== 'darwin', timeout: 120_000,
+}, async () => {
+  const harness = await createCodingHarness()
+  try {
+    await configureMacSdk(harness)
+    const sessionId = await started(harness, { prompt: 'first SDK message' })
+    const first = await harness.waitForStatus(sessionId, body => body.status === 'waiting_for_input' || body.status === 'failed')
+    assert.equal(first.status, 'waiting_for_input', JSON.stringify(first))
+    assert.match(lastResultText(first), /first SDK message/u)
+    const launch = (await harness.agents()).find(event => event.event === 'start')
+    assert.ok(Array.isArray(launch?.argv) && launch.argv.some(arg => String(arg).startsWith('--include-partial-messages')))
+    assert.ok(launch.argv.some(arg => String(arg).includes('plan')))
+    await harness.call('session_send', { sessionId, message: 'SDK follow-up' })
+    await harness.waitForStatus(sessionId, body => lastResultText(body).includes('SDK follow-up'))
+    assert.equal((await harness.agents()).filter(event => event.event === 'start').length, 1)
+    await harness.call('session_close', { sessionId })
+    await harness.waitForStatus(sessionId, body => body.status === 'closed')
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+for (const [sdkReason, reason] of [
+  ['cwd_unavailable', 'folder_unreachable'], ['gateway_signin_required', 'agent_not_logged_in'],
+] as const) {
+  test(`macOS Claude SDK keeps ${sdkReason} when initialization and the provider both fail`, {
+    skip: process.platform !== 'darwin', timeout: 120_000,
+  }, async () => {
+    const harness = await createCodingHarness({ agentEnv: { inheritUserSession: false,
+      set: { NESSIE_SCRIPTED_CLAUDE_STARTUP_FAILURE: sdkReason } } })
+    try {
+      await configureMacSdk(harness)
+      const sessionId = await started(harness, { prompt: 'should never be sent' })
+      const failed = await harness.waitForStatus(sessionId, body => body.status === 'failed')
+      assert.equal(failed.reason, reason, JSON.stringify(failed))
+      // Summary polling may already have advanced the owner's event cursor.
+      const failure = await waitUntil(async () => {
+        const status = await harness.call('session_status', { sessionId, detail: 'events', cursor: '0.0.0' })
+        const events = status.body.events as Array<{ subtype?: string; reason?: string; message?: string }>
+        return events.find(event => event.subtype === 'agent_failed')
+      })
+      assert.deepEqual({ reason: failure.reason, message: failure.message }, { reason, message: sdkReason })
+      assert.equal((await harness.agents()).some(event => event.event === 'message'), false)
+      await waitUntil(async () => (await harness.agents()).some(event => event.event === 'exit') ? true : undefined)
+    } finally {
+      await harness.cleanup()
+    }
+  })
+}
+
+test('Codex accepts a working login without account metadata and reports an actual turn refusal', {
+  timeout: 120_000,
+}, async () => {
+  const harness = await createCodingHarness({ agentEnv: { inheritUserSession: false,
+    set: { NESSIE_SCRIPTED_CODEX_ACCOUNT_EMPTY: '1' } } })
+  try {
+    const sessionId = await started(harness, { agent: 'codex', prompt: 'starts without metadata' })
+    await harness.waitForStatus(sessionId, body => lastResultText(body).includes('starts without metadata'))
+    await harness.call('session_send', { sessionId, message: '#codex-signed-out' })
+    const refused = await harness.waitForStatus(sessionId, body => body.reason === 'agent_not_logged_in')
+    assert.match(lastResultText(refused), /Sign-in is required/u)
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('Codex reports sign-in failure from the actual thread start refusal', { timeout: 120_000 }, async () => {
+  const harness = await createCodingHarness({ agentEnv: { inheritUserSession: false,
+    set: { NESSIE_SCRIPTED_CODEX_ACCOUNT_EMPTY: '1', NESSIE_SCRIPTED_CODEX_SIGNED_OUT: '1' } } })
+  try {
+    const sessionId = await started(harness, { agent: 'codex', prompt: 'check provider sign-in' })
+    const failed = await harness.waitForStatus(sessionId, body => body.status === 'failed')
+    assert.equal(failed.reason, 'agent_not_logged_in')
+    assert.equal((await harness.agents()).some(event => event.event === 'thread'), false)
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('Codex redacts provider account labels and the workspace Git identity without auth files', {
+  timeout: 120_000,
+}, async () => {
+  const harness = await createCodingHarness()
+  try {
+    execFileSync('git', ['config', 'user.name', 'Private Codex Holder'], { cwd: harness.root })
+    execFileSync('git', ['config', 'user.email', 'git-person@example.com'], { cwd: harness.root })
+    const sessionId = await started(harness, { agent: 'codex', prompt: '#codex-identity' })
+    const done = await harness.waitForStatus(sessionId, body => body.status === 'waiting_for_input')
+    assert.equal(lastResultText(done), 'Git author <account> <<account>>. Codex account <account>, <account>.')
+  } finally {
+    await harness.cleanup()
+  }
+})
 
 test('a session survives bridge restarts, and its turn ends in a result', { timeout: 120_000 }, async () => {
   const harness = await createCodingHarness({ idleTimeoutMs: 200 })
@@ -303,10 +409,15 @@ test('a start chooses a model and an effort the owner allowed for its agent, and
   }
 })
 
-test('a CLI whose --help lacks a flag the adapter passes is refused before it starts', { timeout: 120_000 }, async () => {
+test('CLI help is probed before launch except on macOS', { timeout: 120_000 }, async () => {
   const harness = await createCodingHarness({ agentEnv: { inheritUserSession: false, set: { NESSIE_SCRIPTED_HELP: 'older' } } })
   try {
     const sessionId = await started(harness, { prompt: 'anything' })
+    if (process.platform === 'darwin') {
+      const done = await harness.waitForStatus(sessionId, (body) => body.status === 'waiting_for_input')
+      assert.match(lastResultText(done), /anything/u)
+      return
+    }
     const failed = await harness.waitForStatus(sessionId, (body) => body.status === 'failed')
     assert.equal(failed.reason, 'agent_outdated')
     assert.deepEqual((await harness.agents()).filter((entry) => entry.event === 'start'), [], 'no agent process started')
@@ -341,9 +452,12 @@ test('no host path, no account data and no OS user or host name reach any answer
       harness.root, harness.dir, homedir(), tmpdir(), 'person@example.com', 'Private Org', 'Private Docs',
       // A token the agent printed, and a value the configuration set, never leave the host.
       `ghp_${'Z9y8'.repeat(9)}`, 'from-config',
-      // Nor do the OS user and host names git and a shell prompt print (a generic or two-letter one is left alone).
-      ...names,
     ]
+    for (const name of names) {
+      // The projector redacts whole account and host names. For example, "pro" also occurs in "providers".
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+      assert.doesNotMatch(all, new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu'))
+    }
     for (const value of forbidden) {
       for (const spelling of new Set([value, value.replaceAll('\\', '/'), value.replaceAll('\\', '\\\\'), value.toLowerCase()])) {
         assert.equal(all.includes(spelling), false, `an answer carried ${spelling}`)

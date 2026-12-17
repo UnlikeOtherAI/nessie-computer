@@ -78,7 +78,7 @@ const speakAsGuest = (socket: Socket, token: string, respond: (request: unknown)
   })
 }
 
-export type FakeFirecrackerSpawner = (path: string, argv: string[], consolePath: string) => ChildProcess
+type FakeFirecrackerSpawner = import('../src/firecracker/backend.js').FirecrackerProcessSpawner
 
 export const createFakeFirecracker = (input: {
   bootstrapToken: string
@@ -124,7 +124,7 @@ export const createFakeFirecracker = (input: {
     created.on('error', () => undefined)
     server = created
     created.listen(apiSocketPath)
-    return child
+    return { child, consoleFlushed: Promise.resolve() }
   }
   const fake: FakeFirecracker = {
     get calls() { return calls },

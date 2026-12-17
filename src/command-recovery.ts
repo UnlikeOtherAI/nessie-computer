@@ -1,3 +1,4 @@
+import { reportExecutorFault } from './error-reporting.js'
 import type { ExecutorCommandEnvelope } from '@nessie/executor-protocol'
 
 import { ExecutorApiError } from './api-client.js'
@@ -126,7 +127,10 @@ export const advanceExecutorCommand = async (
 
     if (phase() === 'executing') {
       const result = !executionStartedHere ? { ...EXECUTOR_COMMAND_UNKNOWN_OUTCOME_RESULT }
-        : admission?.result ?? await lifecycle.execute(record)
+        : admission?.result ?? await lifecycle.execute(record).catch((error: unknown) => {
+      reportExecutorFault('command_recovery', 'command_execution_failed', error)
+      throw error
+    })
       admission?.release?.()
       admission = undefined
       await move({ ...record, phase: 'result_pending', result })

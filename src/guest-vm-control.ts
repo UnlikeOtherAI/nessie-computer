@@ -1,3 +1,5 @@
+import { reportExecutorFault } from './error-reporting.js'
+import { guestRuntimeFaultCode } from './guest-vm-faults.js'
 import { randomUUID } from 'node:crypto'
 import type { Readable, Writable } from 'node:stream'
 
@@ -56,11 +58,25 @@ type PendingRequest = {
   requestId: string
 }
 
-type GuestControlEnvelope = {
-  kind: 'response'
-  payload: Buffer
-  requestId: string
-}
+const TERMINAL_VM_FAULT_CODES: ReadonlySet<string> = new Set([
+  'EXECUTOR_VM_STOPPED_WITH_ERROR',
+  'EXECUTOR_VM_GUEST_SESSION_FAILED',
+  'EXECUTOR_VM_GUEST_STOPPED_UNEXPECTEDLY',
+  'EXECUTOR_VM_TEARDOWN_FAILED',
+])
+const STARTUP_VM_FAULT_CODES: ReadonlySet<string> = new Set([
+  'EXECUTOR_VM_UNSUPPORTED_HOST',
+  'EXECUTOR_VM_UNSAFE_IMAGE',
+  'EXECUTOR_VM_GUEST_HANDSHAKE_FAILED',
+  'EXECUTOR_VM_CONFIGURATION_INVALID',
+  'EXECUTOR_VM_STOPPED_WITH_ERROR',
+  'EXECUTOR_VM_GUEST_SESSION_FAILED',
+  'EXECUTOR_VM_GUEST_STOPPED_UNEXPECTEDLY',
+])
+
+type GuestControlEnvelope =
+  | { kind: 'response'; payload: Buffer; requestId: string }
+  | { kind: 'fault'; code: string }
 
 const decodePayload = (value: unknown): Buffer => {
   if (typeof value !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
@@ -76,7 +92,19 @@ const decodeResponse = (frame: Buffer): GuestControlEnvelope => {
   } catch {
     throw unavailable('The VM helper emitted an invalid control response.')
   }
-  if (!isRecord(value) || Object.keys(value).some((key) => !['kind', 'payload', 'requestId', 'version'].includes(key))) {
+  if (!isRecord(value)) {
+    throw unavailable('The VM helper emitted an invalid control response.')
+  }
+  if (
+    value.kind === 'fault'
+    && value.version === 1
+    && typeof value.code === 'string'
+    && TERMINAL_VM_FAULT_CODES.has(value.code)
+    && Object.keys(value).every((key) => ['code', 'kind', 'version'].includes(key))
+  ) {
+    return { kind: 'fault', code: value.code }
+  }
+  if (Object.keys(value).some((key) => !['kind', 'payload', 'requestId', 'version'].includes(key))) {
     throw unavailable('The VM helper emitted an invalid control response.')
   }
   if (value.kind !== 'response' || value.version !== 1 || typeof value.requestId !== 'string' || !UUID.test(value.requestId)) {
@@ -103,20 +131,39 @@ const encodeRequest = (payload: Buffer, requestId: string): Buffer => {
 export class GuestVmControlClient {
   private output = Buffer.alloc(0)
   private closed = false
+  private outputFinished = false
+  private outputFault = false
+  private stopping = false
   private pending: PendingRequest | undefined
   private ready = false
   private readyError: Error | undefined
   private readonly readyPromise: Promise<void>
   private rejectReady: ((error: Error) => void) | undefined
   private resolveReady: (() => void) | undefined
+  readonly drained: Promise<boolean>
 
   constructor(private readonly input: Writable, output: Readable) {
     this.readyPromise = new Promise<void>((resolvePromise, reject) => {
       this.resolveReady = resolvePromise
       this.rejectReady = reject
     })
+    void this.readyPromise.catch(() => undefined)
+    this.drained = new Promise<boolean>((resolveDrain) => {
+      const finish = (): void => {
+        if (this.outputFinished) return
+        if (!this.stopping && !this.outputFault && this.output.length > 0) {
+          this.protocolFault('The executor VM helper closed mid-frame.')
+        }
+        this.outputFinished = true
+        this.close()
+        resolveDrain(this.outputFault)
+      }
+      output.once('end', finish)
+      output.once('close', finish)
+    })
     output.on('data', (chunk: Buffer) => this.receive(Buffer.from(chunk)))
     output.once('error', () => this.close(unavailable('The VM helper is unavailable.')))
+    input.once('close', () => this.close())
     input.once('error', () => this.close(unavailable('The VM helper is unavailable.')))
   }
 
@@ -125,6 +172,10 @@ export class GuestVmControlClient {
       this.close(unavailable('The VM helper timed out.'))
     }, timeoutMs)
     return this.readyPromise.finally(() => clearTimeout(timeout))
+  }
+
+  expectStop(): void {
+    this.stopping = true
   }
 
   async inspectRuntime(): Promise<GuestRuntimeInspection> {
@@ -222,23 +273,42 @@ export class GuestVmControlClient {
   }
 
   private receive(chunk: Buffer): void {
-    if (this.closed || this.readyError) return
+    if (this.outputFinished || this.outputFault) return
     this.output = Buffer.concat([this.output, chunk])
     if (!this.ready) this.consumeReady()
     if (this.ready) this.consumeResponses()
   }
 
+  private protocolFault(message: string): void {
+    this.outputFault = true
+    this.output = Buffer.alloc(0)
+    reportExecutorFault('guest_control', 'invalid_framing')
+    this.close(unavailable(message))
+  }
+
   private consumeReady(): void {
-    if (this.output.length > READY_MAX_BYTES) {
-      this.close(unavailable('The VM helper emitted invalid session output.'))
+    const lineEnd = this.output.indexOf(0x0a)
+    if ((lineEnd < 0 ? this.output.length : lineEnd) > READY_MAX_BYTES) {
+      this.protocolFault('The VM helper emitted invalid session output.')
       return
     }
-    const lineEnd = this.output.indexOf(0x0a)
     if (lineEnd < 0) return
     const line = this.output.subarray(0, lineEnd)
     this.output = this.output.subarray(lineEnd + 1)
     try {
       const value: unknown = JSON.parse(line.toString('utf8'))
+      if (
+        isRecord(value)
+        && value.valid === false
+        && typeof value.code === 'string'
+        && STARTUP_VM_FAULT_CODES.has(value.code)
+        && Object.keys(value).every((key) => ['code', 'valid'].includes(key))
+      ) {
+        this.outputFault = true
+        reportExecutorFault('macos_vm', value.code)
+        this.close(unavailable(`The executor VM helper reported ${value.code}.`))
+        return
+      }
       if (
         !isRecord(value)
         || Object.keys(value).some((key) => !['session', 'valid', 'workspaceAttached'].includes(key))
@@ -251,7 +321,7 @@ export class GuestVmControlClient {
       this.ready = true
       this.resolveReady?.()
     } catch {
-      this.close(unavailable('The VM helper emitted invalid session output.'))
+      this.protocolFault('The VM helper emitted invalid session output.')
     }
   }
 
@@ -259,7 +329,7 @@ export class GuestVmControlClient {
     while (this.output.length >= 4) {
       const bodyLength = this.output.readUInt32BE(0)
       if (bodyLength > FRAME_MAX_BYTES - 4) {
-        this.close(unavailable('The VM helper emitted an invalid control response.'))
+        this.protocolFault('The VM helper emitted an invalid control response.')
         return
       }
       const frameLength = bodyLength + 4
@@ -269,18 +339,31 @@ export class GuestVmControlClient {
       let response: GuestControlEnvelope
       try {
         response = decodeResponse(frame)
-      } catch (error) {
-        this.close(error instanceof Error ? error : unavailable('The VM helper is unavailable.'))
+      } catch {
+        this.protocolFault('The VM helper emitted an invalid control response.')
         return
       }
+      if (response.kind === 'fault') {
+        this.outputFault = true
+        reportExecutorFault('macos_vm', response.code)
+        this.close(unavailable(`The executor VM helper reported ${response.code}.`))
+        return
+      }
+      if (this.closed) continue
       if (!this.pending || response.requestId !== this.pending.requestId) {
-        this.close(unavailable('The VM helper emitted an unexpected control response.'))
+        this.protocolFault('The VM helper emitted an unexpected control response.')
         return
       }
       const pending = this.pending
       this.pending = undefined
       clearTimeout(pending.timeout)
-      pending.resolve(response.payload)
+      const code = guestRuntimeFaultCode(response.payload)
+      if (code) {
+        reportExecutorFault('guest_control', code)
+        pending.reject(unavailable(`The executor guest reported ${code}.`))
+      } else {
+        pending.resolve(response.payload)
+      }
     }
   }
 }

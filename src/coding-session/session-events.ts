@@ -2,7 +2,7 @@ import { open, stat, type FileHandle } from 'node:fs/promises'
 
 import type { CodingSessionPaths } from './session-files.js'
 import { renameWithRetry } from '../file-rename.js'
-import type { CodingEventBody, CodingSessionEvent } from './types.js'
+import type { CodingSessionEvent, LegacyCodingEventBody } from './types.js'
 
 /**
  * `events.jsonl`: projected events, appended by the host alone, read by the
@@ -34,7 +34,7 @@ export const parseEventCursor = (value: unknown): EventCursor | undefined => {
 }
 
 export type EventLog = {
-  append: (body: CodingEventBody) => Promise<CodingSessionEvent>
+  append: (body: LegacyCodingEventBody) => Promise<CodingSessionEvent>
   close: () => Promise<void>
 }
 
@@ -93,7 +93,7 @@ export const openEventLog = async (
     size = 0
     return true
   }
-  const appendOne = async (body: CodingEventBody): Promise<CodingSessionEvent> => {
+  const appendOne = async (body: LegacyCodingEventBody): Promise<CodingSessionEvent> => {
     seq += 1
     const event = { seq, at: new Date().toISOString(), ...body } as CodingSessionEvent
     const line = fitEventLine(event)

@@ -24,9 +24,9 @@ const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")
 
 /** Runs the sign-in here, in this terminal. */
 export const signInHere = (
-  engine: LocalCliEngine, program: string, env: NodeJS.ProcessEnv, directory: string,
+  engine: LocalCliEngine, program: string, env: NodeJS.ProcessEnv, directory: string, projectKey = false,
 ): Promise<number> => new Promise((resolve, reject) => {
-  const child = spawn(program, signInArguments(engine), {
+  const child = spawn(program, projectKey ? ['login', '--with-api-key'] : signInArguments(engine), {
     env: localCliAccountEnvironment(engine, env, directory), stdio: 'inherit', windowsHide: false,
   })
   child.once('error', reject)

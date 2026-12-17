@@ -24,6 +24,8 @@ public final class GuestControlPipe {
   private var queuedWrites = [Data]()
   private var queuedWriteBytes = 0
   private var started = false
+  private var acceptingRequests = false
+  private var sentFault = false
   private var terminated = false
 
   public init(
@@ -40,29 +42,55 @@ public final class GuestControlPipe {
     queue.setSpecific(key: queueKey, value: 1)
   }
 
-  public func start() throws {
+  public func start(announceReady: () throws -> Void = {}) throws {
     try onQueue {
       guard !started, !terminated else { throw GuestControlSessionError.unavailable }
       try configureNonblocking(inputDescriptor)
       try configureNonblocking(outputDescriptor)
+      guard fcntl(outputDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+        throw GuestControlSessionError.ioFailure
+      }
+      try announceReady()
       let source = DispatchSource.makeReadSource(fileDescriptor: inputDescriptor, queue: queue)
       source.setEventHandler { [weak self] in self?.readAvailable() }
       source.setCancelHandler {}
       inputSource = source
       started = true
+      acceptingRequests = true
       source.resume()
     }
   }
 
   public func sendResponse(_ envelope: GuestControlEnvelope) {
     onQueue {
-      guard !terminated, envelope.kind == .response else { return }
+      guard acceptingRequests, envelope.kind == .response else { return }
       do {
         try enqueue(GuestControlFrameCodec.encode(envelope))
+      } catch {
+        failInput()
+      }
+    }
+  }
+
+  /// Queues a terminal helper fault after any bytes already written to stdout.
+  /// Only host-owned enum values can enter this frame.
+  public func sendFault(_ fault: GuestVMFault) {
+    onQueue {
+      guard !terminated, !sentFault else { return }
+      sentFault = true
+      stopReading()
+      do {
+        try enqueue(fault.controlFrame(), terminal: true)
       } catch {
         terminate()
       }
     }
+  }
+
+  public var outputDrained: Bool { onQueue { pendingWrite == nil } }
+
+  public func beginTeardown() {
+    onQueue { stopReading() }
   }
 
   public func stop() {
@@ -71,7 +99,7 @@ public final class GuestControlPipe {
 
   private func readAvailable() {
     var chunk = [UInt8](repeating: 0, count: 8_192)
-    while !terminated {
+    for _ in 0..<16 where acceptingRequests {
       let count = chunk.withUnsafeMutableBytes { bytes in
         Darwin.read(inputDescriptor, bytes.baseAddress, bytes.count)
       }
@@ -79,12 +107,11 @@ public final class GuestControlPipe {
         receive(Data(chunk.prefix(Int(count))))
         continue
       }
-      if count == 0 {
-        terminate()
-        return
+      if count < 0 {
+        if errno == EINTR { continue }
+        if errno == EAGAIN || errno == EWOULDBLOCK { return }
       }
-      if errno == EAGAIN || errno == EWOULDBLOCK { return }
-      terminate()
+      failInput()
       return
     }
   }
@@ -93,7 +120,7 @@ public final class GuestControlPipe {
     do {
       for envelope in try decoder.append(bytes) {
         guard envelope.kind == .request, envelope.sessionToken == nil else {
-          terminate()
+          failInput()
           return
         }
         do {
@@ -107,12 +134,14 @@ public final class GuestControlPipe {
         }
       }
     } catch {
-      terminate()
+      failInput()
     }
   }
 
-  private func enqueue(_ frame: Data) throws {
-    guard queuedWriteBytes + frame.count <= guestControlFrameMaxBytes * 2 else {
+  private func enqueue(_ frame: Data, terminal: Bool = false) throws {
+    // Normal replies cannot use the extra slot reserved for one terminal frame.
+    let budget = guestControlFrameMaxBytes * (terminal ? 3 : 2)
+    guard queuedWriteBytes + frame.count <= budget else {
       throw GuestControlSessionError.unavailable
     }
     queuedWriteBytes += frame.count
@@ -131,7 +160,7 @@ public final class GuestControlPipe {
         let count = write.withUnsafeBytes { bytes in
           Darwin.write(
             outputDescriptor,
-            bytes.baseAddress!.advanced(by: pendingWriteOffset),
+            bytes.baseAddress?.advanced(by: pendingWriteOffset),
             write.count - pendingWriteOffset,
           )
         }
@@ -139,9 +168,14 @@ public final class GuestControlPipe {
           pendingWriteOffset += Int(count)
           continue
         }
-        if count < 0, errno == EAGAIN || errno == EWOULDBLOCK {
-          waitForWritablePipe()
-          return
+        if count < 0 {
+          if errno == EINTR { continue }
+          if errno == EAGAIN || errno == EWOULDBLOCK {
+            waitForWritablePipe()
+            return
+          }
+          // EPIPE means the companion has already disconnected. There is no
+          // reader left to receive a terminal frame.
         }
         terminate()
         return
@@ -163,17 +197,28 @@ public final class GuestControlPipe {
     source.resume()
   }
 
+  private func stopReading() {
+    acceptingRequests = false
+    inputSource?.cancel()
+    inputSource = nil
+  }
+
+  private func failInput() {
+    guard acceptingRequests else { return }
+    stopReading()
+    onTerminated()
+  }
+
   private func terminate() {
     guard !terminated else { return }
     terminated = true
-    inputSource?.cancel()
-    inputSource = nil
+    failInput()
+
     outputSource?.cancel()
     outputSource = nil
     pendingWrite = nil
     queuedWrites.removeAll()
     queuedWriteBytes = 0
-    onTerminated()
   }
 
   private func configureNonblocking(_ descriptor: Int32) throws {
