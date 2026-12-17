@@ -7,6 +7,7 @@ import { readLocalT3Sessions } from './t3-local-sessions.js'
 
 const receipt = z.object({ sequence: z.number().int().nonnegative() })
 const failure = z.object({ code: z.string() })
+const wrappedFailure = z.object({ error: failure })
 const environment = z.object({ environmentId: z.string().uuid() })
 
 export async function organizeLocalT3Thread(command: T3LocalOrganizeRequest,
@@ -51,10 +52,10 @@ export async function organizeLocalT3Thread(command: T3LocalOrganizeRequest,
       const response = await client.callTool(wire, undefined, timeout)
       if (response.isError && !moved) {
         const payload = response.structuredContent
-        const parsed = failure.safeParse(payload?.error ?? payload)
-        if (parsed.data?.code === 'thread_not_found') return { ok: false, code: 'gone' }
-        if (parsed.data?.code === 'capability_denied') return { ok: false, code: 'denied' }
-        return { ok: false, code: parsed.success ? 'refused' : 'unknown' }
+        const parsed = wrappedFailure.safeParse(payload).data?.error ?? failure.safeParse(payload).data
+        if (parsed?.code === 'thread_not_found') return { ok: false, code: 'gone' }
+        if (parsed?.code === 'capability_denied') return { ok: false, code: 'denied' }
+        return { ok: false, code: parsed ? 'refused' : 'unknown' }
       }
       if (response.isError || !receipt.safeParse(response.structuredContent).success) return { ok: false, code: 'unknown' }
       const after = await read()
