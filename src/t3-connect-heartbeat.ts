@@ -49,6 +49,8 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
       clear()
       return undefined
     }
+    const mayOrganize = mayList && !localTerminalCommandRefusal(rules,
+      ['t3', 'auth', 'session', 'issue', '--subject', 'mcp-client', '--scope', 'orchestration:operate'])
     if (!mayList) sessions.clear()
     if (!maySuggest) sample = undefined
     const current = generation
@@ -58,7 +60,7 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
       accepted: (allowed, request) => {
         if (current !== generation) return
         if (!allowed) return clear()
-        sessions.accept(mayList ? request : undefined)
+        sessions.accept(mayList ? request : undefined, mayOrganize)
         enabled = true
         if (!maySuggest || Date.now() < next) return
         next = Date.now() + 20_000

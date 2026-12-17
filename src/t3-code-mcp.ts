@@ -164,7 +164,7 @@ export const resolveDirectT3Executable = (
   return resolved
 }
 
-const runT3Cli = async (cliPath: string, args: string[]): Promise<unknown> => {
+export const runT3Cli = async (cliPath: string, args: string[]): Promise<unknown> => {
   const program = resolveDirectT3Executable(cliPath)
   try {
     const { stdout } = await execFileAsync(program, args, {

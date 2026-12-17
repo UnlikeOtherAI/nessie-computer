@@ -51,7 +51,8 @@ test('only current top-level sessions of a live local server are listed', async 
       ('child','a','hidden','2026-01-01',NULL,NULL,'{"lineage":{"parentThreadId":"top"}}'),
       ('other','b','hidden','2026-01-01',NULL,NULL,'{}'),
       ('gone','a','hidden','2026-01-01',NULL,'deleted','{}'),
-      ('old','a','hidden','2026-01-01','archived',NULL,'{}'),
+      ('old','a','Archived thread','2026-01-01','2026-01-02',NULL,
+        '{"group":{"id":"checkout","name":"Checkout","icon":{"kind":"lucide","name":"credit-card","color":"blue"}}}'),
       ('superseded','a','hidden','2026-01-01',NULL,NULL,'{"lineage":{"parentThreadId":"top"}}');
     CREATE TABLE orchestration_v2_projection_runs(thread_id, ordinal, status);
     INSERT INTO orchestration_v2_projection_runs VALUES
@@ -63,12 +64,26 @@ test('only current top-level sessions of a live local server are listed', async 
   assert.deepEqual(await readT3SessionDatabase(database, true), {
     activeT3Sessions: 2, activeT3ThreadIds: ['child', 'top'], rows: [], more: false,
   })
-  const expected = { more: false, rows: [
+  const sample = await readT3SessionDatabase(database)
+  assert.ok(sample && sample !== 'busy')
+  assert.equal(sample.more, false)
+  assert.deepEqual(sample.rows, [
+    { id: 'old', title: 'Archived thread', updatedAt: '2026-01-01T00:00:00.000Z', running: false,
+      settled: false, archived: true, pinned: false, snoozed: false, archivedAt: '2026-01-02T00:00:00.000Z',
+      group: { id: 'checkout', name: 'Checkout', color: 'blue', icon: { kind: 'lucide', name: 'credit-card', color: 'blue' } },
+      section: 'archived', status: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
     { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true,
+      settled: false, archived: false, pinned: false, snoozed: false,
       section: 'working', status: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
-  ] }
-  assert.deepEqual(await readT3SessionDatabase(database), expected)
-  assert.deepEqual(await readLocalT3Sessions(directory), { environmentId, ...expected })
+  ])
+  const local = await readLocalT3Sessions(directory)
+  assert.ok(local && local !== 'busy')
+  assert.equal(local.environmentId, environmentId)
+  assert.equal(local.supportsGroups, false)
+  assert.deepEqual(local.rows, sample.rows)
+  await writeFile(join(directory, 'settings.json'), JSON.stringify({ threadGroupsEnabled: true }), { mode: 0o600 })
+  const groupsEnabled = await readLocalT3Sessions(directory)
+  assert.ok(groupsEnabled && groupsEnabled !== 'busy' && groupsEnabled.supportsGroups)
   server.close()
   await once(server, 'close')
   assert.equal(await readLocalT3Sessions(directory), undefined)
@@ -98,5 +113,25 @@ test('only a valid request starts a read, acknowledgements suppress repeats and 
   assert.equal(sampler.report(), undefined)
   sampler.accept(undefined)
   await tick()
+  assert.equal(sampler.report(), undefined)
+})
+
+test('the active opt-in executes a thread action once and drops its receipt when fenced', async () => {
+  let calls = 0
+  const sampler = createT3SessionSampler(() => undefined, async () => ({
+    environmentId, rows: [], more: false, supportsOrganize: true,
+  }), async () => { calls++; return { ok: false, code: 'groups_unsupported' } })
+  sampler.accept({ key }, true)
+  await tick()
+  const digest = sampler.report()?.digest
+  const organize = { id: 'c4cef5a8-a016-40e8-8848-489f760bf585',
+    environmentId, threadId: 'thread', expiresAt: new Date(Date.now() + 10_000).toISOString(),
+    input: { action: 'ungroup' } }
+  sampler.accept({ key, digest, organize }, true)
+  sampler.accept({ key, digest, organize }, true)
+  await tick()
+  assert.equal(calls, 1)
+  assert.deepEqual(sampler.report()?.organized, { id: organize.id, result: { ok: false, code: 'groups_unsupported' } })
+  sampler.clear()
   assert.equal(sampler.report(), undefined)
 })

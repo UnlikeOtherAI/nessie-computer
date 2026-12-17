@@ -46,7 +46,7 @@ export function resolveT3Options(raw: unknown, instanceId: string, modelId: stri
   return options
 }
 
-type RunCli = (cli: string, args: string[]) => Promise<unknown>
+export type RunCli = (cli: string, args: string[]) => Promise<unknown>
 export type ReadTool = (name: 'orchestrator_capabilities' | 't3_project_read' | 't3_project_list'
   | 't3_thread_read' | 't3_thread_list',
   args: Record<string, unknown>) => Promise<unknown>
@@ -54,30 +54,31 @@ export type WithT3Read = <T>(cli: string, run: RunCli,
   read: (call: ReadTool, keepRead?: (work: Promise<unknown>) => void) => Promise<T>) => Promise<T>
 const sessionSchema = z.object({
   token: z.string().min(1).max(4096), sessionId: id, subject: z.literal('mcp-client'),
-  method: z.literal('bearer-access-token'), scopes: z.tuple([z.literal('orchestration:read')]),
+  method: z.literal('bearer-access-token'), scopes: z.array(z.enum(['orchestration:read', 'orchestration:operate'])),
 })
 
-export const withT3Read: WithT3Read = async (cli, run, read) => {
+export async function withT3Loopback<T>(cli: string, run: RunCli, operate: boolean,
+  action: (client: Client, keepRead: (work: Promise<unknown>) => void) => Promise<T>): Promise<T> {
   const directory = t3DataDir()
   const runtime = await readT3Runtime(directory)
   if (!runtime || !await verifyT3LocalSource(directory, runtime)) throw new Error('T3 catalogue is unavailable.')
-  // T3 accepts MCP client bearer sessions for /mcp. Mint a short read-only session
-  // from the local owner's CLI. The credential never leaves loopback or this process.
-  const { token, sessionId } = sessionSchema.parse(await run(cli, ['auth', 'session', 'issue',
-    '--subject', 'mcp-client', '--scope', 'orchestration:read', '--ttl', '2m',
-    '--label', 'Nessie Computer T3 read', '--json']))
+  const scopes = operate ? ['orchestration:read', 'orchestration:operate'] : ['orchestration:read']
+  // This short-lived bearer session stays in the verified owner's loopback connection.
+  const issued = sessionSchema.parse(await run(cli, ['auth', 'session', 'issue',
+    '--subject', 'mcp-client', ...scopes.flatMap(scope => ['--scope', scope]), '--ttl', '2m',
+    '--label', 'Nessie Computer T3 session access', '--json']))
+  const { token, sessionId } = issued
   const transport = new StreamableHTTPClientTransport(new URL('/mcp', runtime.origin), {
     requestInit: { redirect: 'error', headers: { Authorization: 'Bearer ' + token } },
   })
-  const client = new Client({ name: 'nessie-computer-t3-read', version: '1.0.0' })
+  const client = new Client({ name: 'nessie-computer-t3', version: '1.0.0' })
   let pending: Promise<unknown> | undefined
   try {
+    if (issued.scopes.length !== scopes.length || !issued.scopes.every(scope => scopes.includes(scope))) {
+      throw new Error('T3 Code issued a different scope.')
+    }
     await client.connect(transport, { timeout: 5000 })
-    return await read(async (name, args) => {
-      const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 5000 })
-      if (result.isError) throw new Error('T3 catalogue or run evidence is unavailable.')
-      return result.structuredContent
-    }, work => { pending = work })
+    return await action(client, work => { pending = work })
   } finally {
     void Promise.resolve(pending).catch(() => undefined).then(() => {
       void client.close().catch(() => undefined)
@@ -85,6 +86,13 @@ export const withT3Read: WithT3Read = async (cli, run, read) => {
     })
   }
 }
+
+export const withT3Read: WithT3Read = (cli, run, read) => withT3Loopback(cli, run, false, (client, keepRead) =>
+  read(async (name, args) => {
+    const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 5000 })
+    if (result.isError) throw new Error('T3 catalogue or run evidence is unavailable.')
+    return result.structuredContent
+  }, keepRead))
 
 const t3Project = z.object({ id, workspaceRoot: z.string().max(4096).refine(isAbsolute),
   archivedAt: z.string().nullish(), deletedAt: z.string().nullish() })
