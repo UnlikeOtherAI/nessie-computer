@@ -7,6 +7,7 @@ import { readLocalT3Sessions } from './t3-local-sessions.js'
 
 const receipt = z.object({ sequence: z.number().int().nonnegative() })
 const failure = z.object({ code: z.string() })
+const environment = z.object({ environmentId: z.string().uuid() })
 
 export async function organizeLocalT3Thread(command: T3LocalOrganizeRequest,
   options: { read?: typeof readLocalT3Sessions; connect?: typeof withT3Loopback; current?: () => boolean } = {}
@@ -33,8 +34,12 @@ export async function organizeLocalT3Thread(command: T3LocalOrganizeRequest,
       if (!tools.tools.some(tool => tool.name === wire.name)) {
         return { ok: false, code: groupAction ? 'groups_unsupported' : 'organize_unsupported' }
       }
-      if (!current()) return { ok: false, code: 'gone' }
       const timeout = { timeout: 5000 }
+      const identity = await client.callTool({ name: 't3_environment_read', arguments: {} }, undefined, timeout)
+      if (!current() || identity.isError
+        || environment.safeParse(identity.structuredContent).data?.environmentId !== command.environmentId) {
+        return { ok: false, code: 'gone' }
+      }
       let moved = false
       if (effective.action === 'group' && row.group && row.group.id !== effective.group.id) {
         const reply = await client.callTool(t3OrganizeCall(threadId, { action: 'ungroup' }), undefined, timeout)

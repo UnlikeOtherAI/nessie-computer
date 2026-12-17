@@ -54,7 +54,7 @@ const parseIcon = raw => {
   return null
 }
 const parseGroup = group => {
-  if (!group || !/^[A-Za-z0-9_-]{1,64}$/.test(group.id) || typeof group.id !== 'string'
+  if (!group || typeof group.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(group.id)
     || typeof group.name !== 'string' || !group.name.trim() || group.name.length > 80 || /\p{Cc}/u.test(group.name)) return null
   const { icon } = group
   let mark
