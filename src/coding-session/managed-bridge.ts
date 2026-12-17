@@ -241,7 +241,8 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       )
     }
     // Nothing is running to interrupt: no live host, and no agent a lost host may have left behind.
-    if (kind === 'interrupt' && !(meta.isolation && derived.inboxPending) && !derived.hostLive && !derived.hostStarting && derived.reason !== 'host_lost') {
+    if (kind === 'interrupt' && !(meta.isolation && derived.inboxPending)
+      && !derived.hostLive && !derived.hostStarting && derived.reason !== 'host_lost') {
       return { sessionId: meta.sessionId, status: derived.status, interrupted: false }
     }
     await claimCommand(stateDir, { commandId, ownerKey, tool: `session_${kind}`, sessionId: meta.sessionId, at: new Date().toISOString() }, effect)

@@ -172,8 +172,8 @@ test('status never restarts an isolated host with outstanding requests', { skip:
         { code: 'coding_session_unknown_tool' })
     }
     await assert.rejects(bridge.call('session_start', { agent: 'terminal', command: ['pwd'] }, meta))
-    await assert.rejects(bridge.call('session_send', { sessionId, message: 'no' }, { ...meta, commandId: randomUUID() }),
-      { code: 'coding_session_authority_unavailable' })
+    await assert.rejects(bridge.call('session_send', { sessionId, message: 'no' },
+      { ...meta, commandId: randomUUID() }), { code: 'coding_session_authority_unavailable' })
     await bridge.call('session_status', { sessionId }, meta)
     assert.deepEqual((await readdir(paths.dir)).sort(), ['inbox', 'meta.json'])
     await writeFile(paths.meta, JSON.stringify({ sessionId, ownerKey, version: 1, agent: 'codex', path: '.',

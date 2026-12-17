@@ -338,7 +338,8 @@ export const createCodexDriver = (context: AgentDriverContext): AgentDriver => {
         context.emit({ kind: 'system', subtype: 'error', message: providerReason })
       }
       if (error instanceof CodexRequestFailed && error.signInRequired) throw new AgentStartError('agent_not_logged_in')
-      throw new AgentStartError(resumeFailed(error) ? 'agent_resume_failed' : agentFailureReason(spawned.stderrTail(), context.isolated))
+      throw new AgentStartError(resumeFailed(error) ? 'agent_resume_failed'
+        : agentFailureReason(spawned.stderrTail(), context.isolated))
     }
   }
 

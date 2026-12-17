@@ -65,7 +65,8 @@ const TEARDOWN_MS = 10_000
 const DRAIN_MS = 1_000
 
 const TICKET_SLOT = 5
-type AgentStart = { ticketFd?: number; sessionEffect?: unknown; command: string; args: string[]; cwd: string; env: Record<string, string> }
+type AgentStart = { ticketFd?: number; sessionEffect?: unknown
+  command: string; args: string[]; cwd: string; env: Record<string, string> }
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
 
@@ -100,7 +101,8 @@ export const guardedProcessControl = (
     // IPC stays on 3, the optional effect transport on 4. Only the directory crosses on 5.
     const ticket = options.ticketFd
     const guard = spawn(launch.argv[0]!, launch.argv.slice(1), {
-      cwd: launch.cwd, env: { ...launch.env, ...(options.sessionEffect ? { NESSIE_SESSION_EFFECT_REQUIRED: '1' } : {}) },
+      cwd: launch.cwd,
+      env: { ...launch.env, ...(options.sessionEffect ? { NESSIE_SESSION_EFFECT_REQUIRED: '1' } : {}) },
       stdio: ticket === undefined
         ? options.sessionEffect ? ['pipe', 'pipe', 'pipe', 'ipc', 'pipe'] : ['pipe', 'pipe', 'pipe', 'ipc']
         : ['pipe', 'pipe', 'pipe', 'ipc', options.sessionEffect ? 'pipe' : 'ignore', ticket],
@@ -108,7 +110,8 @@ export const guardedProcessControl = (
     })
     // A guard that dies before reading this exits on its own, and that exit is the failure the host sees.
     guard.send({ kind: 'start', ticketFd: ticket === undefined ? undefined : TICKET_SLOT,
-      sessionEffect: options.sessionEffect?.reference, command, args, cwd: options.cwd, env: options.env }, () => undefined)
+      sessionEffect: options.sessionEffect?.reference, command, args,
+      cwd: options.cwd, env: options.env }, () => undefined)
     if (options.sessionEffect) {
       attachEffectTransport(guard, 4, options.sessionEffect, { command, args, cwd: options.cwd })
     }
