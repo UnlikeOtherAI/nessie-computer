@@ -71,21 +71,15 @@ use state::{tray_state, ServiceView};
 const COMPONENT: nessie_executor_telemetry::Component =
     nessie_executor_telemetry::Component::WindowsTray;
 
-fn fault(stage: &'static str, code: &'static str, os_code: Option<i32>) {
+pub(crate) fn fault(stage: &'static str, code: &'static str, os_code: Option<i32>) {
     nessie_executor_telemetry::capture_fault(COMPONENT, stage, code, os_code);
 }
 
-fn tray_update<T>(stage: &'static str, outcome: tauri::Result<T>) -> Option<T> {
-    outcome.map_err(|_| fault(stage, "tray_update_failed", None)).ok()
-}
-
-fn dispatch<T>(stage: &'static str, outcome: tauri::Result<T>) {
+pub(crate) fn dispatch<T>(stage: &'static str, outcome: tauri::Result<T>) {
     if outcome.is_err() {
         fault(stage, "tray_dispatch_failed", None);
     }
 }
-
-static QUITTING: AtomicBool = AtomicBool::new(false);
 
 const TRAY_ID: &str = "nessie-executor";
 
@@ -169,13 +163,6 @@ fn refresh_on_hover(app: &AppHandle) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || apply(&handle, &view));
     });
-    if !QUITTING.load(Ordering::SeqCst) { dispatch("tray_refresh", outcome); }
-}
-
-fn refresh_now(app: &AppHandle) {
-    if QUITTING.load(Ordering::SeqCst) { return; }
-    let app = app.clone();
-    std::thread::spawn(move || refresh(&app));
 }
 
 fn open_section(app: &AppHandle, section: Option<ConsoleSection>, target: ConsoleTarget) {
@@ -304,7 +291,7 @@ fn main() {
             if companion_attestation::run(executor_id).is_err() {
                 std::process::exit(1);
             }
-            return std::process::ExitCode::SUCCESS;
+            return;
         }
     }
     if let Some(code) = grant::helper_exit(&arguments) {
