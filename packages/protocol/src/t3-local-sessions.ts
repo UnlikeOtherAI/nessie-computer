@@ -142,7 +142,10 @@ export const T3LocalOrganizeRequestSchema = z.object({
   expiresAt: z.string().datetime(), input: T3ThreadOrganizeSchema,
 }).strict()
 export type T3LocalOrganizeRequest = z.infer<typeof T3LocalOrganizeRequestSchema>
-export const T3LocalOrganizeReceiptSchema = z.object({ id: z.string().uuid(), result: T3ThreadOrganizeResultSchema }).strict()
+export const T3LocalOrganizeReceiptSchema = z.object({
+  id: z.string().uuid(),
+  result: T3ThreadOrganizeResultSchema,
+}).strict()
 export type T3LocalOrganizeReceipt = z.infer<typeof T3LocalOrganizeReceiptSchema>
 export const T3SessionsRequestSchema = z.object({
   key: z.string().uuid(), digest: digest.optional(), organize: T3LocalOrganizeRequestSchema.optional(),
