@@ -25,6 +25,7 @@ test('admits official T3 desktop executable names and rejects nearby spellings',
   assert.ok(!isT3ServerProgram('T3 Code (Beta Backup)', 'win32'))
   assert.ok(!isT3ServerProgram('t3code-beta', 'linux'))
 })
+
 const key = '336f832f-0407-4d57-8838-f22bea23690a'
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 

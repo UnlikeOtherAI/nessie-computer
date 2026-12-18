@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import {
   FOLDER_SYNC_CONSOLE_LIST_LIMIT,
   FolderSyncConsoleStateSchema,
+  FolderSyncDescriptionSchema,
   type FolderSyncConsoleState,
   type FolderSyncCounts,
   type FolderSyncDescription,
@@ -113,6 +114,23 @@ const teamFolderFor = async (
   return chooseTeamFolder(root, { teamName: status.teamLabel, organizationName: status.organizationName }, executorId)
 }
 
+// The menu bar app waits for describe before starting the daemon. Only the
+// Documents view needs to discover folders or read the conflict report.
+const syncSummary = (config: FolderSyncConfig, status: FolderSyncStatusFile): FolderSyncDescription => {
+  const enabled = config.enabled && config.root !== null
+  return FolderSyncDescriptionSchema.parse({
+    enabled,
+    root: config.root,
+    // A new sync starts locally. A team disabled in Nessie stays off.
+    state: !enabled ? 'off' : config.paused ? 'paused'
+      : status.state === 'off' && status.serverStatus !== 'disabled' ? 'starting' : status.state,
+    counts: status.counts,
+  })
+}
+
+export const describeFolderSync = async (stateDir: string): Promise<FolderSyncDescription> =>
+  syncSummary(await loadFolderSyncConfig(stateDir), await readStatusFile(stateDir))
+
 /** The console's whole view of one paired team's sync, validated against the shared schema. */
 export const readConsoleState = async (
   stateDir: string, executorId: string, home = homedir(),
@@ -121,34 +139,22 @@ export const readConsoleState = async (
   const config = await loadFolderSyncConfig(stateDir)
   const status = await readStatusFile(stateDir)
   const book = await ConflictBook.open(paths.conflicts)
-  const enabled = config.enabled && config.root !== null
   const defaultRoot = await suggestedMainFolder(stateDir, home)
   return FolderSyncConsoleStateSchema.parse({
+    ...syncSummary(config, status),
     executorId,
     // The team folder's name on disk: the console finds a file at root/teamLabel/relPath.
     teamLabel: config.teamFolder,
     teamFolder: await teamFolderFor(config, status, config.root ?? defaultRoot, executorId),
-    enabled,
     paused: config.paused,
-    root: config.root,
     defaultRoot,
     trashPath: paths.trash,
-    // Switched on here but not yet run is `starting`; turned off in Nessie stays `off`.
-    state: !enabled ? 'off' : config.paused ? 'paused'
-      : status.state === 'off' && status.serverStatus !== 'disabled' ? 'starting' : status.state,
     serverStatus: status.serverStatus,
     manageUrl: status.manageUrl,
-    counts: status.counts,
     activity: status.activity,
     lastReconcileAt: status.lastReconcileAt,
     conflicts: book.consoleRows(),
     heldDeletes: status.heldDeletes,
     notSynced: status.notSynced,
   })
-}
-
-/** `describe --json`'s `folderSync` block. */
-export const describeFolderSync = async (stateDir: string, executorId: string): Promise<FolderSyncDescription> => {
-  const state = await readConsoleState(stateDir, executorId)
-  return { enabled: state.enabled, root: state.root, state: state.state, counts: state.counts }
 }

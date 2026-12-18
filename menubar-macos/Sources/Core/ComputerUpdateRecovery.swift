@@ -1,5 +1,4 @@
 import Foundation
-import ServiceManagement
 
 /// What the update helper needs from the owner, when anything does.
 public enum ComputerUpdateAttention: Equatable, Sendable {
@@ -70,7 +69,7 @@ public enum ComputerUpdateRecovery {
     /// `registrationFailure` is why macOS last refused this app's `register()`;
     /// it counts only while the helper is still not registered.
     public static func attention(
-        registration: SMAppService.Status?, factoryReady: Bool, failures: Int, reregistered: Bool,
+        registration: HelperRegistrationStatus?, factoryReady: Bool, failures: Int, reregistered: Bool,
         registrationFailure: String?
     ) -> ComputerUpdateAttention? {
         guard let registration else { return nil }

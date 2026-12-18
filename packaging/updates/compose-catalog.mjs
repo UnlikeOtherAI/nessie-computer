@@ -10,6 +10,7 @@ const RELEASES = 'https://github.com/UnlikeOtherAI/nessie-executor/releases/down
 const packagesFor = version => [
   { name: `NessieExecutor_${version}_x64.msi`, target: 'windows-x64-msi' },
   { name: `NessieExecutor_${version}_arm64.dmg`, target: 'darwin-arm64-dmg' },
+  { name: `NessieExecutor_${version}_x64.dmg`, target: 'darwin-x64-dmg', optional: true },
   { name: `nessie-executor_${version}_amd64.deb`, target: 'linux-x64-deb', signature: true },
   { name: `nessie-executor_${version}_x86_64.rpm`, target: 'linux-x64-rpm', signature: true },
 ]
@@ -42,7 +43,7 @@ export async function composeManifest({ directory, channel, sequence, version, s
   for (const entry of packagesFor(version)) {
     const assets = targets[entry.target]
     if (!assets) {
-      if (channel === 'stable') throw new Error(`Stable releases require ${entry.target}.`)
+      if (channel === 'stable' && !entry.optional) throw new Error(`Stable releases require ${entry.target}.`)
       continue
     }
     const names = new Set(assets.map(asset => asset.name))

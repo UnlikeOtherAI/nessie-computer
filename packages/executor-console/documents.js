@@ -452,9 +452,10 @@
   byId('documents-reload').onclick = () => nc.attempt(load)
 
   // The tab reads its state when it comes into view, when its team changes, and every five seconds while open.
-  const refresh = () => { if (shown()) { render(); void load() } }
+  const refresh = () => { if (nc.visible() && shown()) { render(); void load() } }
   nc.view.onChange(refresh)
   nc.team.onChange(refresh)
+  nc.onVisible(refresh)
   document.addEventListener('DOMContentLoaded', refresh)
-  setInterval(() => { if (shown() && loading === null) void load() }, 5000)
+  setInterval(() => { if (nc.visible() && shown() && loading === null) void load() }, 5000)
 })()

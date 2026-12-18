@@ -115,17 +115,42 @@ Discovery (`src/local-app-discovery.ts`) finds:
 
 1. UnlikeOtherAI's Kelpie, as `kelpie mcp`, when `kelpie` is on PATH (on
    Windows also as npm's `kelpie.cmd`).
-2. The user-scope stdio servers in Claude Code's `~/.claude.json`
+2. The built-in [T3 Code adapter](t3-code-mcp.md), launched with
+   `serve-t3-code-mcp` when the `t3` launcher is available.
+3. The user-scope stdio servers in Claude Code's `~/.claude.json`
    (`$CLAUDE_CONFIG_DIR/.claude.json` when set). A repository's `.mcp.json`
    and per-project entries belong to that repository, not to the person.
-3. The stdio servers in Codex's `~/.codex/config.toml` (`$CODEX_HOME` when
+4. The stdio servers in Codex's `~/.codex/config.toml` (`$CODEX_HOME` when
    set), except `enabled = false` ones.
 
-T3 Code keeps no MCP server list of its own; its agents are Claude Code and
-Codex and read the two files above. Remote (`url`, `http`, `sse`) servers are
+T3 Code's linked computers share the local `t3-code` entry.
+
+The T3 session list and T3 Connect discovery (`src/t3-connect-heartbeat.ts`)
+need T3 Code as a local app: under `installed` unless `t3-code` (or `t3`) is in
+`disabled`, and under `listed` only while the owner named `t3-code` or `t3`.
+Removing it stops both at once. The command rules must also allow
+`t3 thread list --json` and `t3 status --json`. On Windows the T3 server must
+run under the owner's account. It may run elevated, as it does from a scheduled
+task with an S4U logon for an administrator account. Windows hides the owner of
+such a process from an ordinary one, just as it hides the owner of another
+person's process. The computer then requires three things instead:
+
+- T3's `userdata` folder is inside the owner's profile, as it is by default.
+- Only the owner, the administrators or Windows itself can change that folder,
+  its parent and T3's files.
+- The process was created before the `startedAt` in `server-runtime.json`, so it
+  has held its id since T3 wrote that file. A `startedAt` in the future doesn't
+  count.
+
+Otherwise the server is skipped.
+
+Remote (`url`, `http`, `sse`) servers are
 not local apps. A name is fitted to the server grammar (`node_repl` becomes
 `node-repl`) or the server is left out; the first source to claim a name keeps
-it, and none may take `coding-sessions`. A program found on PATH is stored as
+it, and none may take `coding-sessions`. On macOS, local app discovery checks
+the owner's executable `~/.t3/bin/t3` if PATH doesn't contain `t3`. This lookup
+applies only to that command and leaves the team's access policy unchanged.
+A program found during discovery is stored as
 its absolute path; one found nowhere is listed as not installed and never
 started. On Windows a Store app's execution alias under `WindowsApps` counts as
 installed, because CreateProcess starts it although `stat` cannot open it. At most eight servers fit a descriptor; owner entries come first and

@@ -1,4 +1,3 @@
-import ServiceManagement
 import XCTest
 
 /// The helper registered by an older app keeps running until it restarts.
@@ -21,8 +20,8 @@ final class ComputerUpdateRecoveryTests: XCTestCase {
     }
 
     private func attention(
-        _ registration: SMAppService.Status?, failures: Int = 0, reregistered: Bool = false, factoryReady: Bool = true,
-        refused: String? = nil
+        _ registration: HelperRegistrationStatus?, failures: Int = 0, reregistered: Bool = false,
+        factoryReady: Bool = true, refused: String? = nil
     ) -> ComputerUpdateAttention? {
         ComputerUpdateRecovery.attention(
             registration: registration, factoryReady: factoryReady, failures: failures, reregistered: reregistered,
@@ -52,7 +51,7 @@ final class ComputerUpdateRecoveryTests: XCTestCase {
     /// Every SMAppService status, with and without a refused `register()`.
     func testARefusedRegistrationAsksToTryAgainOnlyWhileNothingIsRegistered() {
         let reason = "Operation not permitted"
-        for status in [SMAppService.Status.notRegistered, .notFound] {
+        for status in [HelperRegistrationStatus.notRegistered, .notFound] {
             XCTAssertEqual(attention(status, refused: reason), .registrationFailed(reason: reason))
             XCTAssertEqual(attention(status, failures: 4, reregistered: true, refused: reason),
                            .registrationFailed(reason: reason))

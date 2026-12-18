@@ -1,6 +1,27 @@
 import Foundation
 import ServiceManagement
 
+/// Platform-neutral helper registration status so Core and tests build on macOS 12 Monterey.
+public enum HelperRegistrationStatus: Equatable, Sendable {
+    case notRegistered
+    case enabled
+    case requiresApproval
+    case notFound
+}
+
+@available(macOS 13.0, *)
+public extension HelperRegistrationStatus {
+    init(_ status: SMAppService.Status) {
+        switch status {
+        case .notRegistered: self = .notRegistered
+        case .enabled: self = .enabled
+        case .requiresApproval: self = .requiresApproval
+        case .notFound: self = .notFound
+        @unknown default: self = .notRegistered
+        }
+    }
+}
+
 /// What this app's own `register()` calls did for one app version: how many of
 /// its automatic ones macOS refused in a row, when the last one was made, and
 /// why macOS last refused, in macOS's own words.
@@ -73,7 +94,7 @@ public enum ComputerUpdateRegistration {
     /// permitted" (smd: "Job is not allowed to bootstrap"), which is what left
     /// 1.0.19 with no helper. `false` when it never settled within `polls`.
     public static func settle(
-        polls: Int = 40, status: () -> SMAppService.Status, pause: () async -> Void
+        polls: Int = 40, status: () -> HelperRegistrationStatus, pause: () async -> Void
     ) async -> Bool {
         for poll in 0...polls {
             if status() != .enabled { return true }
@@ -88,7 +109,7 @@ public enum ComputerUpdateRegistration {
     /// owner's Try again registers at once; otherwise the app waits out
     /// `retryDelay` after each refusal and then registers again, forever.
     public static func shouldRegister(
-        status: SMAppService.Status, requested: Bool, record: ComputerUpdateRegistrationRecord, now: Date
+        status: HelperRegistrationStatus, requested: Bool, record: ComputerUpdateRegistrationRecord, now: Date
     ) -> Bool {
         guard status == .notRegistered || status == .notFound else { return false }
         guard !requested, record.attempts > 0, let last = record.lastAttempt else { return true }
@@ -98,7 +119,7 @@ public enum ComputerUpdateRegistration {
     /// Kept after one `register()`. Approval and success clear an old refusal; a
     /// call that returns while macOS still has no registration is a refusal too.
     public static func failure(
-        after error: Error?, status: SMAppService.Status, fallback: String
+        after error: Error?, status: HelperRegistrationStatus, fallback: String
     ) -> String? {
         if status == .enabled || status == .requiresApproval { return nil }
         guard let error else { return fallback }

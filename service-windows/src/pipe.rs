@@ -122,7 +122,18 @@ fn serve_connection(handle: HANDLE, root: &Path, control: &Control, scope: Scope
                 // Windows can impersonate only after it has received a client
                 // message. Reading the line first makes this identity an
                 // authenticated fact rather than a best-effort pre-read.
-                let client = connected_client_identity(handle);
+                let client = match connected_client_identity(handle) {
+                    Ok(client) => client,
+                    Err(crate::security::ReversionFailed(os_code)) => {
+                        crate::fault("pipe_impersonate", "revert_to_self_failed", Some(os_code as i32));
+                        log_line(
+                            &root,
+                            &format!("RevertToSelf failed ({os_code}); aborting service process to prevent privilege confusion."),
+                        );
+                        nessie_executor_telemetry::flush();
+                        std::process::abort();
+                    }
+                };
                 Some(match parse_request(line.trim_end_matches(['\r', '\n'])) {
                     Ok(command) if !scope.allows(&command) => {
                         Response::error("This channel accepts runtime admission only.")

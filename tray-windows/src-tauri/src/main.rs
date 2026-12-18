@@ -71,21 +71,15 @@ use state::{tray_state, ServiceView};
 const COMPONENT: nessie_executor_telemetry::Component =
     nessie_executor_telemetry::Component::WindowsTray;
 
-fn fault(stage: &'static str, code: &'static str, os_code: Option<i32>) {
+pub(crate) fn fault(stage: &'static str, code: &'static str, os_code: Option<i32>) {
     nessie_executor_telemetry::capture_fault(COMPONENT, stage, code, os_code);
 }
 
-fn tray_update<T>(stage: &'static str, outcome: tauri::Result<T>) -> Option<T> {
-    outcome.map_err(|_| fault(stage, "tray_update_failed", None)).ok()
-}
-
-fn dispatch<T>(stage: &'static str, outcome: tauri::Result<T>) {
+pub(crate) fn dispatch<T>(stage: &'static str, outcome: tauri::Result<T>) {
     if outcome.is_err() {
         fault(stage, "tray_dispatch_failed", None);
     }
 }
-
-static QUITTING: AtomicBool = AtomicBool::new(false);
 
 const TRAY_ID: &str = "nessie-executor";
 
@@ -107,16 +101,40 @@ fn overview(view: &ServiceView) -> overview::Overview {
     overview::build(view, sync_status::current().as_ref(), words::words(), words::locale())
 }
 
+/// The tray icon and tooltip last sent to Windows, so idle polls do not decode
+/// the PNG or call Shell_NotifyIconW every three seconds when nothing changed.
+struct LastTray {
+    state: Option<state::TrayState>,
+    tooltip: Option<String>,
+}
+static LAST_TRAY: Mutex<LastTray> = Mutex::new(LastTray { state: None, tooltip: None });
+
 fn apply(app: &AppHandle, view: &ServiceView) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
     let overview = overview(view);
-    if let Ok(icon) = Image::from_bytes(tray_state(view, overview.needs_you.is_some()).icon_bytes()) {
-        let _ = tray.set_icon(Some(icon));
+    let next_state = tray_state(view, overview.needs_you.is_some());
+    let next_tooltip = overview.tooltip();
+    let (icon_changed, tooltip_changed) = LAST_TRAY
+        .lock()
+        .map(|last| (last.state != Some(next_state), last.tooltip.as_deref() != Some(next_tooltip.as_str())))
+        .unwrap_or((true, true));
+    if icon_changed {
+        if let Ok(icon) = Image::from_bytes(next_state.icon_bytes()) {
+            if tray.set_icon(Some(icon)).is_ok() {
+                if let Ok(mut last) = LAST_TRAY.lock() {
+                    last.state = Some(next_state);
+                }
+            }
+        }
     }
-    // The tooltip follows every poll; it is safe to change while the menu is open.
-    let _ = tray.set_tooltip(Some(overview.tooltip()));
+    // The tooltip follows every change; it is safe to change while the menu is open.
+    if tooltip_changed && tray.set_tooltip(Some(next_tooltip.clone())).is_ok() {
+        if let Ok(mut last) = LAST_TRAY.lock() {
+            last.tooltip = Some(next_tooltip);
+        }
+    }
     if menu_guard::should_rebuild(&overview) {
         if let Ok(menu) = menu::build(app, &overview, words::words()) {
             if tray.set_menu(Some(menu)).is_ok() {
@@ -169,13 +187,6 @@ fn refresh_on_hover(app: &AppHandle) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || apply(&handle, &view));
     });
-    if !QUITTING.load(Ordering::SeqCst) { dispatch("tray_refresh", outcome); }
-}
-
-fn refresh_now(app: &AppHandle) {
-    if QUITTING.load(Ordering::SeqCst) { return; }
-    let app = app.clone();
-    std::thread::spawn(move || refresh(&app));
 }
 
 fn open_section(app: &AppHandle, section: Option<ConsoleSection>, target: ConsoleTarget) {
@@ -304,7 +315,7 @@ fn main() {
             if companion_attestation::run(executor_id).is_err() {
                 std::process::exit(1);
             }
-            return std::process::ExitCode::SUCCESS;
+            return;
         }
     }
     if let Some(code) = grant::helper_exit(&arguments) {
@@ -329,6 +340,7 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                let _ = window.emit("tray://visibility", false);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -365,6 +377,7 @@ fn main() {
             commands::executor_open_nessie,
             commands::executor_pairing_backends,
             commands::executor_view,
+            commands::executor_window_visible,
             owner_commands::executor_set_paused,
             owner_commands::executor_apply_remedy,
             owner_commands::executor_program_requests,

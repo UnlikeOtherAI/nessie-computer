@@ -26,6 +26,8 @@ mod macos_app_keeper;
 mod macos_applications;
 #[cfg(target_os = "macos")]
 mod macos_idle;
+#[cfg(windows)]
+mod windows_idle;
 #[cfg(target_os = "macos")]
 mod macos_bundle;
 #[cfg(target_os = "macos")]

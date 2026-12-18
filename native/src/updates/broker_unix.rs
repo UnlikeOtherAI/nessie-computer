@@ -128,7 +128,15 @@ pub(super) fn worker() -> Result<(), String> {
     let store = Store::new(host::root().map_err(str::to_owned)?);
     let _runner = store.runner().map_err(str::to_owned)?;
     if !store.installation_enabled().map_err(str::to_owned)? { return Ok(()); }
-    store.mutate_journal(|journal| { journal.check_requested_at = Some(now()); Ok(()) }).map_err(str::to_owned)?;
+    let started_at = now();
+    store.mutate_journal(|journal| {
+        if journal.check_failures == 0
+            && journal.last_check_attempt_at.saturating_add(60_000) <= started_at
+        {
+            journal.check_requested_at = Some(started_at);
+        }
+        Ok(())
+    }).map_err(str::to_owned)?;
     let network = Network::default();
     let installer = Host;
     let coordinator = Coordinator { store: &store, network: &network, installer: &installer };
@@ -159,7 +167,8 @@ pub(super) fn worker() -> Result<(), String> {
         }
         coordinator.tick(now()).map_err(str::to_owned)?;
         if store.journal().map_err(str::to_owned)?.pending.is_none()
-            && installer.installed().map_err(str::to_owned)?.source_commit != env!("NESSIE_EXECUTOR_SOURCE_COMMIT") {
+            && installer.installed().map_err(str::to_owned)?.source_commit != env!("NESSIE_EXECUTOR_SOURCE_COMMIT")
+            && std::env::current_exe().ok().as_deref() != unix_runtime::worker_image().ok().as_deref() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(3));

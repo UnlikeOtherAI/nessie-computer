@@ -8,11 +8,13 @@
 //! every three-second poll. Nothing is cached beyond the last answer.
 
 use std::{
+    fs, io,
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Deserialize;
@@ -141,31 +143,113 @@ pub fn most_demanding(lines: impl IntoIterator<Item = (String, SyncLine)>) -> Op
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp(u64, u128, u128);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TeamSyncInputs {
+    executor_id: String,
+    config: Option<FileStamp>,
+    status: Option<FileStamp>,
+    conflicts: Option<FileStamp>,
+}
+
+fn stamp_of(path: &Path) -> io::Result<Option<FileStamp>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let nanos = |time: io::Result<SystemTime>| {
+                time.ok()
+                    .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |duration| duration.as_nanos())
+            };
+            Ok(Some(FileStamp(meta.len(), nanos(meta.modified()), nanos(meta.created()))))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn observe_inputs(view: &ServiceView) -> Option<Vec<TeamSyncInputs>> {
+    let ServiceView::Reachable { executors } = view else {
+        return Some(Vec::new());
+    };
+    let mut inputs = Vec::new();
+    for executor in executors {
+        if !crate::user_connections::owns(&executor.executor_id) {
+            continue;
+        }
+        let dir = crate::user_connections::directory(&executor.executor_id).ok()?.join("folder-sync");
+        inputs.push(TeamSyncInputs {
+            executor_id: executor.executor_id.clone(),
+            config: stamp_of(&dir.join("config.json")).ok()?,
+            status: stamp_of(&dir.join("status.json")).ok()?,
+            conflicts: stamp_of(&dir.join("conflicts.json")).ok()?,
+        });
+    }
+    Some(inputs)
+}
+
+/// Even if file metadata appears unchanged, reconcile active sync teams at least
+/// this often; teams with no `config.json` have sync off and need no CLI spawns.
+const IDLE_RECHECK: Duration = Duration::from_secs(300);
+
 struct Cache {
     overview: Option<SyncOverview>,
     read_at: Option<Instant>,
+    inputs: Option<Vec<TeamSyncInputs>>,
 }
 
-static CACHE: Mutex<Cache> = Mutex::new(Cache { overview: None, read_at: None });
+static CACHE: Mutex<Cache> = Mutex::new(Cache { overview: None, read_at: None, inputs: None });
 static READING: AtomicBool = AtomicBool::new(false);
 
 pub fn current() -> Option<SyncOverview> {
     CACHE.lock().ok().and_then(|cache| cache.overview.clone())
 }
 
+fn should_refresh(cache: &Cache, observed: Option<&[TeamSyncInputs]>, max_age: Duration) -> bool {
+    let Some(read_at) = cache.read_at else {
+        return true;
+    };
+    if read_at.elapsed() < max_age {
+        return false;
+    }
+    let (Some(previous), Some(current)) = (cache.inputs.as_deref(), observed) else {
+        return true;
+    };
+    if previous != current {
+        return true;
+    }
+    // No owned team has folder sync configured: avoid spawning Node/CLI every
+    // 30 s just to confirm sync is still off.
+    let any_configured = current.iter().any(|team| team.config.is_some());
+    any_configured && read_at.elapsed() >= IDLE_RECHECK
+}
+
 /// Reads every owned team's sync status when the last read is older than
-/// `max_age`, one read at a time. Returns whether it read.
+/// `max_age` and its underlying files changed (or a periodic fallback is due),
+/// one read at a time. Returns whether it read.
 pub fn refresh_if_older(view: &ServiceView, max_age: Duration) -> bool {
+    let observed = observe_inputs(view);
     let due = CACHE
         .lock()
-        .is_ok_and(|cache| cache.read_at.is_none_or(|read_at| read_at.elapsed() >= max_age));
+        .is_ok_and(|cache| should_refresh(&cache, observed.as_deref(), max_age));
     if !due || READING.swap(true, Ordering::AcqRel) {
         return false;
     }
-    let overview = read(view);
+    let overview = if observed.as_ref().is_some_and(|teams| teams.is_empty()) {
+        None
+    } else if observed.as_ref().is_some_and(|teams| teams.iter().all(|team| team.config.is_none())) {
+        // Every owned team lacks `folder-sync/config.json`, so sync is Off for all of them.
+        observed.as_ref().and_then(|teams| {
+            most_demanding(teams.iter().map(|team| (team.executor_id.clone(), SyncLine::Off)))
+        })
+    } else {
+        read(view)
+    };
     if let Ok(mut cache) = CACHE.lock() {
         cache.overview = overview;
         cache.read_at = Some(Instant::now());
+        cache.inputs = observed;
     }
     READING.store(false, Ordering::Release);
     true
@@ -241,5 +325,41 @@ mod tests {
         assert_eq!(teams(&[SyncLine::Off, SyncLine::Paused, SyncLine::UpToDate]).unwrap().executor_id, "team-2");
         assert_eq!(teams(&[SyncLine::UpToDate, SyncLine::Syncing(3)]).unwrap().line, SyncLine::Syncing(3));
         assert_eq!(teams(&[SyncLine::Off, SyncLine::Off]).unwrap().executor_id, "team-0");
+    }
+
+    #[test]
+    fn unchanged_unconfigured_teams_do_not_retrigger_cli_reads() {
+        use super::{should_refresh, Cache, FileStamp, TeamSyncInputs, IDLE_RECHECK};
+        use std::time::{Duration, Instant};
+
+        let unconfigured = vec![TeamSyncInputs {
+            executor_id: "team-1".into(),
+            config: None,
+            status: Some(FileStamp(10, 1, 1)),
+            conflicts: None,
+        }];
+        let cache = Cache {
+            overview: Some(SyncOverview { executor_id: "team-1".into(), line: SyncLine::Off }),
+            read_at: Some(Instant::now() - Duration::from_secs(600)),
+            inputs: Some(unconfigured.clone()),
+        };
+        assert!(!should_refresh(&cache, Some(&unconfigured), Duration::from_secs(30)));
+
+        let mut configured = unconfigured.clone();
+        configured[0].config = Some(FileStamp(42, 2, 2));
+        assert!(should_refresh(&cache, Some(&configured), Duration::from_secs(30)));
+
+        let recent_configured = Cache {
+            overview: None,
+            read_at: Some(Instant::now() - Duration::from_secs(45)),
+            inputs: Some(configured.clone()),
+        };
+        assert!(!should_refresh(&recent_configured, Some(&configured), Duration::from_secs(30)));
+        let stale_configured = Cache {
+            overview: None,
+            read_at: Some(Instant::now() - IDLE_RECHECK - Duration::from_secs(1)),
+            inputs: Some(configured.clone()),
+        };
+        assert!(should_refresh(&stale_configured, Some(&configured), Duration::from_secs(30)));
     }
 }

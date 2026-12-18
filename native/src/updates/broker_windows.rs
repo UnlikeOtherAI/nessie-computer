@@ -179,34 +179,58 @@ fn accept_state(pipe: HANDLE) -> Result<Accept, String> {
     }
 }
 
+const WORKER_CHECK_MIN: Duration = Duration::from_secs(3);
+const WORKER_CHECK_MAX: Duration = Duration::from_secs(60);
+const WORKER_HEALTHY_RUN: Duration = Duration::from_secs(60);
+
+fn next_worker_delay(current: Duration, ran_for: Option<Duration>) -> Duration {
+    if ran_for.is_some_and(|elapsed| elapsed >= WORKER_HEALTHY_RUN) {
+        WORKER_CHECK_MIN
+    } else {
+        current.saturating_mul(2).min(WORKER_CHECK_MAX)
+    }
+}
+
+fn check_worker(
+    worker: &mut Option<(Child, Instant)>,
+    delay: &mut Duration,
+    next_check: &mut Instant,
+) {
+    let now_instant = Instant::now();
+    if now_instant < *next_check {
+        return;
+    }
+    let exited = match worker.as_mut() {
+        None => Some(None),
+        Some((child, started)) => child.try_wait().ok().flatten().map(|_| Some(started.elapsed())),
+    };
+    if let Some(ran_for) = exited {
+        *worker = spawn_worker().ok().map(|child| (child, now_instant));
+        *delay = if worker.is_some() && ran_for.is_none() {
+            WORKER_CHECK_MIN
+        } else {
+            next_worker_delay(*delay, ran_for)
+        };
+    }
+    *next_check = now_instant + *delay;
+}
+
 fn serve(stopped: Arc<AtomicBool>) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
     let active = Arc::new(AtomicUsize::new(0));
-    let mut worker: Option<Child> = None;
+    let mut worker: Option<(Child, Instant)> = None;
+    let mut worker_delay = WORKER_CHECK_MIN;
+    let mut next_worker_check = Instant::now();
     let mut first = true;
     'accept: while !stopped.load(Ordering::Acquire) {
-        if worker
-            .as_mut()
-            .is_none_or(|child| child.try_wait().ok().flatten().is_some())
-        {
-            worker = spawn_worker().ok();
-        }
+        check_worker(&mut worker, &mut worker_delay, &mut next_worker_check);
         let file = instance(first)?;
         first = false;
-        let mut next_worker_check = Instant::now() + Duration::from_secs(3);
         loop {
             if stopped.load(Ordering::Acquire) {
                 return Ok(());
             }
-            if Instant::now() >= next_worker_check {
-                if worker
-                    .as_mut()
-                    .is_none_or(|child| child.try_wait().ok().flatten().is_some())
-                {
-                    worker = spawn_worker().ok();
-                }
-                next_worker_check = Instant::now() + Duration::from_secs(3);
-            }
+            check_worker(&mut worker, &mut worker_delay, &mut next_worker_check);
             // Keep the pipe available while active inspections finish.
             if active.load(Ordering::Acquire) >= 16 {
                 std::thread::sleep(Duration::from_millis(50));
@@ -349,9 +373,16 @@ pub fn worker() -> Result<(), String> {
     let store = Store::new(host::root().map_err(str::to_owned)?);
     let _runner = store.runner().map_err(str::to_owned)?;
     if !store.installation_enabled().map_err(str::to_owned)? { return Ok(()); }
+    let started_at = now();
     store
         .mutate_journal(|journal| {
-            journal.check_requested_at = Some(now());
+            // A fresh worker requests one check after healthy operation, but never
+            // overrides failure backoff when recent catalogue checks are failing.
+            if journal.check_failures == 0
+                && journal.last_check_attempt_at.saturating_add(60_000) <= started_at
+            {
+                journal.check_requested_at = Some(started_at);
+            }
             Ok(())
         })
         .map_err(str::to_owned)?;
@@ -362,12 +393,19 @@ pub fn worker() -> Result<(), String> {
         network: &network,
         installer: &installer,
     };
+    let mut idle = crate::updates::windows_idle::Poll::default();
     loop {
         if !store.installation_enabled().map_err(str::to_owned)? { return Ok(()); }
-        coordinator.tick(now()).map_err(str::to_owned)?;
+        let current = now();
+        if !crate::updates::windows_idle::worker_due(&mut idle, &store, current).map_err(str::to_owned)? {
+            std::thread::sleep(Duration::from_secs(3));
+            continue;
+        }
+        coordinator.tick(current).map_err(str::to_owned)?;
         if store.journal().map_err(str::to_owned)?.pending.is_none()
             && installer.installed().map_err(str::to_owned)?.source_commit
                 != env!("NESSIE_EXECUTOR_SOURCE_COMMIT")
+            && std::env::current_exe().ok().as_deref() != host::worker_image().ok().as_deref()
         {
             return Ok(());
         }

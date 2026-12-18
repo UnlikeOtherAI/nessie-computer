@@ -185,3 +185,26 @@ for (const operation of ['heartbeat', 'reconnect'] as const) {
     assert.equal(calls, 2, 'a stopped supervisor starts nothing')
   })
 }
+
+test('repeated non-429 heartbeat rejections back off instead of reclaiming on every heartbeat', async () => {
+  const state = { executorId: 'executor-1' } as never
+  let connects = 0
+  const live = session(async () => { throw new LocalInferenceApiError('LOCAL_HOST_CONFLICT', 409) })
+  const connect = async () => {
+    connects += 1
+    return { session: live.session, state }
+  }
+  const local = await startExecutorLocalInferenceSupervisor('state-dir', state, connect as never, noCliEngines)
+  assert.equal(connects, 1)
+  // First refusal disconnects and lets the next heartbeat try once more.
+  await local.supervisor.heartbeat()
+  assert.equal(live.stops(), 1)
+  await local.supervisor.heartbeat()
+  assert.equal(connects, 2)
+  assert.equal(live.stops(), 2)
+  // Second consecutive refusal enters backoff so immediate follow-up heartbeats do not reclaim.
+  await local.supervisor.heartbeat()
+  await local.supervisor.heartbeat()
+  assert.equal(connects, 2)
+  await local.supervisor.stop()
+})

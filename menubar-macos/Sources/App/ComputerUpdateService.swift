@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OSLog
 import ServiceManagement
@@ -46,13 +47,31 @@ enum ComputerUpdateService {
         set { ComputerRuntimeGate.holds.update = newValue }
     }
 
-    static var enabled: Bool { supported && SMAppService.daemon(plistName: plist).status == .enabled }
+    static var enabled: Bool {
+        guard supported else { return false }
+        if #available(macOS 13.0, *) {
+            return SMAppService.daemon(plistName: plist).status == .enabled
+        }
+        return factoryReady
+    }
 
-    /// The helper's registration, `nil` where this app manages none.
-    static var registration: SMAppService.Status? { supported ? SMAppService.daemon(plistName: plist).status : nil }
+    /// The helper's registration, `nil` where this app manages none (including macOS 12 Monterey).
+    static var registration: HelperRegistrationStatus? {
+        guard supported else { return nil }
+        if #available(macOS 13.0, *) {
+            return HelperRegistrationStatus(SMAppService.daemon(plistName: plist).status)
+        }
+        return nil
+    }
 
     /// Only the owner can let macOS run the helper, in Login Items.
-    static func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+    static func openLoginItems() {
+        if #available(macOS 13.0, *) {
+            SMAppService.openSystemSettingsLoginItems()
+        } else if let url = URL(string: "x-apple.systempreferences:com.apple.preferences.users") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     /// Approved and past first setup. Before the factory exists, the helper is
     /// still setting up, which has its own message; that is never "stuck".
@@ -87,10 +106,11 @@ enum ComputerUpdateService {
     /// the window and the menu, and logged.
     @MainActor
     static func prepare(requested: Bool = false) {
-        guard supported else { return }
+        guard supported, #available(macOS 13.0, *) else { return }
         let service = SMAppService.daemon(plistName: plist)
         if ComputerUpdateRegistration.shouldRegister(
-            status: service.status, requested: requested, record: registrationRecord, now: Date()
+            status: HelperRegistrationStatus(service.status), requested: requested,
+            record: registrationRecord, now: Date()
         ) {
             register(service, automatic: !requested)
             logger.info("Background helper status: \(service.status.rawValue)")
@@ -108,7 +128,7 @@ enum ComputerUpdateService {
     /// no helper; the refusal is kept, and `prepare` registers again.
     @MainActor
     static func restart(requested: Bool) async {
-        guard supported else { return }
+        guard supported, #available(macOS 13.0, *) else { return }
         let service = SMAppService.daemon(plistName: plist)
         if service.status == .enabled {
             do { try await service.unregister() } catch {
@@ -117,7 +137,8 @@ enum ComputerUpdateService {
                 return
             }
             let settled = await ComputerUpdateRegistration.settle(
-                status: { service.status }, pause: { try? await Task.sleep(nanoseconds: 250_000_000) }
+                status: { HelperRegistrationStatus(service.status) },
+                pause: { try? await Task.sleep(nanoseconds: 250_000_000) }
             )
             if !settled { logger.error("Background helper still registered ten seconds after unregister") }
         }
@@ -129,6 +150,7 @@ enum ComputerUpdateService {
     /// An automatic restart, recorded so the next one waits longer.
     @MainActor
     static func restartAutomatically(for version: String) async {
+        guard #available(macOS 13.0, *) else { return }
         let record = ComputerUpdateRestartRecord(
             stored: UserDefaults.standard.dictionary(forKey: restartsKey), version: version
         )
@@ -139,6 +161,7 @@ enum ComputerUpdateService {
     /// One `register()`. macOS may report launch denial after registering a
     /// daemon that still awaits approval; its status is the recovery door then.
     /// Any other refusal is never swallowed: it is logged and kept.
+    @available(macOS 13.0, *)
     @MainActor
     private static func register(_ service: SMAppService, automatic: Bool) {
         var refusal: Error?
@@ -146,7 +169,8 @@ enum ComputerUpdateService {
         let record = ComputerUpdateRegistration.recorded(
             registrationRecord, automatic: automatic,
             failure: ComputerUpdateRegistration.failure(
-                after: refusal, status: service.status, fallback: Word.updatesRegistrationRefused.text
+                after: refusal, status: HelperRegistrationStatus(service.status),
+                fallback: Word.updatesRegistrationRefused.text
             ),
             at: Date()
         )
@@ -187,10 +211,15 @@ enum ComputerUpdateService {
     /// In particular, the bundled version cannot stand in for an installed one.
     static func unavailableStatus() -> [String: Any]? {
         guard supported else { return nil }
-        let enabled = SMAppService.daemon(plistName: plist).status == .enabled
-        guard !enabled || !factoryReady else { return nil }
+        let serviceEnabled: Bool
+        if #available(macOS 13.0, *) {
+            serviceEnabled = SMAppService.daemon(plistName: plist).status == .enabled
+        } else {
+            serviceEnabled = factoryReady
+        }
+        guard !serviceEnabled || !factoryReady else { return nil }
         return ["format": 1, "installedVersion": "", "sourceCommit": "", "automatic": true,
                 "channel": "stable", "canInstall": false, "draining": false, "notify": false,
-                "phase": "unsupported", "code": enabled ? "update.bootstrap_required" : "update.setup_required"]
+                "phase": "unsupported", "code": serviceEnabled ? "update.bootstrap_required" : "update.setup_required"]
     }
 }

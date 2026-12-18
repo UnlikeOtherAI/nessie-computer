@@ -25,7 +25,7 @@ import { createDaemonLiveApply } from './daemon-live-apply.js'
 import { createDaemonLiveState } from './daemon-live-state.js'
 import { watchLocalFiles } from './daemon-local-watch.js'
 import { createDaemonOwnerPause } from './daemon-owner-pause.js'
-import { createT3ConnectHeartbeat } from './t3-connect-heartbeat.js'
+import { createT3ConnectHeartbeat, ownerNamedApps } from './t3-connect-heartbeat.js'
 import { createDaemonIMessage } from './imessage/imessage-daemon.js'
 import { createDaemonToolbox } from './daemon-tools.js'
 import { stopKelpieDescribes } from './kelpie-detect.js'
@@ -186,11 +186,20 @@ export const serveExecutor = async (
       },
     })
     const readSoftware = heartbeatSoftwareReader()
+    const IDLE_SOFTWARE_POLL_MS = 60_000
+    let lastSoftwareAt = 0
+    let softwareIdle = false
     const t3Connect = createT3ConnectHeartbeat(undefined, () => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const heartbeat = createNonOverlappingExecutorTask(async () => {
       let attempt = beginCodingSessionExchange(toolbox, live)
       try {
-        const software = await readSoftware()
+        const shouldReadSoftware = !softwareIdle || Date.now() - lastSoftwareAt >= IDLE_SOFTWARE_POLL_MS
+        const software = shouldReadSoftware ? await readSoftware() : undefined
+        if (software) {
+          lastSoftwareAt = Date.now()
+          softwareIdle = software.draining !== true
+            && !['checking', 'downloading', 'waiting', 'installing', 'restarting'].includes(software.phase)
+        }
         if (software?.canInstall && software.draining !== undefined) {
           drainingForUpdate = software.draining && software.installedVersion !== software.targetVersion
           await settleLocalInference()
@@ -205,13 +214,16 @@ export const serveExecutor = async (
             await attempt.accepted(allowed)
             if (attempt.current()) monitor.connected(true)
           }, folderSync.summary(), executorApi, { status: software, onRequest: async request => {
+            lastSoftwareAt = 0
+            softwareIdle = false
             await requestSoftwareUpdate(request)
           } }, monitor.current(), (request, devSupported) => {
             // The first upload carries the already sampled minute, without waiting for a new one.
             if (monitor.request(request, devSupported)) cadence.wake(['heartbeat'])
           }, pause.report(live.current.connectionEpoch), imessage.heartbeat(),
           t3Connect(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
-            live.commandRules, localMcpPolicyOf(live.current)),
+            live.commandRules, localMcpPolicyOf(live.current),
+            ownerNamedApps(live.current.mcpServers)),
         )
         if (!attempt.current()) return
         await reportConnecting(false)

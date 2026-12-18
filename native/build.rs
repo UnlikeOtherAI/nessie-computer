@@ -23,8 +23,14 @@ fn build_identity() {
         let output = Command::new("git").args(args).current_dir(&source).output().ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
-    let revision = git(&["rev-parse", "HEAD"]).filter(|value| value.len() == 40
-        && value.bytes().all(|byte| byte.is_ascii_hexdigit())).unwrap_or_else(|| "development".into());
+    println!("cargo:rerun-if-env-changed=NESSIE_EXECUTOR_SOURCE_COMMIT");
+    let valid_sha = |value: &String| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let revision = std::env::var("NESSIE_EXECUTOR_SOURCE_COMMIT")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(valid_sha)
+        .or_else(|| git(&["rev-parse", "HEAD"]).filter(valid_sha))
+        .unwrap_or_else(|| "development".into());
     println!("cargo:rustc-env=NESSIE_EXECUTOR_SOURCE_COMMIT={revision}");
     for argument in ["--git-dir", "--git-common-dir"] {
         if let Some(directory) = git(&["rev-parse", "--path-format=absolute", argument]) {

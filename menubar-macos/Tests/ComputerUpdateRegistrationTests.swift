@@ -1,4 +1,3 @@
-import ServiceManagement
 import XCTest
 
 /// 9 November, 1.0.18 and 1.0.19: the automatic restart unregistered the helper
@@ -19,7 +18,7 @@ final class ComputerUpdateRegistrationTests: XCTestCase {
     /// A refused helper is asked for again by itself, later each time, and never given up on.
     func testAMissingRegistrationIsRegisteredAgainForeverWithBackoff() {
         let fresh = ComputerUpdateRegistrationRecord(version: "1.0.20")
-        for status in [SMAppService.Status.notRegistered, .notFound] {
+        for status in [HelperRegistrationStatus.notRegistered, .notFound] {
             XCTAssertTrue(ComputerUpdateRegistration.shouldRegister(
                 status: status, requested: false, record: fresh, now: start
             ), "first setup registers at once")
@@ -43,7 +42,7 @@ final class ComputerUpdateRegistrationTests: XCTestCase {
     }
 
     func testApprovalAndEnabledServicesAreNotRegisteredAgain() {
-        for status in [SMAppService.Status.enabled, .requiresApproval] {
+        for status in [HelperRegistrationStatus.enabled, .requiresApproval] {
             for refusals in [0, 2] {
                 for requested in [false, true] {
                     XCTAssertFalse(ComputerUpdateRegistration.shouldRegister(
@@ -57,7 +56,7 @@ final class ComputerUpdateRegistrationTests: XCTestCase {
 
     func testAFailedRegisterKeepsMacOSsReasonForEveryStatus() {
         let fallback = Word.updatesRegistrationRefused.text(in: .britishEnglish)
-        for status in [SMAppService.Status.notRegistered, .notFound] {
+        for status in [HelperRegistrationStatus.notRegistered, .notFound] {
             XCTAssertEqual(ComputerUpdateRegistration.failure(after: refused, status: status, fallback: fallback),
                            "Operation not permitted")
             XCTAssertEqual(ComputerUpdateRegistration.failure(after: nil, status: status, fallback: fallback),
@@ -121,7 +120,7 @@ final class ComputerUpdateRegistrationTests: XCTestCase {
 
     /// The restart registers only once macOS stops reporting the removed helper.
     func testTheRestartWaitsUntilTheRemovedHelperIsGone() async {
-        var answers: [SMAppService.Status] = [.enabled, .enabled, .enabled, .notRegistered]
+        var answers: [HelperRegistrationStatus] = [.enabled, .enabled, .enabled, .notRegistered]
         var pauses = 0
         let settled = await ComputerUpdateRegistration.settle(
             status: { answers.removeFirst() }, pause: { pauses += 1 }

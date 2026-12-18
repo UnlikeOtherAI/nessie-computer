@@ -21,9 +21,17 @@ if source.count(target) != 1:
 gyp.write_text(source.replace(target, "'MACOSX_DEPLOYMENT_TARGET': '12.0'"))
 PY
 export MACOSX_DEPLOYMENT_TARGET=12.0
+export CC="clang -arch x86_64"
+export CXX="clang++ -arch x86_64"
+export CC_host="clang -arch x86_64"
+export CXX_host="clang++ -arch x86_64"
 ./configure --dest-cpu=x64
-make -j"$(sysctl -n hw.logicalcpu)"
+make -j"${NODE_BUILD_JOBS:-$(sysctl -n hw.logicalcpu)}"
 mkdir -p ../runtime/bin
 cp out/Release/node ../runtime/bin/node
 cp LICENSE ../runtime/LICENSE
+if otool -L ../runtime/bin/node | grep -E '/usr/local/|/opt/homebrew/'; then
+  echo "Refusing a Node binary linked against Homebrew libraries." >&2
+  exit 1
+fi
 ../runtime/bin/node -p 'process.arch + " " + process.version'

@@ -31,7 +31,7 @@ const teamSettings = async (stateDir: string, state: ExecutorLocalState) => ({
   paused: await teamPaused(stateDir),
   ...(await teamIsConnecting(stateDir) ? { connecting: true } : {}),
   pendingProgramRequests: (await listProgramRequests(stateDir)).length,
-  folderSync: await describeFolderSync(stateDir, state.executorId),
+  folderSync: await describeFolderSync(stateDir),
   existingCodingSessionsEnabled: await existingSessionsEnabled(stateDir),
   existingClaudeChannelConfiguration: existingClaudeChannelConfiguration(state, stateDir),
 })

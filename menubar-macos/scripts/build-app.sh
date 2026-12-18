@@ -16,6 +16,7 @@ set -euo pipefail
 
 configuration=Release
 output=""
+arch="$(uname -m)"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,12 +28,31 @@ while [[ $# -gt 0 ]]; do
       output="${2:?--output needs a value}"
       shift 2
       ;;
+    --arch)
+      arch="${2:?--arch needs a value}"
+      shift 2
+      ;;
     *)
-      echo "Usage: build-app.sh [--configuration Debug|Release] [--output <dir>]" >&2
+      echo "Usage: build-app.sh [--configuration Debug|Release] [--output <dir>] [--arch arm64|x86_64|x64]" >&2
       exit 2
       ;;
   esac
 done
+
+case "${arch}" in
+  arm64)
+    xcode_arch=arm64
+    node_arch=arm64
+    ;;
+  x86_64|x64)
+    xcode_arch=x86_64
+    node_arch=x64
+    ;;
+  *)
+    echo "build-app.sh: --arch must be arm64, x86_64 or x64, not ${arch}." >&2
+    exit 2
+    ;;
+esac
 
 case "$configuration" in
   Debug|Release) ;;
@@ -69,9 +89,9 @@ swiftlint lint --strict --config "${repository_directory}/.swiftlint.yml" \
 # layout. Doing it before xcodebuild means the copy phase below always has a
 # complete runtime to copy, and a failure here fails the build rather than
 # producing an app whose menu says its runtime is missing.
-echo "build-app.sh: preparing the packaged executor runtime…" >&2
+echo "build-app.sh: preparing the packaged executor runtime (${node_arch})…" >&2
 runtime_directory="${build_directory}/executor-runtime"
-node "${app_directory}/scripts/prepare-runtime.mjs" "${runtime_directory}" >&2
+node "${app_directory}/scripts/prepare-runtime.mjs" "${runtime_directory}" --arch "${node_arch}" >&2
 
 echo "build-app.sh: generating the Xcode project…" >&2
 xcodegen generate --spec "${app_directory}/project.yml" --project "${app_directory}" >&2
@@ -92,7 +112,8 @@ xcodebuild \
   -project "${app_directory}/NessieExecutorMenuBar.xcodeproj" \
   -scheme NessieExecutorMenuBar \
   -configuration "${configuration}" \
-  -destination 'platform=macOS,arch=arm64' \
+  -destination "platform=macOS,arch=${xcode_arch}" \
+  ARCHS="${xcode_arch}" ONLY_ACTIVE_ARCH=YES \
   -derivedDataPath "${derived_data}" \
   CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
   NESSIE_EXECUTOR_SENTRY_DSN="${NESSIE_EXECUTOR_SENTRY_DSN:-}" \

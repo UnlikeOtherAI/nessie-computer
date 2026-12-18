@@ -198,9 +198,13 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let mode = parse_mode(&arguments);
     let stage = match &mode {
-        Ok(Mode::RunService) => None, // The SCM boundary reports its own stage.
+        Ok(Mode::RunService | Mode::Control) => None, // The SCM boundary reports its own stage.
         Ok(Mode::JoinHypervAdministrators) => Some("join_hyperv_alias"),
         Ok(Mode::SecureStateRoot) => Some("installer_state_root"),
+        Ok(Mode::SecureUpdaterRoot) => Some("installer_updater_root"),
+        Ok(Mode::DisableUpdaterForRemoval) => Some("uninstall_updater_disable"),
+        Ok(Mode::CloseForInstall) => Some("installer_close_app"),
+        Ok(Mode::ReopenAfterInstall) => Some("installer_reopen_app"),
         Err(_) => None, // Invocation mistakes are not service faults.
     };
     let outcome = match mode {

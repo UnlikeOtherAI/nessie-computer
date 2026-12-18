@@ -18,7 +18,7 @@ import {
   type ExecutorEnrollmentRequest,
 } from '@nessie/executor-protocol'
 
-import { codingSessionsStateIsConsistent } from './coding-sessions-policy.js'
+import { codingSessionsStateIsConsistent, withBridgeInStateDirectory } from './coding-sessions-policy.js'
 import { parseLocalCommandPolicy, type LocalCommandPolicy } from './command-policy.js'
 import { parseLocalMcpPolicy, type LocalMcpPolicy } from './mcp-policy.js'
 import {
@@ -642,7 +642,11 @@ export const loadExecutorState = async (stateDir: string): Promise<ExecutorLocal
   const rest = { ...(parsed as ExecutorLocalState) } as ExecutorLocalState & { workspaceRoot?: string }
   delete rest.workspaceRoot
   if (mcpServers === undefined) delete rest.mcpServers
-  return { ...rest, ...(mcpServers === undefined ? {} : { mcpServers }), workspaceFolders }
+  return {
+    ...rest,
+    ...(mcpServers === undefined ? {} : { mcpServers: withBridgeInStateDirectory(mcpServers, stateDir) }),
+    workspaceFolders,
+  }
 }
 
 const STATE_DIRECTORY_NAME = /^[A-Za-z0-9-]{1,128}$/
