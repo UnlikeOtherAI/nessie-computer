@@ -9,20 +9,23 @@ const run = async (program: string, args: string[]) => (await promisify(execFile
   windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024, encoding: 'utf8',
 })).stdout.trim()
 
+export const windowsMetricsPortScript = (pid: number): string => [
+  "$ErrorActionPreference = 'Stop'",
+  "$ProgressPreference = 'SilentlyContinue'",
+  `if ((Get-Process -Id ${pid}).ProcessName -notin 't3','node','T3 Code','bun') { exit }`,
+  `$child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${pid} AND Name = 'cloudflared.exe'" -Property ProcessId)`,
+  'if ($child.Count -ne 1) { exit }',
+  '(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -OwningProcess $child[0].ProcessId).LocalPort',
+].join('; ')
+
 // Only inspect the managed connector child of T3's published runtime. Neither
 // command lines (which can contain a tunnel token) nor open ports on the LAN
 // are discovery inputs.
 const metricsPort = async (pid: number) => {
   if (process.platform === 'win32') {
     const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    const script = [
-      "$ErrorActionPreference = 'Stop'",
-      `if ((Get-Process -Id ${pid}).ProcessName -notin 't3','node','T3 Code','bun') { exit }`,
-      `$child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${pid} AND Name = 'cloudflared.exe'" -Property ProcessId)`,
-      'if ($child.Count -ne 1) { exit }',
-      '(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -OwningProcess $child[0].ProcessId).LocalPort',
-    ].join('; ')
-    return Number(await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script]))
+    const encoded = Buffer.from(windowsMetricsPortScript(pid), 'utf16le').toString('base64')
+    return Number(await run(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]))
   }
   if (process.platform !== 'linux' && process.platform !== 'darwin') return undefined
   const child = await run('/usr/bin/pgrep', ['-P', String(pid), '-x', 'cloudflared'])
