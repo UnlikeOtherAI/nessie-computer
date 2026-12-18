@@ -29,7 +29,8 @@ export async function openLocalT3Sessions(directory = t3DataDir()) {
   const read = async (threadId?: string): Promise<T3LocalSnapshot | 'busy' | undefined> => {
     if (!await ownedFile(file)) return undefined
     const [sample, groups, descriptor] = await Promise.all([
-      readT3SessionDatabase(file, false, threadId), supportsGroups(directory), readT3Descriptor(runtime).catch(() => undefined),
+      readT3SessionDatabase(file, false, threadId), supportsGroups(directory),
+      readT3Descriptor(runtime).catch(() => undefined),
     ])
     if (sample === 'busy' || !sample) return sample
     const live = await readT3Runtime(directory)

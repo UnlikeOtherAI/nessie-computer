@@ -26,7 +26,8 @@ export const t3OwnerIssueArgs = (directory = t3DataDir()) => [
 export const t3OwnerRevokeArgs = (directory: string, id: string) =>
   ['auth', 'session', 'revoke', ...ownerLocation(directory), '--', id]
 
-export function mayOrganizeT3(policy: LocalCommandPolicy, directory = t3DataDir(), launch?: ReturnType<typeof resolveT3CliLaunch>) {
+export function mayOrganizeT3(policy: LocalCommandPolicy, directory = t3DataDir(),
+  launch?: ReturnType<typeof resolveT3CliLaunch>) {
   const argv = (args: string[]) => [['t3', ...args], ...(launch ? [[launch.program, ...launch.prefix, ...args]] : [])]
   const rejects = (rules: LocalCommandPolicy, args: string[]) => argv(args).some((command, index) =>
     localTerminalCommandRefusal(index ? { ...rules, mode: 'all' } : rules, command))
@@ -72,7 +73,8 @@ function faultTags(value: unknown, depth = 0): string[] {
   return depth < 5 && parsed.success ? [parsed.data._tag, ...faultTags(parsed.data.cause, depth + 1)] : []
 }
 
-export function t3OwnerCommandFailure(error: z.infer<typeof fault>, payload: ReturnType<typeof t3OwnerOrganizePayload>): Outcome {
+export function t3OwnerCommandFailure(error: z.infer<typeof fault>,
+  payload: ReturnType<typeof t3OwnerOrganizePayload>): Outcome {
   if (error._tag === 'EnvironmentAuthorizationError') return 'access_too_low'
   if (error._tag !== 'OrchestrationV2DispatchCommandError'
     || error.commandId !== payload.commandId || error.commandType !== payload.type) return 'unknown'

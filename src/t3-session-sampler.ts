@@ -21,7 +21,8 @@ export const createT3SessionSampler = (wake: () => void, read = readLocalT3Sessi
     if (!active || active.until <= Date.now()) return undefined
     const { key, sample, acknowledged, organized } = active
     const extended = !legacy && active.extended
-    const snapshot = mayRead && sample ? (extended ? sample.snapshot : legacyT3LocalSnapshot(sample.snapshot)) : undefined
+    const readable = mayRead ? sample?.snapshot : undefined
+    const snapshot = readable && (extended ? readable : legacyT3LocalSnapshot(readable))
     if (!snapshot && !(extended && organized)) return undefined
     const digest = snapshot ? (extended ? sample!.digest : digestOf(snapshot)) : acknowledged ?? digestOf(null)
     return { key, digest,
