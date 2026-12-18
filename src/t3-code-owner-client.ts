@@ -64,8 +64,9 @@ export function t3OwnerOrganizePayload({ id: commandId, threadId, input, group, 
   }
 }
 
-const fault = z.object({ _tag: z.string(), commandId: z.string().optional(), commandType: z.string().optional(),
-  detail: z.string().optional(), cause: z.unknown().optional() })
+const fault = z.object({ _tag: z.string().optional(), name: z.string().optional(),
+  commandId: z.string().optional(), commandType: z.string().optional(),
+  detail: z.string().optional(), cause: z.unknown().optional() }).refine(value => Boolean(value._tag || value.name))
 const rpcExit = z.object({ _tag: z.literal('Exit'), requestId: z.literal('1'),
   exit: z.union([z.object({ _tag: z.literal('Success'), value: z.object({ sequence: z.number().int().nonnegative() }) }),
     z.object({ _tag: z.literal('Failure'), cause: z.array(z.object({ _tag: z.string(),
@@ -74,13 +75,16 @@ const rpcExit = z.object({ _tag: z.literal('Exit'), requestId: z.literal('1'),
 type Outcome = T3ThreadOrganizeError | 'applied' | { code: 'refused' | 'unknown'; reason?: string }
 function faultTags(value: unknown, depth = 0): string[] {
   const parsed = fault.safeParse(value)
-  return depth < 5 && parsed.success ? [parsed.data._tag, ...faultTags(parsed.data.cause, depth + 1)] : []
+  if (depth >= 5 || !parsed.success) return []
+  const own = [parsed.data._tag, parsed.data.name].filter((tag): tag is string => Boolean(tag))
+  return [...own, ...faultTags(parsed.data.cause, depth + 1)]
 }
 
 export function t3OwnerCommandFailure(error: z.infer<typeof fault>,
   payload: ReturnType<typeof t3OwnerOrganizePayload>): Outcome {
-  if (error._tag === 'EnvironmentAuthorizationError') return 'access_too_low'
-  if (error._tag !== 'OrchestrationV2DispatchCommandError'
+  const tag = error._tag ?? error.name
+  if (tag === 'EnvironmentAuthorizationError') return 'access_too_low'
+  if (tag !== 'OrchestrationV2DispatchCommandError'
     || error.commandId !== payload.commandId || error.commandType !== payload.type) return 'unknown'
   const tags = faultTags(error.cause)
   if (tags.includes('ProjectionStoreThreadNotFoundError')) return 'gone'

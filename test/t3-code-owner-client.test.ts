@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
 import type { T3LocalSnapshot } from '@nessie/executor-protocol'
-import { mayOrganizeT3, sendT3OwnerCommand, t3OwnerOrganizePayload,
+import { mayOrganizeT3, sendT3OwnerCommand, t3OwnerCommandFailure, t3OwnerOrganizePayload,
   t3OwnerRevokeArgs } from '../src/t3-code-owner-client.js'
 import { organizeLocalT3Thread } from '../src/t3-code-organize.js'
 
@@ -100,4 +100,17 @@ test('the owner classifies state and policy changes without depending on the ref
   const result = await organizeLocalT3Thread(group, { read: async () => reads.shift(),
     dispatch: async () => ({ code: 'refused', reason: 'Reason from T3' }) })
   assert.deepEqual(result, { ok: false, code: 'group_changed', row: changed })
+})
+
+test('owner RPC fault classification checks name in addition to _tag', () => {
+  const payload = t3OwnerOrganizePayload(command)
+  assert.equal(t3OwnerCommandFailure({ name: 'EnvironmentAuthorizationError' }, payload), 'access_too_low')
+  assert.equal(t3OwnerCommandFailure({
+    name: 'OrchestrationV2DispatchCommandError', commandId: payload.commandId, commandType: payload.type,
+    cause: { name: 'ProjectionStoreThreadNotFoundError' },
+  }, payload), 'gone')
+  assert.deepEqual(t3OwnerCommandFailure({
+    name: 'OrchestrationV2DispatchCommandError', commandId: payload.commandId, commandType: payload.type,
+    cause: { name: 'SqlError' },
+  }, payload), { code: 'unknown' })
 })
