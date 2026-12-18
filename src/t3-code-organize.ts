@@ -1,4 +1,4 @@
-import { isT3GroupAction, type T3LocalOrganizeRequest, type T3LocalSnapshot,
+import { canonicalExecutorJson, isT3GroupAction, type T3LocalOrganizeRequest, type T3LocalSnapshot,
   type T3ThreadOrganizeError, type T3ThreadOrganizeResult } from '@nessie/executor-protocol'
 import type { LocalCommandPolicy } from './command-policy.js'
 import { dispatchLocalT3Organize } from './t3-code-owner-client.js'
@@ -51,7 +51,7 @@ export async function organizeLocalT3Thread(command: T3LocalOrganizeRequest,
     const changed = refusesState(input, observed, after)
     if (changed) return { ok: false, code: changed, row: observed }
     if (isT3GroupAction(input.action)
-      && (observed.group?.id !== row.group?.id || observed.group?.name !== row.group?.name)) {
+      && canonicalExecutorJson(observed.group ?? null) !== canonicalExecutorJson(row.group ?? null)) {
       return { ok: false, code: 'group_changed', row: observed }
     }
   }

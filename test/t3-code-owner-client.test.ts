@@ -94,4 +94,10 @@ test('the owner classifies state and policy changes without depending on the ref
   assert.deepEqual(await check(snooze, { ...sample, rows: [approval] }), { ok: false, code: 'approval', row: approval })
   const archived = { ...row, archived: true }
   assert.deepEqual(await check(command, { ...sample, rows: [archived] }), { ok: false, code: 'archived', row: archived })
+  const beforeGroup = { id: 'checkout', name: 'Checkout', icon: { kind: 'monogram', text: 'A', color: 'blue' } } as const
+  const changed = { ...row, group: { ...beforeGroup, icon: { ...beforeGroup.icon, text: 'B' } } }
+  const reads = [{ ...sample, rows: [{ ...row, group: beforeGroup }] }, { ...sample, rows: [changed] }]
+  const result = await organizeLocalT3Thread(group, { read: async () => reads.shift(),
+    dispatch: async () => ({ code: 'refused', reason: 'Reason from T3' }) })
+  assert.deepEqual(result, { ok: false, code: 'group_changed', row: changed })
 })
