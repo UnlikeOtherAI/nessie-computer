@@ -130,10 +130,13 @@ need T3 Code as a local app: under `installed` unless `t3-code` (or `t3`) is in
 `disabled`, and under `listed` only while the owner named `t3-code` or `t3`.
 Removing it stops both at once. The command rules must also allow
 `t3 thread list --json` and `t3 status --json`. On Windows the T3 server must
-run under the owner's account without elevation. An unelevated computer cannot
-open an elevated process even for a limited query, so it cannot confirm the
-server's owner and neither lists its sessions nor suggests its address. A
-scheduled task with an S4U logon runs elevated for an administrator account.
+run under the owner's account. It may run elevated, as it does from a scheduled
+task with an S4U logon for an administrator account. Windows then refuses an
+ordinary process the server's owner, so the computer checks instead that the
+process was created before T3 wrote `server-runtime.json`. Only the owner or an
+administrator can write that file, and such a process has held its id since, so
+it is the one that wrote it. Without a `startedAt` in the file there is no proof
+and the server is skipped.
 Remote (`url`, `http`, `sse`) servers are
 not local apps. A name is fitted to the server grammar (`node_repl` becomes
 `node-repl`) or the server is left out; the first source to claim a name keeps

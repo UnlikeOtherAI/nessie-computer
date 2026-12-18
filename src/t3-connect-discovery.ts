@@ -4,6 +4,7 @@ import { get } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { windowsProgramList, windowsWroteRuntime, type T3Runtime } from './t3-local-source.js'
 
 const run = async (program: string, args: string[]) => (await promisify(execFile)(program, args, {
   windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024, encoding: 'utf8',
@@ -12,12 +13,16 @@ const run = async (program: string, args: string[]) => (await promisify(execFile
 // Only inspect the managed connector child of T3's published runtime. Neither
 // command lines (which can contain a tunnel token) nor open ports on the LAN
 // are discovery inputs.
-const metricsPort = async (pid: number) => {
+const metricsPort = async ({ pid, hiddenSince }: T3Runtime) => {
   if (process.platform === 'win32') {
     const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     const script = [
       "$ErrorActionPreference = 'Stop'",
-      `if ((Get-Process -Id ${pid}).ProcessName -notin 't3','node','T3 Code','bun') { exit }`,
+      `if ((Get-Process -Id ${pid}).ProcessName -notin ${windowsProgramList}) { exit }`,
+      ...(hiddenSince === undefined ? [] : [
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -Property CreationDate`,
+        windowsWroteRuntime(hiddenSince),
+      ]),
       `$child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${pid} AND Name = 'cloudflared.exe'" -Property ProcessId)`,
       'if ($child.Count -ne 1) { exit }',
       '(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -OwningProcess $child[0].ProcessId).LocalPort',
@@ -87,8 +92,17 @@ export const readT3Runtime = async (directory = t3DataDir()) => {
     || !Number.isSafeInteger(runtime.pid) || runtime.pid < 1 || runtime.pid > 0xffffffff
     || typeof runtime.port !== 'number' || !Number.isInteger(runtime.port) || runtime.port < 1 || runtime.port > 65535
     || runtime.origin !== `http://127.0.0.1:${runtime.port}`) return undefined
-  process.kill(runtime.pid, 0)
-  return { pid: runtime.pid, port: runtime.port, origin: runtime.origin }
+  const found = { pid: runtime.pid, port: runtime.port, origin: runtime.origin }
+  try {
+    process.kill(runtime.pid, 0)
+    return found
+  } catch (error) {
+    // Windows refuses to let this process signal an elevated T3, so it is running but hidden.
+    const hiddenSince = typeof runtime.startedAt === 'string' ? Date.parse(runtime.startedAt) : Number.NaN
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM'
+      || !Number.isSafeInteger(hiddenSince)) throw error
+    return { ...found, hiddenSince }
+  }
 }
 
 /** T3 Code's server-runtime.json and the two status documents read by ManagedEndpointRuntime. */
@@ -96,7 +110,7 @@ export const discoverT3Connect = async (): Promise<string | undefined> => {
   try {
     const runtime = await readT3Runtime()
     if (!runtime) return undefined
-    const port = await metricsPort(runtime.pid)
+    const port = await metricsPort(runtime)
     if (!port || !Number.isInteger(port) || port < 1 || port > 65535) return undefined
     const ready = await statusJson(port, 'ready')
     return t3ConnectHost(String(runtime.origin), ready, await statusJson(port, 'config'))

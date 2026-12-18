@@ -3,12 +3,23 @@ import { lstat, readFile, readdir, readlink, realpath } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
-type Runtime = { pid: number; port: number }
+/** `hiddenSince` is when T3 wrote its runtime file, set only when Windows hides the process from this one. */
+export type T3Runtime = { pid: number; port: number; hiddenSince?: number }
+type Runtime = T3Runtime
 const database = 'statev2.sqlite'
 // The official Windows and macOS bundles use the product name. Linux ships t3code.
 const desktopPrograms = ['T3 Code', 'T3 Code (Beta)', 'T3 Code (Nightly)']
 const cliPrograms = ['t3', 't3code', 't3-code', 'node', 'bun']
 const windowsPrograms = [...cliPrograms, ...desktopPrograms]
+export const windowsProgramList = windowsPrograms.map(name => "'" + name + "'").join(',')
+/**
+ * PowerShell that stops unless `$p` is the process that wrote the runtime file.
+ * Windows keeps the owner of an elevated process from an ordinary one, even when
+ * one person runs both. Only that person or an administrator can write the file,
+ * and a process created before it was written has held its id ever since.
+ */
+export const windowsWroteRuntime = (hiddenSince: number | undefined) => hiddenSince === undefined ? 'exit'
+  : 'if (!$p -or ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() -gt ' + hiddenSince + ') { exit }'
 const macHelpers = [' Helper', ' Helper (GPU)', ' Helper (Plugin)', ' Helper (Renderer)']
 export function isT3ServerProgram(name: string, platform: NodeJS.Platform) {
   const macPrograms = desktopPrograms.flatMap(program => [program, ...macHelpers.map(suffix => program + suffix)])
@@ -19,7 +30,8 @@ export function isT3ServerProgram(name: string, platform: NodeJS.Platform) {
 const files = ['server-runtime.json', 'environment-id', database, database + '-wal', database + '-shm']
 export type VerifyBudget = { until: number; signal: AbortSignal }
 const run = async (program: string, args: string[], budget?: VerifyBudget) => {
-  const timeout = budget ? budget.until - Date.now() : 4000
+  // Starting PowerShell and its queries takes 3 to 4 seconds on a slower Windows computer.
+  const timeout = budget ? budget.until - Date.now() : 10_000
   if (timeout <= 0) throw new Error('T3 verification deadline reached')
   return (await promisify(execFile)(program, args, {
     windowsHide: true, timeout, signal: budget?.signal, maxBuffer: 128 * 1024, encoding: 'utf8',
@@ -52,16 +64,19 @@ const ownedPaths = async (directory: string) => {
   return paths
 }
 
-export const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[], bearer: boolean, execute = run) => {
+export const windowsOwnsPorts = async (
+  { pid, port, hiddenSince }: Runtime, paths: string[], bearer: boolean, execute = run,
+) => {
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const literals = paths.map(path => "'" + path.replaceAll("'", "''") + "'").join(',')
   const script = [
     "$ErrorActionPreference = 'Stop'",
     '$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
-    'if ((Get-Process -Id ' + pid + ').ProcessName -notin '
-      + windowsPrograms.map(name => "'" + name + "'").join(',') + ') { exit }',
+    'if ((Get-Process -Id ' + pid + ').ProcessName -notin ' + windowsProgramList + ') { exit }',
     '$p = Get-CimInstance Win32_Process -Filter "ProcessId = ' + pid + '"',
-    "if ((Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid -ne $owner) { exit }",
+    '$process = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid',
+    'if ($process.ReturnValue -eq 2) { ' + windowsWroteRuntime(hiddenSince) + ' }', // 2 is access denied
+    'elseif ($process.Sid -ne $owner) { exit }',
     'foreach ($path in @(' + literals + ')) {',
     '  $acl = if ([IO.Directory]::Exists($path)) { [IO.Directory]::GetAccessControl($path) }',
     '    else { [IO.File]::GetAccessControl($path) }',

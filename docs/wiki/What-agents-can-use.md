@@ -73,8 +73,7 @@ which computers they couldn't check. They can start threads and send messages
 only on this computer. The **Show T3 sessions** switch controls your separate
 session list in Nessie. That list, and the T3 Connect address Nessie Computer
 suggests, also need **t3-code** on: switch it off, or take it off a team's list
-of apps, and both stop. On Windows, run T3 Code without administrator rights;
-Nessie Computer can't confirm who owns an elevated T3 Code and skips it.
+of apps, and both stop.
 
 Each app has a switch. Switch one off and agents stop using it; install a new
 one and it appears, switched on. The details of how an app starts stay on this

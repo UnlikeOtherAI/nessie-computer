@@ -67,9 +67,7 @@ read-only mode. It shares titles, identifiers, activity and update times with
 your private pairing. You don't need a tunnel or another sign-in. This list
 omits messages. Turning the switch off deletes the list from Nessie. On Windows,
 use a connection from the Nessie Computer tray. The Windows service runs
-under a separate account and cannot read your profile. T3 Code must also run
-without administrator rights: Nessie Computer can't confirm who owns an
-elevated T3 Code, so it shows no sessions and suggests no address for it.
+under a separate account and cannot read your profile.
 
 ## Everyday tasks
 
