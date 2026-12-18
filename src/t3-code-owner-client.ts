@@ -103,6 +103,8 @@ export async function dispatchLocalT3Organize(command: Dispatch, isCurrent: () =
     const issue = t3OwnerIssueArgs(directory)
     if (!allowed(issue)) return 'denied'
     const issued = grant.parse(await runT3Launch(launch, issue, timeout))
+    const revoke = ['auth', 'session', 'revoke', ...ownerLocation(directory), '--', issued.sessionId]
+    if (!allowed(revoke)) return 'denied'
     try {
       const live = await readT3Runtime(directory)
       if (live?.pid !== runtime.pid || live.port !== runtime.port || !isCurrent()) return 'gone'
@@ -112,8 +114,7 @@ export async function dispatchLocalT3Organize(command: Dispatch, isCurrent: () =
       socket.searchParams.set('wsTicket', reply.ticket)
       return await sendOrganize(socket, t3OwnerOrganizePayload(command), isCurrent)
     } finally {
-      const revoke = ['auth', 'session', 'revoke', ...ownerLocation(directory), '--', issued.sessionId]
-      if (allowed(revoke)) await runT3Launch(launch, revoke, timeout).catch(() => undefined)
+      await runT3Launch(launch, revoke, timeout).catch(() => undefined)
     }
   } catch { return 'offline' }
 }
