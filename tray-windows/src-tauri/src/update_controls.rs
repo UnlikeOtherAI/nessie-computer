@@ -32,11 +32,31 @@ pub async fn executor_update_control(request: LocalRequest) -> Result<serde_json
         .map_err(|_| "update.coordinator_unavailable".to_owned())?
 }
 
+const ACTIVE_POLL: std::time::Duration = std::time::Duration::from_secs(15);
+const IDLE_POLL: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn poll_interval(status: Option<&serde_json::Value>) -> std::time::Duration {
+    let Some(status) = status else {
+        return IDLE_POLL;
+    };
+    if status["draining"] == true
+        || matches!(
+            status["phase"].as_str(),
+            Some("checking" | "downloading" | "waiting" | "installing" | "restarting")
+        )
+    {
+        ACTIVE_POLL
+    } else {
+        IDLE_POLL
+    }
+}
+
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut announced = None;
         loop {
-            if let Ok(status) = call(LocalRequest::Status) {
+            let status = call(LocalRequest::Status).ok();
+            if let Some(status) = status.as_ref() {
                 #[cfg(windows)]
                 if status["draining"] == true && status["phase"] == "waiting" {
                     let answer = nessie_windows_common::update_channel::call(
@@ -60,6 +80,7 @@ pub fn start(app: AppHandle) {
                 if notify && version != announced.as_deref() {
                     announced = version.map(str::to_owned);
                     let handle = app.clone();
+                    let status = status.clone();
                     let _ = app.run_on_main_thread(move || {
                         crate::commands::show_status(&handle);
                         let _ = handle.emit_to("status", "tray://section/settings", ());
@@ -67,7 +88,24 @@ pub fn start(app: AppHandle) {
                     });
                 } else if !notify { announced = None; }
             }
-            std::thread::sleep(std::time::Duration::from_secs(15));
+            std::thread::sleep(poll_interval(status.as_ref()));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{poll_interval, ACTIVE_POLL, IDLE_POLL};
+    use serde_json::json;
+
+    #[test]
+    fn poll_interval_slows_when_updates_are_idle() {
+        assert_eq!(poll_interval(None), IDLE_POLL);
+        assert_eq!(poll_interval(Some(&json!({"phase":"idle","draining":false}))), IDLE_POLL);
+        assert_eq!(poll_interval(Some(&json!({"phase":"failed","draining":false}))), IDLE_POLL);
+        assert_eq!(poll_interval(Some(&json!({"phase":"available","draining":false}))), IDLE_POLL);
+        assert_eq!(poll_interval(Some(&json!({"phase":"downloading","draining":false}))), ACTIVE_POLL);
+        assert_eq!(poll_interval(Some(&json!({"phase":"waiting","draining":true}))), ACTIVE_POLL);
+        assert_eq!(poll_interval(Some(&json!({"phase":"idle","draining":true}))), ACTIVE_POLL);
+    }
 }

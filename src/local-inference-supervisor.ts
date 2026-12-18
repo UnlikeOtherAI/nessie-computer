@@ -57,8 +57,10 @@ export const startExecutorLocalInferenceSupervisor = async (
   // Offline state is what the person sees, this is what the operator reads.
   let lastFailure: string | null = null
   // A fresh claim spends two of the address's shared challenges; after Nessie
-  // answers 429 the next ones wait, or the loop itself keeps the bucket empty.
+  // answers 429 or rejects heartbeats repeatedly, back off instead of
+  // reclaiming and rewriting executor-state.json on every heartbeat.
   let claimNotBefore = 0
+  let consecutiveFailures = 0
   let refusedRetryMs = REFUSED_RETRY_INITIAL_MS
   let refusedTimer: NodeJS.Timeout | null = null
   const clearRefusedRetry = (): void => {
@@ -178,6 +180,8 @@ export const startExecutorLocalInferenceSupervisor = async (
           stage = 'heartbeat'
           await live.session.heartbeat()
           refusedRetryMs = REFUSED_RETRY_INITIAL_MS
+          consecutiveFailures = 0
+          claimNotBefore = 0
           if (lastFailure !== null) {
             lastFailure = null
             console.error('[nessie-executor] local inference host recovered.')
@@ -186,8 +190,15 @@ export const startExecutorLocalInferenceSupervisor = async (
           diagnose(stage, error)
           // Nessie refused the host itself: claim afresh next time. A dropped
           // socket or a busy local server is not a refusal and keeps the host.
+          // The first refusal retries at the next heartbeat; repeated consecutive
+          // refusals back off exponentially instead of rewriting state in a loop.
           if (stage === 'connect' || error instanceof LocalInferenceApiError && error.status !== undefined) {
             await disconnect()
+            consecutiveFailures += 1
+            if (consecutiveFailures >= 2) {
+              const delayMs = Math.min(15_000 * 2 ** Math.min(consecutiveFailures - 2, 5), RATE_LIMIT_BACKOFF_MS)
+              claimNotBefore = Math.max(claimNotBefore, Date.now() + delayMs)
+            }
           }
         }
       },
@@ -201,6 +212,8 @@ export const startExecutorLocalInferenceSupervisor = async (
         if (stopped) return nextState
         clearRefusedRetry()
         refusedRetryMs = REFUSED_RETRY_INITIAL_MS
+        consecutiveFailures = 0
+        claimNotBefore = 0
         let reconnected = nextState
         try {
           reconnected = await connect(nextState)

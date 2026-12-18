@@ -41,6 +41,10 @@ type Dependencies = {
 }
 
 const comparable = (state: ExecutorLocalState): string => canonicalExecutorJson(state)
+const comparablePolicy = (state: ExecutorLocalState): string => {
+  const { localInference: _localInference, ...policy } = state
+  return canonicalExecutorJson(policy)
+}
 
 export const createDaemonLiveApply = (
   stateDir: string,
@@ -106,7 +110,11 @@ export const createDaemonLiveApply = (
         // The daemon's connection is its own; a claim another process made is not adopted here.
         if (current.connectionEpoch) next.connectionEpoch = current.connectionEpoch
         else delete next.connectionEpoch
-        if (comparable(next) === comparable(current)) return
+        if (comparablePolicy(next) === comparablePolicy(current)) {
+          // Daemon-owned localInference epoch writes must not wake commands/heartbeat in a loop.
+          if (comparable(next) !== comparable(current)) live.set(next)
+          return
+        }
         live.set(next)
         changed = true
         // Folder paths, launch specs and command rules stay local; only a changed descriptor is news to Nessie.

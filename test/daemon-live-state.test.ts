@@ -141,3 +141,30 @@ test('local apps are rebuilt only when their launch specs, bridge facts or limit
     ...before, descriptor: { ...before.descriptor, limits: { ...before.descriptor.limits, maxSessions: 2 } },
   }))
 })
+
+test('localInference epoch writes alone do not report a policy change or wake heartbeats', async () => {
+  const initial: ExecutorLocalState = {
+    ...state(1),
+    localInference: {
+      connectionEpoch: '10',
+      hostId: '00000000-0000-4000-8000-000000000010',
+      organizationId: '00000000-0000-4000-8000-000000000020',
+      receiptJournalKey: 'key-1',
+    },
+  }
+  const live = createDaemonLiveState(initial)
+  const disk: ExecutorLocalState = {
+    ...initial,
+    localInference: { ...initial.localInference!, connectionEpoch: '11' },
+  }
+  let submitted = 0
+  const apply = createDaemonLiveApply('/private/state', live, {
+    api: { submitDescriptor: async () => { submitted += 1; return { reviewStatus: 'active', revision: 1 } } },
+    loadState: async () => disk,
+    saveState: async () => { throw new Error('unexpected write') },
+    log: () => undefined,
+  })
+  assert.equal(await apply.reload(), false)
+  assert.equal(live.current.localInference?.connectionEpoch, '11')
+  assert.equal(submitted, 0)
+})

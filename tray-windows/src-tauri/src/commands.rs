@@ -8,7 +8,7 @@
 //! `console_commands`, the owner's controls in `owner_commands`.
 
 use nessie_windows_common::LOGS_DIRECTORY;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -127,7 +127,13 @@ pub fn show_status<R: Runtime>(app: &AppHandle<R>) {
         let _ = window.unminimize();
         crate::dispatch("status_window_show", window.show());
         crate::dispatch("status_window_focus", window.set_focus());
+        let _ = app.emit_to("status", "tray://visibility", true);
     }
+}
+
+#[tauri::command]
+pub fn executor_window_visible(window: tauri::WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false)
 }
 
 pub async fn choose_folder<R: Runtime>(app: AppHandle<R>) -> Result<Option<String>, String> {

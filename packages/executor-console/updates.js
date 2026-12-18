@@ -108,10 +108,12 @@
   node('prompt-remind').onclick = () => load({ operation: 'remind' })
   // Escape means the same durable 24-hour reminder as its labelled button.
   node('dialog').addEventListener('cancel', (event) => { event.preventDefault(); load({ operation: 'remind' }) })
+  const visible = () => (nc.visible ? nc.visible() : !document.hidden)
   window.executorNative.listen('executor://update-available', () => load())
+  nc.onVisible?.(() => { void load() })
   window.addEventListener('DOMContentLoaded', () => {
-    load()
-    setInterval(() => load(), 15_000)
+    if (visible()) load()
+    setInterval(() => { if (visible()) load() }, 15_000)
   })
   nc.updates = {
     onStatus: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },

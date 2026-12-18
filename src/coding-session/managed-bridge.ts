@@ -320,7 +320,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
    * differently on the machine from one the owner asked for.
    */
   const closeAll = async (
-    value: unknown, meta: CodingBridgeCallMeta, commandId: string,
+    value: unknown, meta: CodingBridgeCallMeta,
   ): Promise<Record<string, unknown>> => {
     daemonOnly(meta)
     const args = argumentsFor(value, ['ownerKey', 'sessionId', 'reason'])
@@ -339,8 +339,12 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
       const paths = codingSessionPaths(stateDir, session.sessionId)
       const derived = await deriveCodingStatus(paths, await readState(paths))
       if (derived.status === 'closed') return 0
-      await writeRequest(paths, { id: `close-all-${commandId}`.slice(0, 128), kind: 'close', reason, at: new Date().toISOString() })
-      await ensureHost(paths, session.sessionId, true)
+      // Key by reason so retried heartbeats do not pile duplicate close files
+      // into inbox/ or reset the host spawn attempt budget on every tick.
+      const written = await writeRequest(paths, {
+        id: `close-all-${reason}`.slice(0, 128), kind: 'close', reason, at: new Date().toISOString(),
+      })
+      await ensureHost(paths, session.sessionId, written)
       return 1
     }))
     return { closing: closed.reduce((sum: number, count) => sum + count, 0) }
@@ -381,7 +385,7 @@ export const createCodingBridge = async (loaded: LoadedCodingSessionsConfig): Pr
         }
         const commandId = commandIdOf(meta)
         if (!reviewed && tool !== 'session_start' && !ALLOWED_UNREVIEWED.has(tool)) requireReviewedConfig()
-        if (tool === 'session_close_all') return await closeAll(args, meta, commandId)
+        if (tool === 'session_close_all') return await closeAll(args, meta)
         if (tool === 'session_list_all') return await listAll(args, meta)
         if (tool === 'session_inventory') return await listAll(args, meta, true)
         const ownerKey = owner(meta)

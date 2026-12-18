@@ -186,11 +186,20 @@ export const serveExecutor = async (
       },
     })
     const readSoftware = heartbeatSoftwareReader()
+    const IDLE_SOFTWARE_POLL_MS = 60_000
+    let lastSoftwareAt = 0
+    let softwareIdle = false
     const t3Connect = createT3ConnectHeartbeat(undefined, () => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const heartbeat = createNonOverlappingExecutorTask(async () => {
       let attempt = beginCodingSessionExchange(toolbox, live)
       try {
-        const software = await readSoftware()
+        const shouldReadSoftware = !softwareIdle || Date.now() - lastSoftwareAt >= IDLE_SOFTWARE_POLL_MS
+        const software = shouldReadSoftware ? await readSoftware() : undefined
+        if (software) {
+          lastSoftwareAt = Date.now()
+          softwareIdle = software.draining !== true
+            && !['checking', 'downloading', 'waiting', 'installing', 'restarting'].includes(software.phase)
+        }
         if (software?.canInstall && software.draining !== undefined) {
           drainingForUpdate = software.draining && software.installedVersion !== software.targetVersion
           await settleLocalInference()
@@ -205,6 +214,8 @@ export const serveExecutor = async (
             await attempt.accepted(allowed)
             if (attempt.current()) monitor.connected(true)
           }, folderSync.summary(), executorApi, { status: software, onRequest: async request => {
+            lastSoftwareAt = 0
+            softwareIdle = false
             await requestSoftwareUpdate(request)
           } }, monitor.current(), (request, devSupported) => {
             // The first upload carries the already sampled minute, without waiting for a new one.

@@ -208,7 +208,7 @@
     event.preventDefault()
     cancel(byId('pairing-stop'))
   })
-  setInterval(tick, 1000)
+  setInterval(() => { if (byId('connect-dialog').open) tick() }, 1000)
   setInterval(() => {
     // Checks continue after the code runs out here: a claim made just before expiry still completes.
     const cancelled = cancellationPending

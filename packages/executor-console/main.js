@@ -209,8 +209,25 @@
   byId('open-nessie').textContent = t('shell.openNessie')
   byId('no-team-connect').textContent = t('shell.addTeam')
 
+  // Windows starts the console window hidden and hides it on Close. Background
+  // polling pauses while hidden and catches up immediately when the window is
+  // shown. Non-Tauri hosts and test harnesses stay visible unless hidden by the OS.
+  let windowVisible = !window.__TAURI__
+  const visibilityListeners = new Set()
+  const isVisible = () => windowVisible && !document.hidden
+  const notifyVisible = () => {
+    for (const listener of visibilityListeners) listener()
+  }
+  const setWindowVisible = (next) => {
+    const before = isVisible()
+    windowVisible = Boolean(next)
+    if (isVisible() && !before) notifyVisible()
+  }
+
   Object.assign(nc, {
     byId, invoke, listen, attempt, retrying, reportError, clearError, footer, keepFocus, dialogs,
+    visible: isVisible,
+    onVisible: (listener) => { visibilityListeners.add(listener); return () => visibilityListeners.delete(listener) },
     view: {
       current: () => currentTab,
       show: showTab,
@@ -226,13 +243,16 @@
    * does not list is ignored, and the tab still opens.
    */
   const openSection = async (tab, target) => {
+    setWindowVisible(true)
     const executorId = typeof target?.executorId === 'string' ? target.executorId : null
     if (executorId && nc.team.list().some((team) => team.executorId === executorId)) await nc.team.select(executorId)
     showTab(tab ?? currentTab)
   }
+  listen('tray://visibility', (shown) => setWindowVisible(Boolean(shown)))
+  document.addEventListener('visibilitychange', () => { if (isVisible()) notifyVisible() })
   for (const tab of TABS) listen(`tray://section/${tab}`, (target) => attempt(() => openSection(tab, target)))
   listen('tray://open', (target) => attempt(() => openSection(null, target)))
-  listen('tray://connect', () => attempt(() => nc.pairing.open()))
+  listen('tray://connect', () => attempt(() => { setWindowVisible(true); return nc.pairing.open() }))
   /**
    * A `nessie-computer://` link that started the app is handed over once the
    * page asks for it (Windows). A host without the command answers with a
@@ -248,19 +268,40 @@
     return Boolean(link)
   }
 
+  let initialized = false
+  const initialiseWhenVisible = () => attempt(async () => {
+    if (initialized) {
+      await nc.team.refresh()
+      return
+    }
+    initialized = true
+    try { await nc.team.refresh() } catch (error) { reportError(error) }
+    let restored = false
+    try { restored = await nc.pairing.restore() } catch (error) { reportError(error) }
+    const linked = await openLaunchLink()
+    // With no team yet the window opens straight on a pairing code.
+    if (!nc.team.teams().length && !restored && !linked) await nc.pairing.open()
+  })
+
   window.addEventListener('DOMContentLoaded', () => {
     nc.team.onListChange(renderTeamRow)
     nc.team.onChange(() => { byId('team-select').value = nc.team.current() ?? '' })
     byId('no-team-connect').onclick = () => attempt(() => nc.pairing.open())
-    attempt(async () => {
-      try { await nc.team.refresh() } catch (error) { reportError(error) }
-      let restored = false
-      try { restored = await nc.pairing.restore() } catch (error) { reportError(error) }
-      const linked = await openLaunchLink()
-      // With no team yet the window opens straight on a pairing code.
-      if (!nc.team.teams().length && !restored && !linked) await nc.pairing.open()
-    })
-    setInterval(() => { nc.team.refresh().catch((error) => reportError(error)) }, 5000)
+    nc.onVisible(() => { void initialiseWhenVisible() })
+    if (window.__TAURI__) {
+      invoke('executor_window_visible')
+        .then((visible) => {
+          setWindowVisible(visible !== false)
+          if (!isVisible()) void openLaunchLink()
+        })
+        .catch(() => setWindowVisible(true))
+    } else if (isVisible()) {
+      void initialiseWhenVisible()
+    }
+    setInterval(() => {
+      if (!isVisible()) return
+      nc.team.refresh().catch((error) => reportError(error))
+    }, 5000)
     showTab(currentTab)
   })
 })()

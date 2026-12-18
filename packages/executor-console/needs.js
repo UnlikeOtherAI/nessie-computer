@@ -152,11 +152,12 @@
   nc.needs = { render, refresh: () => load(true), syncAttention }
   // Registered now, not on DOMContentLoaded: a host that answers at once lists the teams before that event.
   nc.view.onChange(render)
-  nc.team.onListChange(() => { render(); load().catch(() => undefined) })
+  nc.team.onListChange(() => { render(); if (nc.visible()) load().catch(() => undefined) })
+  nc.onVisible(() => { load().catch(() => undefined) })
   window.addEventListener('DOMContentLoaded', () => {
     // Updates load after this file; their status changes the strip.
     nc.updates?.onStatus(() => render())
-    setInterval(() => { if (Date.now() - loadedAt >= 4000) load().catch(() => undefined) }, 5000)
+    setInterval(() => { if (nc.visible() && Date.now() - loadedAt >= 4000) load().catch(() => undefined) }, 5000)
     render()
   })
 })()

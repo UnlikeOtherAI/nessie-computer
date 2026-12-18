@@ -121,20 +121,49 @@ export const removeRequest = async (paths: CodingSessionPaths, id: string): Prom
   await unlink(join(paths.inbox, `${id}.json`)).catch(() => undefined)
 }
 
+const authorityExpired = (request: CodingSessionRequest, now = Date.now()): boolean => {
+  const authority = request.sessionAuthority
+  if (!authority || typeof authority !== 'object' || !('expiresAt' in authority)) return false
+  const expiresAt = (authority as { expiresAt?: unknown }).expiresAt
+  return typeof expiresAt === 'string' && Date.parse(expiresAt) <= now
+}
+
+const unlinkBatch = async (paths: CodingSessionPaths, ids: readonly string[]): Promise<void> => {
+  for (let index = 0; index < ids.length; index += 64) {
+    await Promise.all(ids.slice(index, index + 64).map(id => unlink(join(paths.inbox, `${id}.json`)).catch(() => undefined)))
+  }
+}
+
 // A recovery host may exist solely to close or interrupt a dead session. Fence
 // the old batch on disk before attempting cleanup (even if its permit expired).
 export const hostRequests = async (paths: CodingSessionPaths, isolated: boolean) => {
   const batch = await listRequests(paths)
-  if (!isolated || !batch.some(r => r.kind === 'close' || r.kind === 'interrupt')) return batch
+  const hasClose = batch.some(r => r.kind === 'close')
+  const hasSystemClose = batch.some(r => r.kind === 'close' && r.reason !== undefined)
+  const fenceAll = hasSystemClose || (isolated && batch.some(r => r.kind === 'close' || r.kind === 'interrupt'))
+  const now = Date.now()
+  if (!fenceAll && !hasClose) return batch
   const cleanup: CodingSessionRequest[] = []
+  const redundantCloses: string[] = []
+  let keptSystemClose = false
   for (const request of batch) {
-    if (['start', 'send', 'answer'].includes(request.kind)) {
+    if (['start', 'send', 'answer'].includes(request.kind)
+      && (fenceAll || (hasClose && authorityExpired(request, now)))) {
       // Unlike ordinary post-delivery cleanup, a failed removal must leave
       // the stop request in place to fence the next host as well.
-      await unlink(join(paths.inbox, request.id + '.json'))
+      await unlink(join(paths.inbox, `${request.id}.json`))
+      continue
     }
-    else cleanup.push(request)
+    if (request.kind === 'close' && request.reason !== undefined) {
+      if (keptSystemClose) {
+        redundantCloses.push(request.id)
+        continue
+      }
+      keptSystemClose = true
+    }
+    cleanup.push(request)
   }
+  if (redundantCloses.length > 0) await unlinkBatch(paths, redundantCloses)
   return cleanup
 }
 
