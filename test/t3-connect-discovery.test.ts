@@ -74,3 +74,12 @@ test('windowsMetricsPortScript suppresses progress output and round-trips throug
   const roundTripped = Buffer.from(Buffer.from(script, 'utf16le').toString('base64'), 'base64').toString('utf16le')
   assert.equal(roundTripped, script)
 })
+
+test('discovering a new T3 Connect host wakes the heartbeat immediately without redundant wakes', async () => {
+  let wakes = 0
+  const heartbeat = createT3ConnectHeartbeat(async () => host, () => { wakes++ })
+  heartbeat('1', false, rules, apps)?.accepted(true)
+  await tick()
+  assert.equal(wakes, 1)
+  assert.equal(heartbeat('1', false, rules, apps)?.host, host)
+})

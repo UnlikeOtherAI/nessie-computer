@@ -75,7 +75,10 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
         if (!maySuggest || Date.now() < next) return
         next = Date.now() + 20_000
         void discover().catch(() => undefined).then(host => {
-          if (current === generation) sample = host ? { host, until: Date.now() + 45_000 } : undefined
+          if (current !== generation) return
+          const previous = sample?.host
+          sample = host ? { host, until: Date.now() + 120_000 } : undefined
+          if (host && host !== previous) wake()
         })
       },
     }
