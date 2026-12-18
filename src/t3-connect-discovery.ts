@@ -1,26 +1,20 @@
 import { execFile } from 'node:child_process'
-import { lstat, readFile } from 'node:fs/promises'
+import { lstat, readFile, realpath } from 'node:fs/promises'
 import { get } from 'node:http'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
-import { windowsOlderThan, windowsOwnedPaths, windowsProgramList, type T3Runtime } from './t3-local-source.js'
+import { windowsOwnServer, type T3Runtime } from './t3-local-source.js'
 
 const run = async (program: string, args: string[]) => (await promisify(execFile)(program, args, {
   windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024, encoding: 'utf8',
 })).stdout.trim()
 
 export const windowsMetricsPortScript = (
-  { pid, hiddenSince }: Pick<T3Runtime, 'pid' | 'hiddenSince'>, directory: string,
+  runtime: Pick<T3Runtime, 'pid' | 'hiddenSince'>, directory: string,
 ): string => [
-  "$ErrorActionPreference = 'Stop'",
-  "$ProgressPreference = 'SilentlyContinue'",
-  `if ((Get-Process -Id ${pid}).ProcessName -notin ${windowsProgramList}) { exit }`,
-  `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -Property CreationDate`,
-  ...(hiddenSince === undefined ? [] : [
-    ...windowsOwnedPaths([directory, join(directory, 'server-runtime.json')], true), windowsOlderThan(hiddenSince),
-  ]),
-  `$child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${pid} AND Name = 'cloudflared.exe'" -Property ProcessId,CreationDate)`,
+  ...windowsOwnServer(runtime, [directory, join(directory, 'server-runtime.json')]),
+  `$child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${runtime.pid} AND Name = 'cloudflared.exe'" -Property ProcessId,CreationDate)`,
   // An older connector belonged to an earlier process with this id.
   'if ($child.Count -ne 1 -or $child[0].CreationDate -lt $p.CreationDate) { exit }',
   '(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -OwningProcess $child[0].ProcessId).LocalPort',
@@ -90,6 +84,11 @@ export const ownedFile = async (file: string, maximum = Infinity) => {
   return info.isFile() && info.size <= maximum && (!process.getuid || info.uid === process.getuid())
 }
 
+const insideProfile = async (directory: string) => {
+  const path = relative(await realpath(homedir()), await realpath(directory))
+  return path !== '' && !path.startsWith('..') && !isAbsolute(path)
+}
+
 export const readT3Runtime = async (directory = t3DataDir()) => {
   const file = join(directory, 'server-runtime.json')
   if (!await ownedFile(file, 16 * 1024)) return undefined
@@ -104,10 +103,12 @@ export const readT3Runtime = async (directory = t3DataDir()) => {
     return found
   } catch (error) {
     // Windows refuses to let this process signal an elevated T3, or anyone else's process.
-    // The caller must prove which: see windowsOlderThan.
+    // windowsOwnServer proves which. It can do so only inside this person's profile:
+    // elsewhere someone else may replace a parent folder while the check runs.
     const hiddenSince = typeof runtime.startedAt === 'string' ? Date.parse(runtime.startedAt) : Number.NaN
     if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM'
-      || !Number.isSafeInteger(hiddenSince) || hiddenSince > Date.now()) throw error
+      || !Number.isSafeInteger(hiddenSince) || hiddenSince > Date.now()
+      || !await insideProfile(directory)) throw error
     return { ...found, hiddenSince }
   }
 }

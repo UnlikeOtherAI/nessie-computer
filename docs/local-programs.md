@@ -133,12 +133,17 @@ Removing it stops both at once. The command rules must also allow
 run under the owner's account. It may run elevated, as it does from a scheduled
 task with an S4U logon for an administrator account. Windows hides the owner of
 such a process from an ordinary one, just as it hides the owner of another
-person's process. The computer then requires two things instead. Only the owner,
-the administrators or Windows itself may be able to change T3's `userdata`
-folder and `server-runtime.json`. And the process must have been created before
-the `startedAt` in that file, so it has held its id since T3 wrote it. If either
-is missing, or `startedAt` is in the future, the server is skipped. A
-`T3CODE_HOME` on a drive where every signed-in person can write is skipped too.
+person's process. The computer then requires three things instead:
+
+- T3's `userdata` folder is inside the owner's profile, as it is by default.
+- Only the owner, the administrators or Windows itself can change that folder,
+  its parent and T3's files.
+- The process was created before the `startedAt` in `server-runtime.json`, so it
+  has held its id since T3 wrote that file. A `startedAt` in the future doesn't
+  count.
+
+Otherwise the server is skipped.
+
 Remote (`url`, `http`, `sse`) servers are
 not local apps. A name is fitted to the server grammar (`node_repl` becomes
 `node-repl`) or the server is left out; the first source to claim a name keeps

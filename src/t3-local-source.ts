@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { lstat, readFile, readdir, readlink, realpath } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 /** `hiddenSince` is when T3 wrote its runtime file, set only when Windows hides the process from this one. */
@@ -11,14 +11,33 @@ const database = 'statev2.sqlite'
 const desktopPrograms = ['T3 Code', 'T3 Code (Beta)', 'T3 Code (Nightly)']
 const cliPrograms = ['t3', 't3code', 't3-code', 'node', 'bun']
 const windowsPrograms = [...cliPrograms, ...desktopPrograms]
-export const windowsProgramList = windowsPrograms.map(name => "'" + name + "'").join(',')
 /**
- * PowerShell that stops unless this person or the administrators own every path.
- * An elevated T3 creates its files for the administrators. `exclusive` also
- * stops when anyone else may change a path.
+ * PowerShell that stops unless `$p` is this person's T3 server and the paths are theirs.
+ * The folder that holds T3's files comes first.
+ *
+ * Windows hides the owner of an elevated process from an ordinary one, even when
+ * one person runs both, and answers the same for another person's process. A
+ * hidden server is accepted only where nobody else may change its files, their
+ * folder or its parent, and only if it was created before T3 wrote its runtime
+ * file. It has then held its id ever since, so it is the process that wrote it.
  */
-export const windowsOwnedPaths = (paths: string[], exclusive: boolean) => [
+export const windowsOwnServer = ({ pid, hiddenSince }: Pick<T3Runtime, 'pid' | 'hiddenSince'>, paths: string[]) => [
+  "$ErrorActionPreference = 'Stop'",
+  "$ProgressPreference = 'SilentlyContinue'",
   '$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+  'if ((Get-Process -Id ' + pid + ').ProcessName -notin '
+    + windowsPrograms.map(name => "'" + name + "'").join(',') + ') { exit }',
+  '$p = Get-CimInstance Win32_Process -Filter "ProcessId = ' + pid + '"',
+  '$process = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid',
+  // 2 is access denied.
+  'if ($process.ReturnValue -eq 2) { ' + (hiddenSince === undefined ? 'exit'
+    : 'if (([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() -gt ' + hiddenSince + ') { exit }') + ' }',
+  'elseif ($process.Sid -ne $owner) { exit }',
+  ...(hiddenSince === undefined ? windowsOwnPaths(paths, false)
+    : windowsOwnPaths([dirname(paths[0]!), ...paths], true)),
+]
+// An elevated T3 creates its files for the administrators. `exclusive` also stops when anyone else may change a path.
+const windowsOwnPaths = (paths: string[], exclusive: boolean) => [
   'foreach ($path in @(' + paths.map(path => "'" + path.replaceAll("'", "''") + "'").join(',') + ')) {',
   '  $acl = if ([IO.Directory]::Exists($path)) { [IO.Directory]::GetAccessControl($path) }',
   '    else { [IO.File]::GetAccessControl($path) }',
@@ -33,15 +52,6 @@ export const windowsOwnedPaths = (paths: string[], exclusive: boolean) => [
   ] : []),
   '}',
 ]
-/**
- * PowerShell that stops unless the process `$p` is older than the runtime file.
- * Windows hides the owner of an elevated process from an ordinary one, even when
- * one person runs both, but also the owner of another person's process. Where
- * nobody else may change the file, a process created before T3 wrote it has held
- * its id ever since, so it is that T3.
- */
-export const windowsOlderThan = (hiddenSince: number) =>
-  'if (([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() -gt ' + hiddenSince + ') { exit }'
 const macHelpers = [' Helper', ' Helper (GPU)', ' Helper (Plugin)', ' Helper (Renderer)']
 export function isT3ServerProgram(name: string, platform: NodeJS.Platform) {
   const macPrograms = desktopPrograms.flatMap(program => [program, ...macHelpers.map(suffix => program + suffix)])
@@ -86,19 +96,11 @@ const ownedPaths = async (directory: string) => {
   return paths
 }
 
-export const windowsOwnsPorts = async (
-  { pid, port, hiddenSince }: Runtime, paths: string[], bearer: boolean, execute = run,
-) => {
+export const windowsOwnsPorts = async (runtime: Runtime, paths: string[], bearer: boolean, execute = run) => {
+  const { pid, port } = runtime
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const script = [
-    "$ErrorActionPreference = 'Stop'",
-    'if ((Get-Process -Id ' + pid + ').ProcessName -notin ' + windowsProgramList + ') { exit }',
-    '$p = Get-CimInstance Win32_Process -Filter "ProcessId = ' + pid + '"',
-    '$process = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid',
-    ...windowsOwnedPaths(paths, hiddenSince !== undefined),
-    // 2 is access denied.
-    'if ($process.ReturnValue -eq 2) { ' + (hiddenSince === undefined ? 'exit' : windowsOlderThan(hiddenSince)) + ' }',
-    'elseif ($process.Sid -ne $owner) { exit }',
+    ...windowsOwnServer(runtime, paths),
     bearer ? '$addresses = @("127.0.0.1")' : '$addresses = @("127.0.0.1","0.0.0.0","::","::ffff:127.0.0.1")',
     'Get-NetTCPConnection -State Listen -LocalPort ' + port
       + ' | Where-Object { $_.LocalAddress -in $addresses } | ForEach-Object { $_.OwningProcess }',
