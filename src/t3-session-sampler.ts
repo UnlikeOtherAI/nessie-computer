@@ -24,11 +24,15 @@ export const createT3SessionSampler = (wake: () => void, read = readLocalT3Sessi
       ...(mayRead && sample && acknowledged !== sample.digest ? { snapshot: sample.snapshot } : {}),
       ...(extended && organized ? { organized } : {}) }
   }
-  const accept = (request: unknown, mayOrganize = false, extended = false, policy?: LocalCommandPolicy, mayRead = true) => {
+  const accept = (
+    request: unknown, mayOrganize = false, extended = false, policy?: LocalCommandPolicy, mayRead = true,
+  ) => {
     const parsed = T3SessionsRequestSchema.safeParse(request)
     if (!parsed.success) return clear()
     const { key, digest } = parsed.data
-    if (active?.key !== key || active.extended !== extended) active = { key, extended, writable: false, next: 0, until: 0 }
+    if (active?.key !== key || active.extended !== extended) {
+      active = { key, extended, writable: false, next: 0, until: 0 }
+    }
     const state = active
     state.writable = mayOrganize
     state.acknowledged = digest
