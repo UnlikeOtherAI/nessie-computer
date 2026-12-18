@@ -32,8 +32,12 @@ export function mayOrganizeT3(policy: LocalCommandPolicy, directory = t3DataDir(
   const rejects = (rules: LocalCommandPolicy, args: string[]) => argv(args).some((command, index) =>
     localTerminalCommandRefusal(index ? { ...rules, mode: 'all' } : rules, command))
   if (rejects(policy, t3OwnerIssueArgs(directory))) return false
-  const allowlist = policy.allowlist.filter(rule => parseExecutorCommandPattern(rule)?.permitsFurtherArguments)
-  if (rejects({ ...policy, allowlist }, t3OwnerRevokeArgs(directory, 'temporary-session'))) return false
+  const revoke = t3OwnerRevokeArgs(directory, 'temporary-session')
+  const allowlist = policy.allowlist.filter(rule => {
+    const pattern = parseExecutorCommandPattern(rule)
+    return pattern?.permitsFurtherArguments && pattern.argumentPrefix.length < revoke.length
+  })
+  if (rejects({ ...policy, allowlist }, revoke)) return false
   // The CLI generates the ID after issue. A deny rule on any possible ID
   // must be accounted for before creating a session that needs cleanup.
   return policy.denylist.every(rule => {

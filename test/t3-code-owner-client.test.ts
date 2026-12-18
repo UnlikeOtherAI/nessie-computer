@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
 import type { T3LocalSnapshot } from '@nessie/executor-protocol'
-import { mayOrganizeT3, sendT3OwnerCommand, t3OwnerOrganizePayload } from '../src/t3-code-owner-client.js'
+import { mayOrganizeT3, sendT3OwnerCommand, t3OwnerOrganizePayload,
+  t3OwnerRevokeArgs } from '../src/t3-code-owner-client.js'
 import { organizeLocalT3Thread } from '../src/t3-code-organize.js'
 
 const environmentId = '40000000-0000-4000-8000-000000000002'
@@ -20,6 +21,10 @@ test('creation requires both the issue and every possible revoke argv to be perm
   assert.equal(mayOrganizeT3({ mode: 'allowlist', allowlist, denylist: [] }, directory), true)
   assert.equal(mayOrganizeT3({ mode: 'allowlist', allowlist, denylist: ['t3 auth session revoke *'] },
     directory), false)
+  const oneIdOnly = ['t3 auth session issue *', ['t3', ...t3OwnerRevokeArgs(directory, 'temporary-session'), '*'].join(' ')]
+  assert.equal(mayOrganizeT3({ mode: 'allowlist', allowlist: oneIdOnly, denylist: [] }, directory), false)
+  const denyId = ['t3', ...t3OwnerRevokeArgs(directory, 'specific-session')].join(' ')
+  assert.equal(mayOrganizeT3({ mode: 'allowlist', allowlist, denylist: [denyId] }, directory), false)
 })
 
 test('loopback owner RPC binds the exact command and distinguishes refusal from a lost reply', async t => {
