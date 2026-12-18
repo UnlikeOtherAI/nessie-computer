@@ -14,13 +14,13 @@ import { executorChildCommand } from './executor-child-command.js'
 import { claudeDeclaredLocalApps, type DeclaredLocalApp } from './local-app-discovery-claude.js'
 import { codexDeclaredLocalApps } from './local-app-discovery-codex.js'
 import { assertExecutorLocalMcpServers, type ExecutorLocalMcpServer, type LocalAppSource } from './mcp-servers.js'
-import { EXECUTOR_T3_CODE_MCP_SERVER_NAME } from './t3-code-cli.js'
+import { EXECUTOR_T3_CODE_MCP_SERVER_NAME, resolveT3CliLaunch } from './t3-code-cli.js'
 
 /**
  * The local apps (stdio MCP servers) installed on this computer, for the
  * `installed` local-apps policy (`mcp-policy.ts`):
  *
- * 1. UnlikeOtherAI's own servers this executor knows how to start â€” Kelpie,
+ * 1. UnlikeOtherAI's own servers this executor knows how to start, including Kelpie,
  *    as `kelpie mcp`, when the `kelpie` command is on PATH.
  * 2. The user-scope stdio servers in Claude Code's `~/.claude.json`.
  * 3. The stdio servers in Codex's `config.toml`.
@@ -97,7 +97,7 @@ const runnableFile = async (path: string, platform: NodeJS.Platform): Promise<bo
 
 /**
  * Where a server's program is: an absolute path that exists, or a bare name on
- * the absolute entries of PATH â€” on Windows also as the `.cmd` shim npm
+ * the absolute entries of PATH. On Windows this includes the `.cmd` shim npm
  * installs, which the MCP transport starts through its interpreter.
  */
 const locateProgram = async (
@@ -121,9 +121,15 @@ export async function locateT3Cli(options: LocalAppDiscoveryOptions = {}) {
   const path = platform === 'win32' ? win32 : posix
   if (env.T3_CLI_PATH) return locateProgram(env.T3_CLI_PATH, env, platform)
   const name = platform === 'win32' ? 't3.cmd' : 't3'
-  return await locateProgram('t3', env, platform)
-    ?? await locateProgram(path.join(home, '.t3', 'bin', name), env, platform)
-    ?? await locateProgram(path.join(home, '.local', 'bin', name), env, platform)
+  const separator = platform === 'win32' ? ';' : ':'
+  const entries = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1]?.split(separator) ?? []
+  const candidates = entries.filter(entry => absoluteDirectory(entry, platform)).flatMap(entry =>
+    (platform === 'win32' ? ['t3.exe', 't3.cmd'] : ['t3']).map(file => path.join(entry, file)))
+  candidates.push(path.join(home, '.t3', 'bin', name), path.join(home, '.local', 'bin', name))
+  for (const candidate of new Set(candidates)) {
+    if (!await runnableFile(candidate, platform)) continue
+    try { resolveT3CliLaunch(candidate, platform); return candidate } catch { /* Try the next installed candidate. */ }
+  }
 }
 
 export const discoverLocalApps = async (options: LocalAppDiscoveryOptions = {}): Promise<DiscoveredLocalApp[]> => {

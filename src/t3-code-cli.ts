@@ -16,6 +16,14 @@ export class T3CodeMcpError extends Error {
   }
 }
 
+export function safeT3Reason(value: unknown) {
+  if (typeof value !== 'string') return undefined
+  const line = value.trim()
+  // T3's display text can contain local paths and transport details.
+  if (!line || /[\\/<>\p{Cc}\p{Cf}]|[A-Za-z0-9_-]{48,}/u.test(line)) return undefined
+  return line.slice(0, 240)
+}
+
 type T3CliLaunch = { program: string; prefix: string[]; env?: NodeJS.ProcessEnv }
 const unsupported = () => new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing an unrecognized T3 Code CLI shim.')
 const drives = /^[A-Za-z]:\\[^"%\r\n]+$/u
@@ -80,8 +88,10 @@ export async function runT3Launch(launch: T3CliLaunch, args: string[], timeout =
     const trimmed = stdout.trim()
     if (!trimmed) return { ok: true }
     try { return JSON.parse(trimmed) as unknown } catch { return { text: trimmed } }
-  } catch {
-    throw new T3CodeMcpError('t3_cli_failed', 'T3 CLI rejected the request or did not answer.')
+  } catch (error) {
+    const stderr = error && typeof error === 'object' && 'stderr' in error ? error.stderr : undefined
+    const reason = typeof stderr === 'string' ? stderr.split(/\r?\n/u).map(safeT3Reason).find(Boolean) : undefined
+    throw new T3CodeMcpError('t3_cli_failed', reason ?? 'T3 CLI rejected the request or did not answer.')
   }
 }
 

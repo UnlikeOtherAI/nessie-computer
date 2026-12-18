@@ -67,10 +67,15 @@ const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[]) => {
     "  if ($fileOwner -eq 'S-1-5-32-544' -and ($isAdmin -or (Split-Path $path -Leaf) -eq 'server-runtime.json')) { continue }",
     '  exit',
     '}',
-    '$addresses = @("127.0.0.1","0.0.0.0","::","::ffff:127.0.0.1")',
-    '$listener = Get-NetTCPConnection -State Listen -OwningProcess ' + pid + ' -LocalPort ' + port
-      + ' | Where-Object { $_.LocalAddress -in $addresses }',
-    'if ($listener) { Write-Output yes }',
+    '$netstat = Join-Path $env:SystemRoot "System32\\netstat.exe"',
+    '$endpoint = "^(127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::\\]|\\[::ffff:127\\.0\\.0\\.1\\]):' + port + '$"',
+    '$listener = & $netstat -ano | Where-Object {',
+    '  $columns = $_.Trim() -split "\\s+"',
+    '  $columns.Count -eq 5 -and $columns[0] -eq "TCP" -and $columns[1] -match $endpoint'
+      + ' -and $columns[2] -match ":0$"',
+    '}',
+    '$other = $listener | Where-Object { ($_.Trim() -split "\\s+")[-1] -ne "' + pid + '" }',
+    'if ($listener -and !$other) { Write-Output yes }',
   ].join('\n')
   return await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script]) === 'yes'
 }

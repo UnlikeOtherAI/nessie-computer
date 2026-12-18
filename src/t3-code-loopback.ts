@@ -7,6 +7,9 @@ const descriptor = z.object({ environmentId: z.string().uuid(),
   capabilities: z.object({ threadGroups: z.boolean().optional() }).optional() })
 
 type Runtime = NonNullable<Awaited<ReturnType<typeof readT3Runtime>>>
+export class LocalT3HttpError extends Error {
+  constructor(readonly status: number) { super('T3 HTTP request refused') }
+}
 
 // A numeric IPv4 loopback address and fixed resources only. node:http never follows redirects.
 export function localT3Json(runtime: Runtime, path: '/.well-known/t3/environment' | '/api/auth/websocket-ticket/rpc', token?: string) {
@@ -14,7 +17,11 @@ export function localT3Json(runtime: Runtime, path: '/.well-known/t3/environment
     const call = request({ hostname: '127.0.0.1', port: runtime.port, path, agent: false,
       method: token ? 'POST' : 'GET', headers: token ? { authorization: 'Bearer ' + token } : {},
       signal: AbortSignal.timeout(timeout) }, response => {
-      if (response.statusCode !== 200) { response.destroy(); reject(new Error('T3 HTTP request refused')); return }
+      if (response.statusCode !== 200) {
+        response.destroy()
+        reject(new LocalT3HttpError(response.statusCode ?? 0))
+        return
+      }
       const chunks: Buffer[] = []
       let bytes = 0
       response.on('data', (part: Buffer) => {

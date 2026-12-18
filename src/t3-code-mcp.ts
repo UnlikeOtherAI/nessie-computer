@@ -32,7 +32,7 @@ const tools = [
   },
   {
     name: 't3_thread_list',
-    description: 'List threads for a project on this computerâ€™s T3 Code server.',
+    description: 'List threads for a project in T3 Code on this computer.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
@@ -43,7 +43,7 @@ const tools = [
   },
   {
     name: 't3_thread_show',
-    description: 'Read a T3 Code threadâ€™s current state and latest messages.',
+    description: 'Read the current state and latest messages of a T3 Code thread.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
@@ -56,7 +56,7 @@ const tools = [
   },
   {
     name: 'orchestrator_capabilities',
-    description: 'Read this computerâ€™s current T3 Code provider, model and option catalogue.',
+    description: 'Read the current T3 Code provider, model and option catalogue on this computer.',
     inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId'], properties: projectScopeFields },
   },
   {

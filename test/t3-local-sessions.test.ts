@@ -198,15 +198,37 @@ test('a later observation with the same contents is acknowledged without another
   assert.deepEqual(sampler.report(), { key, digest })
 })
 
-test('a denied or different environment gets an immediate signed receipt without reading', () => {
-  const sampler = createT3SessionSampler(() => undefined, async () => { throw new Error('no read') })
+test('a computer clock ahead of the server does not expire its relative command budget', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2035-01-01T00:00:00Z') })
+  const sampler = createT3SessionSampler(() => undefined, async () => undefined, async (_command, opts) => {
+    assert.equal(opts.current?.(), true)
+    return { ok: false, code: 'archived' }
+  })
+  sampler.accept({ key, organize: { id: key, environmentId, threadId: 'thread', remainingMs: 1_000,
+    expiresAt: '2026-12-18T04:00:00Z', input: { action: 'pin' } } }, true, true)
+  await tick()
+  assert.deepEqual(sampler.report()?.organized?.result, { ok: false, code: 'archived' })
+})
+
+test('a denied or different environment gets an immediate signed receipt without another read', async () => {
+  const sampler = createT3SessionSampler(() => undefined,
+    async () => ({ environmentId: key, rows: [], more: false }))
   const command = { id: environmentId, environmentId, threadId: 'thread',
     expiresAt: new Date().toISOString(), input: { action: 'pin' } }
   sampler.accept({ key, organize: command }, false, true, undefined, false)
   assert.deepEqual(sampler.report()?.organized?.result, { ok: false, code: 'denied' })
   sampler.clear()
-  sampler.accept({ key, organize: command }, true, true, undefined, false)
+  sampler.accept({ key }, true, true)
+  await tick()
+  sampler.accept({ key, digest: sampler.report()?.digest, organize: command }, true, true, undefined, false)
   assert.deepEqual(sampler.report()?.organized?.result, { ok: false, code: 'gone' })
+  assert.equal(sampler.report(true, true)?.organized, undefined)
+  sampler.accept(undefined, true, false)
+  assert.deepEqual(sampler.report()?.organized?.result, { ok: false, code: 'gone' })
+  sampler.accept({ key, organize: command }, true, true)
+  assert.deepEqual(sampler.report()?.organized?.result, { ok: false, code: 'gone' })
+  sampler.accept({ key }, true, true)
+  assert.equal(sampler.report()?.organized, undefined)
 })
 
 test('group support turned off is distinct from an older T3 Code version', async () => {

@@ -14,6 +14,7 @@ const COLORS = [
   'teal', 'cyan', 'sky', 'blue', 'indigo', 'violet', 'purple', 'fuchsia', 'pink', 'rose',
 ]
 const COLOR_SET = new Set(COLORS)
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const toIso = value => {
   if (typeof value !== 'string' || !value) return null
   const ms = Date.parse(value)
@@ -64,6 +65,7 @@ const parseGroup = group => {
     if (icon.kind === 'lucide' && typeof icon.name === 'string' && icon.name.length <= 64
       && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(icon.name)) mark = { kind: 'lucide', name: icon.name, color: icon.color }
     if (icon.kind === 'monogram' && typeof icon.text === 'string' && icon.text.length <= 32
+      && [...graphemes.segment(icon.text)].length <= 2
       && /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u.test(icon.text)) {
       mark = { kind: 'monogram', text: icon.text, color: icon.color }
     }
@@ -107,7 +109,8 @@ try {
         ? " AND (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END) IS NULL"
         : "")
     const candidates = "SELECT t.thread_id FROM orchestration_v2_projection_threads t" +
-      " JOIN projection_projects p ON p.project_id=t.project_id" + baseWhere
+      " JOIN projection_projects p ON p.project_id=t.project_id" + baseWhere +
+      (workerData.threadId ? " AND t.thread_id = ?" : "")
     const sql =
       "WITH open AS MATERIALIZED (" + candidates + " AND t.archived_at IS NULL" +
       " ORDER BY t.updated_at DESC, t.thread_id DESC LIMIT 1001)," +
@@ -154,7 +157,7 @@ try {
     let bytes = 0
     let more = false
     let archivedCount = 0
-    for (const item of threads.iterate()) {
+    for (const item of threads.iterate(...(workerData.threadId ? [workerData.threadId, workerData.threadId] : []))) {
       let payload = {}
       try { payload = JSON.parse(String(item.payloadJson || '{}')) } catch {}
       const updatedAt = toIso(item.updatedAt) || new Date().toISOString()
@@ -246,8 +249,8 @@ try {
 read()
 `
 
-export const readT3SessionDatabase = async (file: string, capacityOnly = false): Promise<T3SessionRead> => {
-  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly } })
+export const readT3SessionDatabase = async (file: string, capacityOnly = false, threadId?: string): Promise<T3SessionRead> => {
+  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly, threadId } })
   const result = await new Promise<T3SessionRead>(resolve => {
     const done = (sample: T3SessionRead) => { clearTimeout(timeout); resolve(sample) }
     const timeout = setTimeout(() => done('busy'), 5000)

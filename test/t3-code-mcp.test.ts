@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { callT3CodeMcpTool, resolveDirectT3Executable, T3CodeMcpError } from '../src/t3-code-mcp.js'
+import { locateT3Cli } from '../src/local-app-discovery.js'
+import { resolveT3CliLaunch } from '../src/t3-code-cli.js'
 
 test('t3_list_sessions filters by section and caps limit', async () => {
   const result = await callT3CodeMcpTool({
@@ -75,6 +77,34 @@ test('resolveDirectT3Executable extracts native .exe from Windows .cmd shim and 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Windows CLI discovery skips npm shell code and resolves the published desktop launcher',
+  { skip: process.platform !== 'win32' }, async () => {
+    const directory = mkdtempSync(join(tmpdir(), 't3-discovery-'))
+    try {
+      const npm = join(directory, 'npm')
+      const desktop = join(directory, 'desktop')
+      mkdirSync(npm)
+      mkdirSync(desktop)
+      const launcher = join(desktop, 't3.cmd')
+      const executable = join(desktop, 'T3 Code.exe')
+      const entry = join(desktop, 'resources', 'server.asar', 'apps', 'server', 'dist', 'bin.mjs')
+      writeFileSync(join(npm, 't3.cmd'), '@ECHO off\r\nnode "%~dp0\\node_modules\\t3\\dist\\bin.mjs" %*\r\n')
+      writeFileSync(executable, 'MZ')
+      writeFileSync(launcher, [
+        '@echo off', "rem Written by T3 Code: runs the desktop app's bundled t3 CLI.",
+        'setlocal EnableExtensions DisableDelayedExpansion', 'set "T3CODE_CLI_PATH=' + launcher + '"',
+        'if not defined T3CODE_HOME set "T3CODE_HOME=' + directory + '"', 'set "ELECTRON_RUN_AS_NODE=1"',
+        'set "T3CODE_DESKTOP_CLI_LAUNCHER=1"', 'if exist "' + executable + '" goto run',
+        'echo T3 Code has moved or been removed. Open the app once to update this command. 1>&2', 'exit /b 127',
+        ':run', '"' + executable + '" "' + entry + '" %*', 'set "t3_exit=%ERRORLEVEL%"', 'exit /b %t3_exit%',
+      ].join('\r\n'))
+      assert.equal(await locateT3Cli({ env: { Path: npm + ';' + desktop }, home: directory }), launcher)
+      const launch = resolveT3CliLaunch(launcher)
+      assert.equal(launch.program, executable)
+      assert.deepEqual(launch.prefix, [entry])
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  })
 
 const capabilityFixture = {
   providers: [{ providerInstanceId: 'codex-2', constraints: [], models: [{ id: 'fixture', options: [

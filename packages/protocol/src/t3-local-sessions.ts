@@ -24,10 +24,12 @@ export const T3LocalThreadStatusSchema = z.enum([
 export type T3LocalThreadStatus = z.infer<typeof T3LocalThreadStatusSchema>
 
 // T3 Code ThreadGroup carries its colour on the icon. Expose that colour separately for compact rows.
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 export const T3ThreadGroupIconSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('emoji'), emoji: z.string().min(1).max(32) }).strict(),
   z.object({ kind: z.literal('monogram'),
-    text: z.string().trim().max(32).regex(/^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u),
+    text: z.string().trim().max(32).regex(/^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u)
+      .refine(text => [...graphemes.segment(text)].length <= 2, 'Use at most two characters.'),
     color: T3LocalProjectIconColorSchema }).strict(),
   z.object({ kind: z.literal('lucide'), name: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
     color: T3LocalProjectIconColorSchema }).strict(),
@@ -70,7 +72,7 @@ export function t3OrganizeCall(threadId: string, input: Exclude<T3ThreadOrganize
 
 export const T3ThreadOrganizeErrorSchema = z.enum([
   'groups_unsupported', 'organize_unsupported', 'offline', 'denied', 'gone', 'working', 'ticket_hold', 'refused', 'unknown',
-  'groups_disabled', 'access_too_low', 'busy',
+  'groups_disabled', 'access_too_low', 'busy', 'approval', 'archived', 'group_changed', 'not_sent',
 ])
 export type T3ThreadOrganizeError = z.infer<typeof T3ThreadOrganizeErrorSchema>
 export const T3ThreadGroupsAvailabilitySchema = z.enum(['enabled', 'disabled', 'unsupported'])
@@ -125,10 +127,13 @@ export const T3ThreadOrganizeStateSchema = T3LocalSessionRowSchema.pick({
 })
 export type T3ThreadOrganizeState = z.infer<typeof T3ThreadOrganizeStateSchema>
 export const T3SessionOrganizeRowSchema = T3LocalSessionRowSchema.extend(T3ThreadOrganizeAccessSchema.partial().shape)
+export const T3SnapshotSequenceSchema = z.string().max(20).regex(/^\d+$/u)
 export const T3ThreadOrganizeResultSchema = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), observedAt: z.string().datetime(), row: T3SessionOrganizeRowSchema }).strict(),
+  z.object({ ok: z.literal(true), observedAt: z.string().datetime(), row: T3SessionOrganizeRowSchema,
+    snapshotSequence: T3SnapshotSequenceSchema.optional() }).strict(),
   z.object({ ok: z.literal(false), code: T3ThreadOrganizeErrorSchema,
-    ticketHold: T3TicketHoldSchema.optional(), row: T3SessionOrganizeRowSchema.optional() }).strict(),
+    ticketHold: T3TicketHoldSchema.optional(), row: T3SessionOrganizeRowSchema.optional(),
+    reason: z.string().max(240).optional(), snapshotSequence: T3SnapshotSequenceSchema.optional() }).strict(),
 ])
 export type T3ThreadOrganizeResult = z.infer<typeof T3ThreadOrganizeResultSchema>
 

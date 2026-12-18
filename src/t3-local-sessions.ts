@@ -19,17 +19,17 @@ const supportsGroups = async (directory: string) => {
 // T3 Code v2's local sidebar projection. Do not open the event log, messages,
 // credentials or provider sessions. Only the current user's running server
 // qualifies, and an unknown schema withdraws the list.
-export const readLocalT3Sessions = async (directory = t3DataDir()): Promise<T3LocalSnapshot | 'busy' | undefined> => {
-  try {
-    const runtime = await readT3Runtime(directory)
-    if (!runtime) return undefined
-    const identity = join(directory, 'environment-id')
-    const file = join(directory, 'statev2.sqlite')
-    if (!await ownedFile(identity, 128) || !await ownedFile(file)) return undefined
-    const environmentId = (await readFile(identity, 'utf8')).trim()
-    if (!await verifyT3LocalSource(directory, runtime)) return undefined
+export async function openLocalT3Sessions(directory = t3DataDir()) {
+  const runtime = await readT3Runtime(directory)
+  if (!runtime || !await verifyT3LocalSource(directory, runtime)) return undefined
+  const identity = join(directory, 'environment-id')
+  if (!await ownedFile(identity, 128)) return undefined
+  const environmentId = (await readFile(identity, 'utf8')).trim()
+  const file = join(directory, 'statev2.sqlite')
+  const read = async (threadId?: string): Promise<T3LocalSnapshot | 'busy' | undefined> => {
+    if (!await ownedFile(file)) return undefined
     const [sample, groups, descriptor] = await Promise.all([
-      readT3SessionDatabase(file), supportsGroups(directory), readT3Descriptor(runtime).catch(() => undefined),
+      readT3SessionDatabase(file, false, threadId), supportsGroups(directory), readT3Descriptor(runtime).catch(() => undefined),
     ])
     if (sample === 'busy' || !sample) return sample
     const live = await readT3Runtime(directory)
@@ -39,5 +39,11 @@ export const readLocalT3Sessions = async (directory = t3DataDir()): Promise<T3Lo
       ? groups ? 'enabled' : 'disabled' : 'unsupported'
     return { environmentId, ...sample, groupsAvailability, supportsGroups: groupsAvailability === 'enabled',
       supportsOrganize: Boolean(descriptor) }
-  } catch { return undefined }
+  }
+  return { directory, runtime, environmentId, read }
+}
+
+export const readLocalT3Sessions = async (directory = t3DataDir()) => {
+  try { return await (await openLocalT3Sessions(directory))?.read() }
+  catch { return undefined }
 }
