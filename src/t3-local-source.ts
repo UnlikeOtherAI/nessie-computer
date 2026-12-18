@@ -52,7 +52,9 @@ const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[]) => {
   const literals = paths.map(path => "'" + path.replaceAll("'", "''") + "'").join(',')
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    '$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()',
+    '$owner = $identity.User.Value',
+    '$isAdmin = [System.Security.Principal.WindowsPrincipal]::new($identity).IsInRole(544)',
     'if ((Get-Process -Id ' + pid + ').ProcessName -notin '
       + windowsPrograms.map(name => "'" + name + "'").join(',') + ') { exit }',
     '$p = Get-CimInstance Win32_Process -Filter "ProcessId = ' + pid + '"',
@@ -62,7 +64,7 @@ const windowsOwnsPorts = async ({ pid, port }: Runtime, paths: string[]) => {
     '    else { [IO.File]::GetAccessControl($path) }',
     '  $fileOwner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value',
     '  if ($fileOwner -eq $owner) { continue }',
-    "  if ((Split-Path $path -Leaf) -eq 'server-runtime.json' -and $fileOwner -eq 'S-1-5-32-544') { continue }",
+    "  if ($fileOwner -eq 'S-1-5-32-544' -and ($isAdmin -or (Split-Path $path -Leaf) -eq 'server-runtime.json')) { continue }",
     '  exit',
     '}',
     '$addresses = @("127.0.0.1","0.0.0.0","::","::ffff:127.0.0.1")',

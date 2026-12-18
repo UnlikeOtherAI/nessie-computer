@@ -14,13 +14,13 @@ import { executorChildCommand } from './executor-child-command.js'
 import { claudeDeclaredLocalApps, type DeclaredLocalApp } from './local-app-discovery-claude.js'
 import { codexDeclaredLocalApps } from './local-app-discovery-codex.js'
 import { assertExecutorLocalMcpServers, type ExecutorLocalMcpServer, type LocalAppSource } from './mcp-servers.js'
-import { EXECUTOR_T3_CODE_MCP_SERVER_NAME } from './t3-code-mcp.js'
+import { EXECUTOR_T3_CODE_MCP_SERVER_NAME } from './t3-code-cli.js'
 
 /**
  * The local apps (stdio MCP servers) installed on this computer, for the
  * `installed` local-apps policy (`mcp-policy.ts`):
  *
- * 1. UnlikeOtherAI's own servers this executor knows how to start — Kelpie,
+ * 1. UnlikeOtherAI's own servers this executor knows how to start â€” Kelpie,
  *    as `kelpie mcp`, when the `kelpie` command is on PATH.
  * 2. The user-scope stdio servers in Claude Code's `~/.claude.json`.
  * 3. The stdio servers in Codex's `config.toml`.
@@ -97,7 +97,7 @@ const runnableFile = async (path: string, platform: NodeJS.Platform): Promise<bo
 
 /**
  * Where a server's program is: an absolute path that exists, or a bare name on
- * the absolute entries of PATH — on Windows also as the `.cmd` shim npm
+ * the absolute entries of PATH â€” on Windows also as the `.cmd` shim npm
  * installs, which the MCP transport starts through its interpreter.
  */
 const locateProgram = async (
@@ -114,6 +114,18 @@ const directoryFrom = (value: string | undefined, platform: NodeJS.Platform): st
   value && absoluteDirectory(value, platform) ? value : undefined
 )
 
+export async function locateT3Cli(options: LocalAppDiscoveryOptions = {}) {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const home = options.home ?? homedir()
+  const path = platform === 'win32' ? win32 : posix
+  if (env.T3_CLI_PATH) return locateProgram(env.T3_CLI_PATH, env, platform)
+  const name = platform === 'win32' ? 't3.cmd' : 't3'
+  return await locateProgram('t3', env, platform)
+    ?? await locateProgram(path.join(home, '.t3', 'bin', name), env, platform)
+    ?? await locateProgram(path.join(home, '.local', 'bin', name), env, platform)
+}
+
 export const discoverLocalApps = async (options: LocalAppDiscoveryOptions = {}): Promise<DiscoveredLocalApp[]> => {
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform
@@ -128,8 +140,7 @@ export const discoverLocalApps = async (options: LocalAppDiscoveryOptions = {}):
     const program = await locateProgram(known.program, env, platform)
     if (program) declared.push({ source: 'unlikeotherai', app: { name: known.name, command: [program, ...known.args] } })
   }
-  const t3Program = await locateProgram('t3', env, platform)
-    ?? (await locateProgram(path.join(home, '.local', 'bin', platform === 'win32' ? 't3.cmd' : 't3'), env, platform))
+  const t3Program = await locateT3Cli({ env, home, platform })
   if (t3Program && process.argv[1]) {
     const packaged = process.env.NESSIE_EXECUTOR_PACKAGED_CLI === '1'
     const entry = process.argv[1]

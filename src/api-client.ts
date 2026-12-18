@@ -86,6 +86,7 @@ export type ExecutorApiClient = {
     t3Discovery?: true
     t3SessionsRequest?: unknown
     t3SessionsSupported?: true
+    t3ThreadOrganizeSupported?: true
     imessageOutbox?: unknown
   }>
   pollCommand: (

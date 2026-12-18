@@ -63,7 +63,8 @@ const parseGroup = group => {
   } else if (COLOR_SET.has(icon?.color)) {
     if (icon.kind === 'lucide' && typeof icon.name === 'string' && icon.name.length <= 64
       && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(icon.name)) mark = { kind: 'lucide', name: icon.name, color: icon.color }
-    if (icon.kind === 'monogram' && typeof icon.text === 'string' && icon.text.length > 0 && icon.text.length <= 32) {
+    if (icon.kind === 'monogram' && typeof icon.text === 'string' && icon.text.length <= 32
+      && /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u.test(icon.text)) {
       mark = { kind: 'monogram', text: icon.text, color: icon.color }
     }
   }
@@ -147,7 +148,7 @@ try {
         ? " (SELECT COUNT(*) FROM projection_thread_pull_requests pr WHERE pr.thread_id=t.thread_id) AS prCount,"
         : " 0 AS prCount,") +
       "   1 AS ok" +
-      " FROM recent t ORDER BY t.archived_at IS NOT NULL DESC, t.archived_at DESC, t.updated_at DESC, t.thread_id DESC"
+      " FROM recent t ORDER BY t.archived_at IS NOT NULL ASC, t.archived_at DESC, t.updated_at DESC, t.thread_id DESC"
     const threads = db.prepare(sql)
     const rows = []
     let bytes = 0

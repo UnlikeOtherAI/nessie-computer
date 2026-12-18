@@ -6,7 +6,7 @@ import { discoverT3Connect } from './t3-connect-discovery.js'
 
 export type T3ConnectHeartbeat = { host?: string; sessions?: T3SessionsReport
   serviceOnly?: true
-  accepted: (enabled: boolean, request?: unknown, canReportSupport?: boolean) => void }
+  accepted: (enabled: boolean, request?: unknown, canReportSupport?: boolean, canOrganize?: boolean) => void }
 
 /** Start a sample only after this connection has negotiated support. Discovery
  * never holds up a heartbeat or survives a pause, loss of access or new claim. */
@@ -45,22 +45,17 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
     const mayList = !disabled && !localTerminalCommandRefusal(rules, ['t3', 'thread', 'list', '--json'])
     const maySuggest = !disabled && apps.mode === 'installed'
       && !localTerminalCommandRefusal(rules, ['t3', 'status', '--json'])
-    if (!mayList && !maySuggest) {
-      clear()
-      return undefined
-    }
-    const mayOrganize = mayList && !localTerminalCommandRefusal(rules,
-      ['t3', 'auth', 'session', 'issue', '--subject', 'mcp-client', '--scope', 'orchestration:operate'])
-    if (!mayList) sessions.clear()
+    if (!mayList && !maySuggest && !enabled) return undefined
+    if (!mayList) sessions.suspendWrites()
     if (!maySuggest) sample = undefined
     const current = generation
     return {
       ...(maySuggest && enabled && sample && sample.until > Date.now() ? { host: sample.host } : {}),
-      sessions: sessions.report(),
-      accepted: (allowed, request) => {
+      sessions: sessions.report(mayList),
+      accepted: (allowed, request, _, canOrganize) => {
         if (current !== generation) return
         if (!allowed) return clear()
-        sessions.accept(mayList ? request : undefined, mayOrganize)
+        sessions.accept(request, mayList, canOrganize === true, rules, mayList)
         enabled = true
         if (!maySuggest || Date.now() < next) return
         next = Date.now() + 20_000

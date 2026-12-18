@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
+import { z } from 'zod'
 import { once } from 'node:events'
 import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { T3SessionsReportSchema } from '@nessie/executor-protocol'
+import { T3SessionsReportSchema, T3LocalSessionRowSchema, T3LocalThreadSectionSchema } from '@nessie/executor-protocol'
 import { organizeLocalT3Thread } from '../src/t3-code-organize.js'
 import { readLocalT3Sessions } from '../src/t3-local-sessions.js'
 import { isT3ServerProgram } from '../src/t3-local-source.js'
@@ -30,7 +31,8 @@ const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 test('only current top-level sessions of a live local server are listed', async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 't3-local-')))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const server = createServer(socket => socket.end())
+  const server = createServer((_request, response) => response.end(JSON.stringify({ environmentId,
+    capabilities: { threadGroups: true } })))
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => { if (server.listening) server.close() })
@@ -69,13 +71,13 @@ test('only current top-level sessions of a live local server are listed', async 
   assert.ok(sample && sample !== 'busy')
   assert.equal(sample.more, false)
   assert.deepEqual(sample.rows, [
+    { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true,
+      settled: false, archived: false, pinned: false, snoozed: false,
+      section: 'working', status: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
     { id: 'old', title: 'Archived thread', updatedAt: '2026-01-01T00:00:00.000Z', running: false,
       settled: false, archived: true, pinned: false, snoozed: false, archivedAt: '2026-01-02T00:00:00.000Z',
       group: { id: 'checkout', name: 'Checkout', color: 'blue', icon: { kind: 'lucide', name: 'credit-card', color: 'blue' } },
       section: 'archived', status: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
-    { id: 'top', title: 'Fix search', updatedAt: '2026-01-01T00:00:00.000Z', running: true,
-      settled: false, archived: false, pinned: false, snoozed: false,
-      section: 'working', status: 'working', activityAt: '2026-01-01T00:00:00.000Z' },
   ])
   const local = await readLocalT3Sessions(directory)
   assert.ok(local && local !== 'busy')
@@ -122,14 +124,14 @@ test('the active opt-in executes a thread action once and drops its receipt when
   const sampler = createT3SessionSampler(() => undefined, async () => ({
     environmentId, rows: [], more: false, supportsOrganize: true,
   }), async () => { calls++; return { ok: false, code: 'groups_unsupported' } })
-  sampler.accept({ key }, true)
+  sampler.accept({ key }, true, true)
   await tick()
   const digest = sampler.report()?.digest
   const organize = { id: 'c4cef5a8-a016-40e8-8848-489f760bf585',
     environmentId, threadId: 'thread', expiresAt: new Date(Date.now() + 10_000).toISOString(),
     input: { action: 'ungroup' } }
-  sampler.accept({ key, digest, organize }, true)
-  sampler.accept({ key, digest, organize }, true)
+  sampler.accept({ key, digest, organize }, true, true)
+  sampler.accept({ key, digest, organize }, true, true)
   await tick()
   assert.equal(calls, 1)
   assert.deepEqual(sampler.report()?.organized, { id: organize.id, result: { ok: false, code: 'groups_unsupported' } })
@@ -144,7 +146,92 @@ test('a version without groups refuses grouping before invoking any local write'
     expiresAt: new Date(Date.now() + 10_000).toISOString(), input: { action: 'ungroup' as const } }
   const result = await organizeLocalT3Thread(command, {
     read: async () => ({ environmentId, rows: [row], more: false }),
-    connect: async () => { throw new Error('must not contact an unsupported server') },
+    dispatch: async () => { throw new Error('must not contact an unsupported server') },
   })
   assert.deepEqual(result, { ok: false, code: 'groups_unsupported' })
+})
+
+test('a new sampler speaks the pre-organize strict heartbeat schema until opt-in', async () => {
+  const at = new Date().toISOString()
+  const legacy = z.object({
+    key: z.string().uuid(), digest: z.string(),
+    snapshot: z.object({ environmentId: z.string().uuid(), more: z.boolean(),
+      rows: z.array(T3LocalSessionRowSchema.omit({
+        archivedAt: true, settled: true, archived: true, pinned: true, snoozed: true, group: true, section: true,
+      }).extend({ section: T3LocalThreadSectionSchema.exclude(['archived']).optional() })),
+    }).strict().optional(),
+  }).strict()
+  const sampler = createT3SessionSampler(() => undefined, async () => ({
+    environmentId, rows: [
+      { id: 'live', title: 'Live', running: false, updatedAt: at, group: { id: 'group-a', name: 'A' } },
+      { id: 'archived', title: 'Old', running: false, updatedAt: at, archived: true },
+    ], more: false, observedAt: at, supportsOrganize: true, supportsGroups: true,
+  }))
+  sampler.accept({ key }, true)
+  await tick()
+  const old = legacy.parse(sampler.report()).snapshot
+  assert.deepEqual(old?.rows.map(row => row.id), ['live'])
+  assert.equal('group' in old!.rows[0]!, false)
+
+  sampler.accept({ key }, true, true)
+  await tick()
+  const current = sampler.report()
+  assert.equal(current?.snapshot?.rows.length, 2)
+  assert.equal(legacy.safeParse(current).success, false)
+})
+
+test('a later observation with the same contents is acknowledged without another snapshot', async t => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  let reads = 0
+  const sampler = createT3SessionSampler(() => undefined, async () => {
+    reads++
+    return { environmentId, rows: [], more: false, observedAt: new Date().toISOString() }
+  })
+  sampler.accept({ key }, true, true)
+  await tick()
+  const digest = sampler.report()?.digest
+  assert.ok(digest)
+  t.mock.timers.tick(15_001)
+  sampler.accept({ key, digest }, true, true)
+  await tick()
+  assert.equal(reads, 2)
+  assert.deepEqual(sampler.report(), { key, digest })
+})
+
+test('a denied or different environment gets an immediate signed receipt without reading', () => {
+  const sampler = createT3SessionSampler(() => undefined, async () => { throw new Error('no read') })
+  const command = { id: environmentId, environmentId, threadId: 'thread',
+    expiresAt: new Date().toISOString(), input: { action: 'pin' } }
+  sampler.accept({ key, organize: command }, false, true, undefined, false)
+  assert.deepEqual(sampler.report()?.organized?.result, { ok: false, code: 'denied' })
+  sampler.clear()
+  sampler.accept({ key, organize: command }, true, true, undefined, false)
+  assert.deepEqual(sampler.report()?.organized?.result, { ok: false, code: 'gone' })
+})
+
+test('group support turned off is distinct from an older T3 Code version', async () => {
+  const row = { id: 'thread', title: 'Checkout', running: false, updatedAt: new Date().toISOString() }
+  const result = await organizeLocalT3Thread({ id: key, threadId: row.id, environmentId,
+    expiresAt: new Date().toISOString(), input: { action: 'ungroup' } }, {
+    read: async () => ({ environmentId, rows: [row], more: false, groupsAvailability: 'disabled' }),
+    dispatch: async () => { throw new Error('disabled groups must be refused before dispatch') },
+  })
+  assert.deepEqual(result, { ok: false, code: 'groups_disabled' })
+})
+
+test('the local organizer returns observed state with an ambiguous acknowledgement', async () => {
+  const observedAt = new Date().toISOString()
+  const row = { id: 'thread', title: 'Checkout', running: false, updatedAt: observedAt }
+  const group = { id: 'previous', name: 'Previous' }
+  let reads = 0
+  const result = await organizeLocalT3Thread({ id: key, threadId: row.id, environmentId,
+    expiresAt: observedAt, input: { action: 'ungroup' } }, {
+    read: async () => ({ environmentId, rows: [{ ...row, group: reads++ ? null : group }],
+      observedAt, more: false, supportsGroups: true }),
+    dispatch: async command => {
+      assert.deepEqual(command.previousGroup, group)
+      return 'unknown'
+    },
+  })
+  assert.deepEqual(result, { ok: false, code: 'unknown', row: { ...row, group: null } })
 })

@@ -827,6 +827,7 @@ export type ExecutorDaemonConnectionResponse = z.infer<typeof ExecutorDaemonConn
 export const ExecutorDaemonHeartbeatResponseSchema = ExecutorDaemonConnectionResponseSchema.extend({
   t3SessionsRequest: T3SessionsRequestSchema.optional(),
   t3SessionsSupported: z.literal(true).optional(),
+  t3ThreadOrganizeSupported: z.literal(true).optional(),
   t3Discovery: z.literal(true).optional(),
   monitorRequest: ExecutorMonitorRequestSchema.nullable().optional(),
   codingSessionClose: ExecutorCodingSessionCloseListSchema.optional(),

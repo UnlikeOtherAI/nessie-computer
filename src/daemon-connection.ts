@@ -193,7 +193,7 @@ const sendHeartbeat = async (
   const response = await api.heartbeat(state.apiBaseUrl, body)
   await onExistingSessionAccess?.(response.existingSessionsAllowed === true)
   t3?.accepted(response.t3Discovery === true && response.status === 'online', response.t3SessionsRequest,
-    response.t3SessionsSupported)
+    response.t3SessionsSupported, response.t3ThreadOrganizeSupported)
   imessage?.onSwitch(response.imessage)
   // Every answer, with replies or without: outcomes still owed are reported again.
   imessage?.onOutbox(response.imessageOutbox)

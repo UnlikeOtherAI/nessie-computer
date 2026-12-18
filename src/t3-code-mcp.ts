@@ -1,7 +1,3 @@
-import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -13,14 +9,13 @@ import { requestedT3Options, resolveT3Options, t3CheckoutObservation, t3Checkout
   unknownT3Observation, withT3Read, type WithT3Read } from './t3-code-catalog.js'
 import { launchT3Once, receiptHash, T3ReceiptError } from './t3-code-receipts.js'
 import { toolOnPath } from './dev-host-telemetry.js'
+import { runT3Cli, T3CodeMcpError } from './t3-code-cli.js'
+export { resolveDirectT3Executable, runT3Cli, T3CodeMcpError } from './t3-code-cli.js'
 
-const execFileAsync = promisify(execFile)
-const MAX_OUTPUT_BYTES = 256 * 1024
-const CLI_TIMEOUT_MS = 60_000
 const projectScopeFields = { projectId: { type: 'string', format: 'uuid', description: 'Approved Nessie project.' },
   repository: { type: 'string', description: 'Verified repository in the Nessie project, if it has several.' } }
 
-export const EXECUTOR_T3_CODE_MCP_SERVER_NAME = 't3-code'
+export { EXECUTOR_T3_CODE_MCP_SERVER_NAME } from './t3-code-cli.js'
 
 const tools = [
   {
@@ -37,7 +32,7 @@ const tools = [
   },
   {
     name: 't3_thread_list',
-    description: 'List threads for a project on this computer’s T3 Code server.',
+    description: 'List threads for a project on this computerâ€™s T3 Code server.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
@@ -48,7 +43,7 @@ const tools = [
   },
   {
     name: 't3_thread_show',
-    description: 'Read a T3 Code thread’s current state and latest messages.',
+    description: 'Read a T3 Code threadâ€™s current state and latest messages.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
@@ -61,7 +56,7 @@ const tools = [
   },
   {
     name: 'orchestrator_capabilities',
-    description: 'Read this computer’s current T3 Code provider, model and option catalogue.',
+    description: 'Read this computerâ€™s current T3 Code provider, model and option catalogue.',
     inputSchema: { type: 'object' as const, additionalProperties: false, required: ['projectId'], properties: projectScopeFields },
   },
   {
@@ -111,79 +106,11 @@ const tools = [
   },
 ]
 
-export class T3CodeMcpError extends Error {
-  override readonly name = 'T3CodeMcpError'
-  constructor(readonly code: string, message?: string, readonly beforeSpawn = false) {
-    super(message ?? code)
-  }
-}
-
 const nonEmptyString = (value: unknown, max: number, field: string): string => {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) {
     throw new T3CodeMcpError('invalid_arguments', `Invalid ${field}.`, true)
   }
   return value
-}
-
-/**
- * Resolve a direct native executable for the T3 CLI without ever invoking a shell.
- * On Windows, T3 installs a `.cmd` shim (e.g. `"C:\...\t3.exe" %*`); parse the
- * referenced `.exe` directly and fail closed if the shim cannot be resolved.
- */
-export const resolveDirectT3Executable = (
-  cliPath: string,
-  platform: NodeJS.Platform = process.platform,
-): string => {
-  if (platform !== 'win32' || !/\.(?:cmd|bat)$/iu.test(cliPath)) return cliPath
-  let content: string
-  try {
-    if (statSync(cliPath).size > 4096) {
-      throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run oversized Windows command shim.')
-    }
-    content = readFileSync(cliPath, 'utf8')
-  } catch (error) {
-    if (error instanceof T3CodeMcpError) throw error
-    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Unable to read Windows T3 CLI shim.')
-  }
-  const lines = content
-    .split(/\r?\n/u)
-    .map(line => line.trim())
-    .filter(line => line.length > 0 && !/^@echo\s+off$/iu.test(line))
-  if (lines.length !== 1) {
-    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run multi-statement Windows command shim.')
-  }
-  const match = /^"([^"\r\n]+\.exe)"\s+%\*$/iu.exec(lines[0]!) ?? /^([^\s"\r\n]+\.exe)\s+%\*$/iu.exec(lines[0]!)
-  const target = match?.[1]?.trim()
-  if (!target || target.includes('%') || !isAbsolute(target)) {
-    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Refusing to run unresolved Windows command shim.')
-  }
-  const resolved = resolve(target)
-  if (!/\.exe$/iu.test(resolved) || !existsSync(resolved)) {
-    throw new T3CodeMcpError('t3_cli_unsupported_shim', 'Resolved T3 executable does not exist.')
-  }
-  return resolved
-}
-
-export const runT3Cli = async (cliPath: string, args: string[]): Promise<unknown> => {
-  const program = resolveDirectT3Executable(cliPath)
-  try {
-    const { stdout } = await execFileAsync(program, args, {
-      shell: false,
-      windowsHide: true,
-      timeout: CLI_TIMEOUT_MS,
-      maxBuffer: MAX_OUTPUT_BYTES,
-      encoding: 'utf8',
-    })
-    const trimmed = stdout.trim()
-    if (!trimmed) return { ok: true }
-    try {
-      return JSON.parse(trimmed) as unknown
-    } catch {
-      return { text: trimmed }
-    }
-  } catch {
-    throw new T3CodeMcpError('t3_cli_failed', 'T3 CLI rejected the request or did not answer.')
-  }
 }
 
 export const callT3CodeMcpTool = async (input: {

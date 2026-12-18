@@ -57,12 +57,12 @@ const sessionSchema = z.object({
   method: z.literal('bearer-access-token'), scopes: z.array(z.enum(['orchestration:read', 'orchestration:operate'])),
 })
 
-export async function withT3Loopback<T>(cli: string, run: RunCli, operate: boolean,
+async function withT3Loopback<T>(cli: string, run: RunCli,
   action: (client: Client, keepRead: (work: Promise<unknown>) => void) => Promise<T>): Promise<T> {
   const directory = t3DataDir()
   const runtime = await readT3Runtime(directory)
   if (!runtime || !await verifyT3LocalSource(directory, runtime)) throw new Error('T3 catalogue is unavailable.')
-  const scopes = operate ? ['orchestration:read', 'orchestration:operate'] : ['orchestration:read']
+  const scopes = ['orchestration:read']
   // This short-lived bearer session stays in the verified owner's loopback connection.
   const issued = sessionSchema.parse(await run(cli, ['auth', 'session', 'issue',
     '--subject', 'mcp-client', ...scopes.flatMap(scope => ['--scope', scope]), '--ttl', '2m',
@@ -87,7 +87,7 @@ export async function withT3Loopback<T>(cli: string, run: RunCli, operate: boole
   }
 }
 
-export const withT3Read: WithT3Read = (cli, run, read) => withT3Loopback(cli, run, false, (client, keepRead) =>
+export const withT3Read: WithT3Read = (cli, run, read) => withT3Loopback(cli, run, (client, keepRead) =>
   read(async (name, args) => {
     const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 5000 })
     if (result.isError) throw new Error('T3 catalogue or run evidence is unavailable.')

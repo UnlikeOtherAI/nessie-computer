@@ -26,7 +26,9 @@ export type T3LocalThreadStatus = z.infer<typeof T3LocalThreadStatusSchema>
 // T3 Code ThreadGroup carries its colour on the icon. Expose that colour separately for compact rows.
 export const T3ThreadGroupIconSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('emoji'), emoji: z.string().min(1).max(32) }).strict(),
-  z.object({ kind: z.literal('monogram'), text: z.string().min(1).max(32), color: T3LocalProjectIconColorSchema }).strict(),
+  z.object({ kind: z.literal('monogram'),
+    text: z.string().trim().max(32).regex(/^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u),
+    color: T3LocalProjectIconColorSchema }).strict(),
   z.object({ kind: z.literal('lucide'), name: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
     color: T3LocalProjectIconColorSchema }).strict(),
 ])
@@ -42,7 +44,8 @@ export type T3ThreadGroup = z.infer<typeof T3ThreadGroupSchema>
 export const T3ThreadOrganizeSchema = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['pin', 'unpin', 'unsnooze', 'settle', 'unsettle', 'archive', 'unarchive']),
     retire: z.literal(true).optional() }).strict(),
-  z.object({ action: z.literal('snooze'), snoozedUntil: z.string().datetime() }).strict(),
+  z.object({ action: z.literal('snooze'), snoozedUntil: z.string().datetime({ offset: true })
+    .transform(value => new Date(value).toISOString()) }).strict(),
   z.object({ action: z.literal('group'), group: T3ThreadGroupSchema }).strict(),
   z.object({ action: z.literal('create_group'), name: T3ThreadGroupNameSchema }).strict(),
   z.object({ action: z.literal('ungroup') }).strict(),
@@ -67,13 +70,16 @@ export function t3OrganizeCall(threadId: string, input: Exclude<T3ThreadOrganize
 
 export const T3ThreadOrganizeErrorSchema = z.enum([
   'groups_unsupported', 'organize_unsupported', 'offline', 'denied', 'gone', 'working', 'ticket_hold', 'refused', 'unknown',
+  'groups_disabled', 'access_too_low', 'busy',
 ])
 export type T3ThreadOrganizeError = z.infer<typeof T3ThreadOrganizeErrorSchema>
+export const T3ThreadGroupsAvailabilitySchema = z.enum(['enabled', 'disabled', 'unsupported'])
 
 export const T3TicketHoldSchema = z.object({ taskId: z.string().uuid(), key: z.string() }).strict()
 export const T3ThreadOrganizeAccessSchema = z.object({
   canOrganize: z.boolean(),
   supportsGroups: z.boolean(),
+  groupsAvailability: T3ThreadGroupsAvailabilitySchema.optional(),
   supportsArchive: z.boolean(),
   ticketHold: T3TicketHoldSchema.nullable(),
 }).strict()
@@ -115,14 +121,14 @@ export const T3LocalSessionRowSchema = z.object({
 export type T3LocalSessionRow = z.infer<typeof T3LocalSessionRowSchema>
 export const T3ThreadOrganizeStateSchema = T3LocalSessionRowSchema.pick({
   settledAt: true, archivedAt: true, snoozedUntil: true, group: true,
-  settled: true, archived: true, pinned: true, snoozed: true,
+  settled: true, archived: true, pinned: true, pinnedAt: true, snoozed: true,
 })
 export type T3ThreadOrganizeState = z.infer<typeof T3ThreadOrganizeStateSchema>
 export const T3SessionOrganizeRowSchema = T3LocalSessionRowSchema.extend(T3ThreadOrganizeAccessSchema.partial().shape)
 export const T3ThreadOrganizeResultSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), observedAt: z.string().datetime(), row: T3SessionOrganizeRowSchema }).strict(),
   z.object({ ok: z.literal(false), code: T3ThreadOrganizeErrorSchema,
-    ticketHold: T3TicketHoldSchema.optional() }).strict(),
+    ticketHold: T3TicketHoldSchema.optional(), row: T3SessionOrganizeRowSchema.optional() }).strict(),
 ])
 export type T3ThreadOrganizeResult = z.infer<typeof T3ThreadOrganizeResultSchema>
 
@@ -134,12 +140,28 @@ export const T3LocalSnapshotSchema = z.object({
   supportsArchive: z.boolean().optional(),
   supportsOrganize: z.boolean().optional(),
   supportsGroups: z.boolean().optional(),
+  groupsAvailability: T3ThreadGroupsAvailabilitySchema.optional(),
 }).strict()
 export type T3LocalSnapshot = z.infer<typeof T3LocalSnapshotSchema>
 
+const legacyRow = T3LocalSessionRowSchema.omit({
+  archivedAt: true, settled: true, archived: true, pinned: true, snoozed: true, group: true, section: true,
+}).extend({ section: T3LocalThreadSectionSchema.exclude(['archived']).optional() })
+
+// Exact pre-organize wire projection. Extra keys would reject the entire heartbeat.
+export const legacyT3LocalSnapshot = (snapshot: T3LocalSnapshot) => ({
+  environmentId: snapshot.environmentId, more: snapshot.more,
+  rows: snapshot.rows.filter(row => !row.archived && row.section !== 'archived')
+    .map(row => legacyRow.strip().parse(row)),
+})
+
+export const t3LocalSnapshotContents = ({ observedAt: _observedAt, ...snapshot }: T3LocalSnapshot) => snapshot
+export const foldT3ThreadGroupName = (name: string) => name.trim().normalize('NFC').toLowerCase()
+
 export const T3LocalOrganizeRequestSchema = z.object({
   id: z.string().uuid(), environmentId: z.string().uuid(), threadId: T3LocalThreadIdSchema,
-  expiresAt: z.string().datetime(), input: T3ThreadOrganizeSchema,
+  expiresAt: z.string().datetime(), remainingMs: z.number().int().positive().max(45_000).optional(),
+  input: T3ThreadOrganizeSchema,
 }).strict()
 export type T3LocalOrganizeRequest = z.infer<typeof T3LocalOrganizeRequestSchema>
 export const T3LocalOrganizeReceiptSchema = z.object({

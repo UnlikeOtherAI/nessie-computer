@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { T3LocalSnapshot } from '@nessie/executor-protocol'
 import { z } from 'zod'
 import { ownedFile, readT3Runtime, t3DataDir } from './t3-connect-discovery.js'
+import { readT3Descriptor } from './t3-code-loopback.js'
 import { verifyT3LocalSource } from './t3-local-source.js'
 import { readT3SessionDatabase } from './t3-session-reader.js'
 
@@ -27,10 +28,16 @@ export const readLocalT3Sessions = async (directory = t3DataDir()): Promise<T3Lo
     if (!await ownedFile(identity, 128) || !await ownedFile(file)) return undefined
     const environmentId = (await readFile(identity, 'utf8')).trim()
     if (!await verifyT3LocalSource(directory, runtime)) return undefined
-    const [sample, groups] = await Promise.all([readT3SessionDatabase(file), supportsGroups(directory)])
+    const [sample, groups, descriptor] = await Promise.all([
+      readT3SessionDatabase(file), supportsGroups(directory), readT3Descriptor(runtime).catch(() => undefined),
+    ])
     if (sample === 'busy' || !sample) return sample
     const live = await readT3Runtime(directory)
     if (live?.pid !== runtime.pid || live.port !== runtime.port) return undefined
-    return { environmentId, ...sample, supportsGroups: groups, supportsOrganize: true }
+    if (descriptor && descriptor.environmentId !== environmentId) return undefined
+    const groupsAvailability = descriptor?.capabilities?.threadGroups
+      ? groups ? 'enabled' : 'disabled' : 'unsupported'
+    return { environmentId, ...sample, groupsAvailability, supportsGroups: groupsAvailability === 'enabled',
+      supportsOrganize: Boolean(descriptor) }
   } catch { return undefined }
 }
