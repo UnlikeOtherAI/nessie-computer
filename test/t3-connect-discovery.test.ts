@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
+import { generateKeyPairSync, randomUUID, verify } from 'node:crypto'
 import test from 'node:test'
-import { ExecutorDaemonHeartbeatRequestSchema } from '@nessie/executor-protocol'
+import { canonicalExecutorPayload, ExecutorDaemonHeartbeatRequestSchema, type T3SessionsReport } from '@nessie/executor-protocol'
+import { ExecutorApiError } from '../src/api-client.js'
+import { heartbeatExecutor } from '../src/daemon-connection.js'
 import { t3ConnectHost, windowsMetricsPortScript } from '../src/t3-connect-discovery.js'
 import { createT3ConnectHeartbeat, ownerNamedApps } from '../src/t3-connect-heartbeat.js'
+import type { ExecutorLocalState } from '../src/state-store.js'
 
 const host = 'studio.t3coderelay.com'
 const origin = 'http://127.0.0.1:3773'
@@ -23,6 +27,34 @@ test('only a ready T3 tunnel to this runtime can supply a hostname', () => {
 const apps = { mode: 'installed' as const, disabled: [] }
 const rules = { mode: 'allowlist' as const, allowlist: ['t3 *'], denylist: [] }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+
+test('a strict old replica receives one signed legacy retry while the sampler keeps its receipt', async () => {
+  const keys = generateKeyPairSync('ed25519')
+  const state = { executorId: randomUUID(), apiBaseUrl: 'http://fixture.test', connectionEpoch: '1',
+    machinePrivateKey: keys.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url'),
+  } as ExecutorLocalState
+  const key = randomUUID()
+  const bare: T3SessionsReport = { key, digest: 'sha256:' + 'a'.repeat(64) }
+  const original: T3SessionsReport = { ...bare,
+    organized: { id: randomUUID(), result: { ok: false, code: 'approval' } } }
+  const sent: unknown[] = []
+  const permissions: unknown[] = []
+  await heartbeatExecutor(state, undefined, undefined, undefined, {
+    heartbeat: async (_url, input) => {
+      const { signature, ...payload } = input
+      assert.ok(verify(null, Buffer.from(canonicalExecutorPayload('nessie.executor.daemon.heartbeat.v1', payload)),
+        keys.publicKey, Buffer.from(signature, 'base64url')))
+      sent.push(input.t3Sessions)
+      if (sent.length === 1) throw new ExecutorApiError('Unrecognized key in session feed.', { status: 400,
+        code: 'VALIDATION_ERROR', details: { fieldErrors: { t3Sessions: ["Unrecognized key(s) in object: 'organized'"] } } })
+      return { connectionEpoch: '1', status: 'online', t3Discovery: true, t3ThreadOrganizeSupported: true }
+    },
+  }, undefined, undefined, undefined, undefined, undefined, { sessions: original,
+    legacySessions: () => bare, accepted: (_, _request, _support, canOrganize) => permissions.push(canOrganize) })
+  assert.deepEqual(sent, [original, bare])
+  assert.deepEqual(permissions, [false])
+  assert.equal(original.organized?.result.ok, false)
+})
 
 test('only an opted-in, permitted connection reports the host and pause invalidates outstanding reads', async () => {
   let reads = 0

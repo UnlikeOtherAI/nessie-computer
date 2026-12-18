@@ -14,6 +14,7 @@ const COLORS = [
   'teal', 'cyan', 'sky', 'blue', 'indigo', 'violet', 'purple', 'fuchsia', 'pink', 'rose',
 ]
 const COLOR_SET = new Set(COLORS)
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const toIso = value => {
   if (typeof value !== 'string' || !value) return null
   const ms = Date.parse(value)
@@ -53,6 +54,25 @@ const parseIcon = raw => {
   } catch {}
   return null
 }
+const parseGroup = group => {
+  if (!group || typeof group.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(group.id)
+    || typeof group.name !== 'string' || !group.name.trim() || group.name.length > 80 || /\p{Cc}/u.test(group.name)) return null
+  const { icon } = group
+  let mark
+  if (icon?.kind === 'emoji' && typeof icon.emoji === 'string' && icon.emoji.length > 0 && icon.emoji.length <= 32) {
+    mark = { kind: 'emoji', emoji: icon.emoji }
+  } else if (COLOR_SET.has(icon?.color)) {
+    if (icon.kind === 'lucide' && typeof icon.name === 'string' && icon.name.length <= 64
+      && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(icon.name)) mark = { kind: 'lucide', name: icon.name, color: icon.color }
+    if (icon.kind === 'monogram' && typeof icon.text === 'string' && icon.text.length <= 32
+      && [...graphemes.segment(icon.text)].length <= 2
+      && /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u.test(icon.text)) {
+      mark = { kind: 'monogram', text: icon.text, color: icon.color }
+    }
+  }
+  return { id: group.id, name: group.name.trim(), ...(mark ? { icon: mark } : {}),
+    ...(mark?.color ? { color: mark.color } : {}) }
+}
 const read = () => {
 try {
   const db = new DatabaseSync(workerData.file, { readOnly: true, allowExtension: false })
@@ -84,9 +104,20 @@ try {
     const hasRuntime = hasTable('provider_session_runtime')
     const nowMs = Date.now()
     const col = (cols, alias, name) => (cols.has(name) ? alias + "." + name : "NULL AS " + name)
+    const baseWhere = " WHERE t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL" +
+      (tCols.has('payload_json')
+        ? " AND (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END) IS NULL"
+        : "")
+    const candidates = "SELECT t.thread_id FROM orchestration_v2_projection_threads t" +
+      " JOIN projection_projects p ON p.project_id=t.project_id" + baseWhere +
+      (workerData.threadId ? " AND t.thread_id = ?" : "")
     const sql =
-      "WITH recent AS MATERIALIZED (" +
-      " SELECT t.thread_id, substr(t.title,1,240) AS title, t.updated_at," +
+      "WITH open AS MATERIALIZED (" + candidates + " AND t.archived_at IS NULL" +
+      " ORDER BY t.updated_at DESC, t.thread_id DESC LIMIT 1001)," +
+      " archived AS MATERIALIZED (" + candidates + " AND t.archived_at IS NOT NULL" +
+      " ORDER BY t.archived_at DESC, t.thread_id DESC LIMIT 101)," +
+      " recent AS MATERIALIZED (" +
+      " SELECT t.thread_id, substr(t.title,1,240) AS title, t.updated_at, t.archived_at," +
       "   " + col(tCols, 't', 'created_at') + "," +
       "   " + col(tCols, 't', 'default_provider') + "," +
       "   " + col(tCols, 't', 'provider_instance_id') + "," +
@@ -94,13 +125,10 @@ try {
       "   " + (pCols.has('title') ? "substr(p.title,1,120) AS project_title," : "NULL AS project_title,") +
       "   " + col(pCols, 'p', 'workspace_root') + "," +
       "   " + col(pCols, 'p', 'project_icon_json') +
-      " FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id=t.project_id" +
-      " WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL" +
-      (tCols.has('payload_json')
-        ? " AND (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END) IS NULL"
-        : "") +
-      " ORDER BY t.updated_at DESC, t.thread_id DESC LIMIT 1001)" +
-      " SELECT t.thread_id AS id, t.title, t.updated_at AS updatedAt, t.created_at AS createdAt," +
+      " FROM (SELECT thread_id FROM open UNION ALL SELECT thread_id FROM archived) ids" +
+      " JOIN orchestration_v2_projection_threads t ON t.thread_id=ids.thread_id" +
+      " JOIN projection_projects p ON p.project_id=t.project_id)" +
+      " SELECT t.thread_id AS id, t.title, t.updated_at AS updatedAt, t.created_at AS createdAt, t.archived_at AS archivedAt," +
       "   t.default_provider AS defaultProvider, t.provider_instance_id AS providerInstanceId, t.payload_json AS payloadJson," +
       "   t.project_title AS projectTitle, t.workspace_root AS workspaceRoot, t.project_icon_json AS projectIconJson," +
       "   (SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runStatus," +
@@ -123,12 +151,13 @@ try {
         ? " (SELECT COUNT(*) FROM projection_thread_pull_requests pr WHERE pr.thread_id=t.thread_id) AS prCount,"
         : " 0 AS prCount,") +
       "   1 AS ok" +
-      " FROM recent t ORDER BY t.updated_at DESC, t.thread_id DESC"
+      " FROM recent t ORDER BY t.archived_at IS NOT NULL ASC, t.archived_at DESC, t.updated_at DESC, t.thread_id DESC"
     const threads = db.prepare(sql)
     const rows = []
     let bytes = 0
     let more = false
-    for (const item of threads.iterate()) {
+    let archivedCount = 0
+    for (const item of threads.iterate(...(workerData.threadId ? [workerData.threadId, workerData.threadId] : []))) {
       let payload = {}
       try { payload = JSON.parse(String(item.payloadJson || '{}')) } catch {}
       const updatedAt = toIso(item.updatedAt) || new Date().toISOString()
@@ -143,6 +172,12 @@ try {
       const snoozedUntil = toIso(payload.snoozedUntil)
       const isSnoozed = snoozedUntil !== null && Date.parse(snoozedUntil) > nowMs
       const isSettled = payload.settledOverride === 'settled'
+      const archivedAt = toIso(item.archivedAt)
+      const group = parseGroup(payload.group)
+      if (item.archivedAt !== null && (!archivedAt || ++archivedCount > 100)) {
+        more = true
+        continue
+      }
       const isRunning = runStatus === 'running' || runStatus === 'queued' || runStatus === 'starting' || runtimeStatus === 'running'
       let status = 'ready'
       if (pendingKind === 'approval') status = 'approval'
@@ -156,7 +191,7 @@ try {
       } else if (runCompletedAt && runStatus !== 'interrupted' && runStatus !== 'cancelled' && lastVisitedAt && Date.parse(runCompletedAt) > Date.parse(lastVisitedAt)) {
         status = 'done'
       }
-      const section = isSnoozed ? 'snoozed' : isSettled ? 'settled' : pinnedAt ? 'pinned'
+      const section = archivedAt ? 'archived' : isSnoozed ? 'snoozed' : isSettled ? 'settled' : pinnedAt ? 'pinned'
         : (status === 'working' || status === 'preparing' || status === 'waiting') ? 'working' : 'active'
       const activityCandidates = [toIso(payload.latestUserMessageAt), runRequestedAt, runCompletedAt, updatedAt].filter(Boolean)
       let activityAt = updatedAt
@@ -180,7 +215,10 @@ try {
         id: String(item.id),
         title: String(item.title ?? '').slice(0, 280),
         updatedAt,
-        running: isRunning,
+        running: !archivedAt && isRunning,
+        settled: isSettled, archived: Boolean(archivedAt), pinned: Boolean(pinnedAt), snoozed: isSnoozed,
+        ...(archivedAt ? { archivedAt } : {}),
+        ...(group ? { group } : {}),
         section,
         status,
         ...(isRunning && runRequestedAt ? { workingStartedAt: runRequestedAt } : {}),
@@ -201,7 +239,7 @@ try {
       if (rows.length >= 1000 || bytes > 512 * 1024) { more = true; break }
       rows.push(row)
     }
-    parentPort.postMessage({ rows, more })
+    parentPort.postMessage({ rows, more, observedAt: new Date(nowMs).toISOString(), supportsArchive: true })
   } finally { db.close() }
 } catch (error) {
   const primary = error.errcode & 0xff
@@ -211,8 +249,9 @@ try {
 read()
 `
 
-export const readT3SessionDatabase = async (file: string, capacityOnly = false): Promise<T3SessionRead> => {
-  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly } })
+export const readT3SessionDatabase = async (file: string, capacityOnly = false,
+  threadId?: string): Promise<T3SessionRead> => {
+  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly, threadId } })
   const result = await new Promise<T3SessionRead>(resolve => {
     const done = (sample: T3SessionRead) => { clearTimeout(timeout); resolve(sample) }
     const timeout = setTimeout(() => done('busy'), 5000)

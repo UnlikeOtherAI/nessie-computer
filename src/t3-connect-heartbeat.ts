@@ -3,11 +3,13 @@ import type { LocalMcpPolicy } from './mcp-policy.js'
 import type { T3SessionsReport } from '@nessie/executor-protocol'
 import { createT3SessionSampler } from './t3-session-sampler.js'
 import { discoverT3Connect } from './t3-connect-discovery.js'
+import { mayOrganizeT3 } from './t3-code-owner-client.js'
 import type { ExecutorLocalMcpServer } from './mcp-servers.js'
 
 export type T3ConnectHeartbeat = { host?: string; sessions?: T3SessionsReport
+  legacySessions?: () => T3SessionsReport | undefined
   serviceOnly?: true
-  accepted: (enabled: boolean, request?: unknown, canReportSupport?: boolean) => void }
+  accepted: (enabled: boolean, request?: unknown, canReportSupport?: boolean, canOrganize?: boolean) => void }
 
 const isT3App = (name: string) => name === 't3' || name === 't3-code'
 
@@ -57,20 +59,23 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
     const allowed = t3AppAllowed(apps, named)
     const mayList = allowed && !localTerminalCommandRefusal(rules, ['t3', 'thread', 'list', '--json'])
     const maySuggest = allowed && !localTerminalCommandRefusal(rules, ['t3', 'status', '--json'])
+    const mayOrganize = mayList && mayOrganizeT3(rules)
     if (!mayList && !maySuggest) {
       clear()
       return undefined
     }
     if (!mayList) sessions.clear()
+    if (!mayOrganize) sessions.suspendWrites()
     if (!maySuggest) sample = undefined
     const current = generation
     return {
       ...(maySuggest && enabled && sample && sample.until > Date.now() ? { host: sample.host } : {}),
-      sessions: sessions.report(),
-      accepted: (allowed, request) => {
+      sessions: sessions.report(mayList),
+      legacySessions: () => sessions.report(mayList, true),
+      accepted: (allowed, request, _, canOrganize) => {
         if (current !== generation) return
         if (!allowed) return clear()
-        sessions.accept(mayList ? request : undefined)
+        sessions.accept(request, mayOrganize, canOrganize === true, rules, mayList)
         enabled = true
         if (!maySuggest || Date.now() < next) return
         next = Date.now() + 20_000

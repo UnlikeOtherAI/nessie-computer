@@ -99,20 +99,28 @@ export const heartbeatExecutor = async (
 ): Promise<unknown> => {
   let report = ownerPause?.paused === true
   let sample = monitor
+  let t3Report = t3
+  let legacyT3 = false
   for (;;) {
     try {
       return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, sample,
-        onMonitorRequest, imessage, t3)
+        onMonitorRequest, imessage, t3Report)
     } catch (error) {
       // During a rolling update the next heartbeat may hit an older replica.
       // Only a strict unknown-field refusal is safe to retry with that field omitted.
       const omitPause = report && ownerPausedFieldRefused(error)
       const omitDev = Boolean(sample?.dev && devMonitorFieldRefused(error))
-      if (!omitPause && !omitDev) throw error
+      const omitT3 = !legacyT3 && Boolean(t3Report?.sessions && t3OrganizeFieldsRefused(error))
+      if (!omitPause && !omitDev && !omitT3) throw error
       if (omitPause) { report = false; ownerPause?.refused() }
       if (omitDev) {
         sample = { ...sample! }
         delete sample.dev
+      }
+      if (omitT3 && t3) {
+        legacyT3 = true
+        t3Report = { ...t3, sessions: t3.legacySessions?.(),
+          accepted: (enabled, request, canReport) => t3.accepted(enabled, request, canReport, false) }
       }
     }
   }
@@ -150,6 +158,13 @@ const devMonitorFieldRefused = (error: unknown): boolean => {
     && message.startsWith('Unrecognized key') && (message.includes("'dev'") || message.includes('"dev"')))
 }
 
+export function t3OrganizeFieldsRefused(error: unknown): boolean {
+  if (!(error instanceof ExecutorApiError) || error.code !== 'VALIDATION_ERROR' || error.status !== 400) return false
+  const issues = (error.details as { fieldErrors?: { t3Sessions?: unknown } } | undefined)?.fieldErrors?.t3Sessions
+  return Array.isArray(issues) && issues.some(message => typeof message === 'string'
+    && message.startsWith('Unrecognized key') && /['"](?:organized|supportsOrganize|supportsGroups|groupsAvailability|archived|group|reason)['"]/u.test(message))
+}
+
 const sendHeartbeat = async (
   state: ExecutorLocalState,
   ownerPaused: boolean,
@@ -170,7 +185,7 @@ const sendHeartbeat = async (
   const observedAt = new Date().toISOString()
   // Each optional field joins the signed payload exactly when it is present.
   // Canonical JSON distinguishes an absent key from a present one, so a daemon
-  // that reports nothing still signs â€” and verifies â€” the payload it always did.
+  // that reports nothing still signs and verifies the payload it always did.
   const signed = {
     connectionEpoch: state.connectionEpoch,
     executorId: state.executorId,
@@ -193,7 +208,7 @@ const sendHeartbeat = async (
   const response = await api.heartbeat(state.apiBaseUrl, body)
   await onExistingSessionAccess?.(response.existingSessionsAllowed === true)
   t3?.accepted(response.t3Discovery === true && response.status === 'online', response.t3SessionsRequest,
-    response.t3SessionsSupported)
+    response.t3SessionsSupported, response.t3ThreadOrganizeSupported)
   imessage?.onSwitch(response.imessage)
   // Every answer, with replies or without: outcomes still owed are reported again.
   imessage?.onOutbox(response.imessageOutbox)
