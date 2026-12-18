@@ -171,6 +171,21 @@ export const codingSessionsServerConfigPath = (server: ExecutorLocalMcpServer): 
 )
 
 /**
+ * The servers with the built-in bridge reading the configuration beside the
+ * state that names it. Adding a computer stages its state in one directory and
+ * renames that to the executor id, so a stored path can still name the staging
+ * directory. Only the executor's own bridge is rebuilt, and its reviewed digest
+ * is kept: the bridge refuses a file there that says anything else.
+ */
+export const withBridgeInStateDirectory = (
+  servers: readonly ExecutorLocalMcpServer[], stateDir: string,
+): ExecutorLocalMcpServer[] => servers.map((server) => (
+  isBuiltinCodingSessionsServer(server)
+    ? { ...server, command: [...server.command.slice(0, -1), codingSessionsConfigPath(stateDir)] }
+    : server
+))
+
+/**
  * The servers with the built-in bridge launched by `runtime`. A stored bridge
  * names the runtime that configured it, and an update, a renamed runtime or a
  * moved app leaves that path pointing at nothing; the bridge is this executor's
