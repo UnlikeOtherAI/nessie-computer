@@ -16,6 +16,12 @@ const grant = z.object({ token: z.string().min(1).max(4096), sessionId: z.string
 const ticket = z.object({ ticket: z.string().min(1).max(4096) })
 type Dispatch = T3LocalOrganizeRequest & { group?: T3ThreadGroup; previousGroup?: T3ThreadGroup | null }
 
+const ownerLocation = (directory: string) => ['--base-dir', dirname(directory)]
+export const t3OwnerIssueArgs = (directory = t3DataDir()) => [
+  'auth', 'session', 'issue', ...ownerLocation(directory), '--subject', subject, '--scope', scope,
+  '--ttl', '30s', '--label', 'Nessie Computer session organization', '--json',
+]
+
 const wireGroup = (group?: T3ThreadGroup | null) => group ? {
   id: group.id, name: group.name, ...(group.icon ? { icon: group.icon } : {}),
 } : null
@@ -94,9 +100,7 @@ export async function dispatchLocalT3Organize(command: Dispatch, isCurrent: () =
     const allowed = (args: string[]) => !policy
       || (!localTerminalCommandRefusal(policy, ['t3', ...args]) && !localTerminalCommandRefusal(
         { ...policy, mode: 'all' }, [launch.program, ...launch.prefix, ...args]))
-    const location = ['--base-dir', dirname(directory)]
-    const issue = ['auth', 'session', 'issue', ...location, '--subject', subject, '--scope', scope,
-      '--ttl', '30s', '--label', 'Nessie Computer session organization', '--json']
+    const issue = t3OwnerIssueArgs(directory)
     if (!allowed(issue)) return 'denied'
     const issued = grant.parse(await runT3Launch(launch, issue, timeout))
     try {
@@ -108,7 +112,7 @@ export async function dispatchLocalT3Organize(command: Dispatch, isCurrent: () =
       socket.searchParams.set('wsTicket', reply.ticket)
       return await sendOrganize(socket, t3OwnerOrganizePayload(command), isCurrent)
     } finally {
-      const revoke = ['auth', 'session', 'revoke', ...location, '--', issued.sessionId]
+      const revoke = ['auth', 'session', 'revoke', ...ownerLocation(directory), '--', issued.sessionId]
       if (allowed(revoke)) await runT3Launch(launch, revoke, timeout).catch(() => undefined)
     }
   } catch { return 'offline' }

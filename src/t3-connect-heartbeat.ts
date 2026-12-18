@@ -3,6 +3,7 @@ import type { LocalMcpPolicy } from './mcp-policy.js'
 import type { T3SessionsReport } from '@nessie/executor-protocol'
 import { createT3SessionSampler } from './t3-session-sampler.js'
 import { discoverT3Connect } from './t3-connect-discovery.js'
+import { t3OwnerIssueArgs } from './t3-code-owner-client.js'
 
 export type T3ConnectHeartbeat = { host?: string; sessions?: T3SessionsReport
   serviceOnly?: true
@@ -45,8 +46,9 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
     const mayList = !disabled && !localTerminalCommandRefusal(rules, ['t3', 'thread', 'list', '--json'])
     const maySuggest = !disabled && apps.mode === 'installed'
       && !localTerminalCommandRefusal(rules, ['t3', 'status', '--json'])
+    const mayOrganize = mayList && !localTerminalCommandRefusal(rules, ['t3', ...t3OwnerIssueArgs()])
     if (!mayList && !maySuggest && !enabled) return undefined
-    if (!mayList) sessions.suspendWrites()
+    if (!mayOrganize) sessions.suspendWrites()
     if (!maySuggest) sample = undefined
     const current = generation
     return {
@@ -55,7 +57,7 @@ export function createT3ConnectHeartbeat(discover = discoverT3Connect, wake: () 
       accepted: (allowed, request, _, canOrganize) => {
         if (current !== generation) return
         if (!allowed) return clear()
-        sessions.accept(request, mayList, canOrganize === true, rules, mayList)
+        sessions.accept(request, mayOrganize, canOrganize === true, rules, mayList)
         enabled = true
         if (!maySuggest || Date.now() < next) return
         next = Date.now() + 20_000
