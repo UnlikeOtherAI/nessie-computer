@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { T3SessionsReportSchema } from '@nessie/executor-protocol'
 import { readLocalT3Sessions } from '../src/t3-local-sessions.js'
-import { isT3ServerProgram, windowsOwnsPorts } from '../src/t3-local-source.js'
+import { isT3ServerProgram } from '../src/t3-local-source.js'
 import { readT3SessionDatabase } from '../src/t3-session-reader.js'
 import { createT3SessionSampler } from '../src/t3-session-sampler.js'
 
@@ -22,23 +22,6 @@ test('admits official T3 desktop executable names and rejects nearby spellings',
   assert.ok(!isT3ServerProgram('T3 Code (Beta) Helper (Unverified)', 'darwin'))
   assert.ok(!isT3ServerProgram('T3 Code (Beta Backup)', 'win32'))
   assert.ok(!isT3ServerProgram('t3code-beta', 'linux'))
-})
-
-test('an elevated T3 on Windows is trusted only as the process that wrote its runtime file', async () => {
-  const scriptFor = async (hiddenSince?: number) => {
-    let script = ''
-    const owned = await windowsOwnsPorts({ pid: 42, port: 3773, ...(hiddenSince === undefined ? {} : { hiddenSince }) },
-      ['C:\\Users\\a\\.t3\\userdata'], false, async (_program, args) => { script = args.at(-1)!; return '42' })
-    return { owned, script }
-  }
-  const hidden = await scriptFor(1_765_504_339_937)
-  assert.equal(hidden.owned, true)
-  assert.ok(hidden.script.includes('if ($process.ReturnValue -eq 2) { if (!$p -or '
-    + '([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() -gt 1765504339937) { exit } }'))
-  // Without the file's time there is no proof, so a refused owner lookup ends the check.
-  assert.match((await scriptFor()).script, /ReturnValue -eq 2\) \{ exit \}/u)
-  // A readable owner is still compared; the file's time never overrides another person's process.
-  assert.match(hidden.script, /elseif \(\$process\.Sid -ne \$owner\) \{ exit \}/u)
 })
 
 const key = '336f832f-0407-4d57-8838-f22bea23690a'

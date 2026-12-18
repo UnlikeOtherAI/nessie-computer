@@ -4,32 +4,35 @@ import { get } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { windowsProgramList, windowsWroteRuntime, type T3Runtime } from './t3-local-source.js'
+import { windowsOlderThan, windowsOwnedPaths, windowsProgramList, type T3Runtime } from './t3-local-source.js'
 
 const run = async (program: string, args: string[]) => (await promisify(execFile)(program, args, {
   windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024, encoding: 'utf8',
 })).stdout.trim()
 
-export const windowsMetricsPortScript = ({ pid, hiddenSince }: Pick<T3Runtime, 'pid' | 'hiddenSince'>): string => [
+export const windowsMetricsPortScript = (
+  { pid, hiddenSince }: Pick<T3Runtime, 'pid' | 'hiddenSince'>, directory: string,
+): string => [
   "$ErrorActionPreference = 'Stop'",
   "$ProgressPreference = 'SilentlyContinue'",
   `if ((Get-Process -Id ${pid}).ProcessName -notin ${windowsProgramList}) { exit }`,
+  `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -Property CreationDate`,
   ...(hiddenSince === undefined ? [] : [
-    `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -Property CreationDate`,
-    windowsWroteRuntime(hiddenSince),
+    ...windowsOwnedPaths([directory, join(directory, 'server-runtime.json')], true), windowsOlderThan(hiddenSince),
   ]),
-  `$child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${pid} AND Name = 'cloudflared.exe'" -Property ProcessId)`,
-  'if ($child.Count -ne 1) { exit }',
+  `$child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${pid} AND Name = 'cloudflared.exe'" -Property ProcessId,CreationDate)`,
+  // An older connector belonged to an earlier process with this id.
+  'if ($child.Count -ne 1 -or $child[0].CreationDate -lt $p.CreationDate) { exit }',
   '(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -OwningProcess $child[0].ProcessId).LocalPort',
-].join('; ')
+].join('\n')
 
 // Only inspect the managed connector child of T3's published runtime. Neither
 // command lines (which can contain a tunnel token) nor open ports on the LAN
 // are discovery inputs.
-const metricsPort = async (runtime: T3Runtime) => {
+const metricsPort = async (runtime: T3Runtime, directory: string) => {
   if (process.platform === 'win32') {
     const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    const encoded = Buffer.from(windowsMetricsPortScript(runtime), 'utf16le').toString('base64')
+    const encoded = Buffer.from(windowsMetricsPortScript(runtime, directory), 'utf16le').toString('base64')
     return Number(await run(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]))
   }
   if (process.platform !== 'linux' && process.platform !== 'darwin') return undefined
@@ -100,10 +103,11 @@ export const readT3Runtime = async (directory = t3DataDir()) => {
     process.kill(runtime.pid, 0)
     return found
   } catch (error) {
-    // Windows refuses to let this process signal an elevated T3, so it is running but hidden.
+    // Windows refuses to let this process signal an elevated T3, or anyone else's process.
+    // The caller must prove which: see windowsOlderThan.
     const hiddenSince = typeof runtime.startedAt === 'string' ? Date.parse(runtime.startedAt) : Number.NaN
     if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM'
-      || !Number.isSafeInteger(hiddenSince)) throw error
+      || !Number.isSafeInteger(hiddenSince) || hiddenSince > Date.now()) throw error
     return { ...found, hiddenSince }
   }
 }
@@ -111,9 +115,10 @@ export const readT3Runtime = async (directory = t3DataDir()) => {
 /** T3 Code's server-runtime.json and the two status documents read by ManagedEndpointRuntime. */
 export const discoverT3Connect = async (): Promise<string | undefined> => {
   try {
-    const runtime = await readT3Runtime()
+    const directory = t3DataDir()
+    const runtime = await readT3Runtime(directory)
     if (!runtime) return undefined
-    const port = await metricsPort(runtime)
+    const port = await metricsPort(runtime, directory)
     if (!port || !Number.isInteger(port) || port < 1 || port > 65535) return undefined
     const ready = await statusJson(port, 'ready')
     return t3ConnectHost(String(runtime.origin), ready, await statusJson(port, 'config'))

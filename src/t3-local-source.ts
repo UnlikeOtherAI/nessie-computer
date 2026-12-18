@@ -13,13 +13,35 @@ const cliPrograms = ['t3', 't3code', 't3-code', 'node', 'bun']
 const windowsPrograms = [...cliPrograms, ...desktopPrograms]
 export const windowsProgramList = windowsPrograms.map(name => "'" + name + "'").join(',')
 /**
- * PowerShell that stops unless `$p` is the process that wrote the runtime file.
- * Windows keeps the owner of an elevated process from an ordinary one, even when
- * one person runs both. Only that person or an administrator can write the file,
- * and a process created before it was written has held its id ever since.
+ * PowerShell that stops unless this person or the administrators own every path.
+ * An elevated T3 creates its files for the administrators. `exclusive` also
+ * stops when anyone else may change a path.
  */
-export const windowsWroteRuntime = (hiddenSince: number | undefined) => hiddenSince === undefined ? 'exit'
-  : 'if (!$p -or ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() -gt ' + hiddenSince + ') { exit }'
+export const windowsOwnedPaths = (paths: string[], exclusive: boolean) => [
+  '$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+  'foreach ($path in @(' + paths.map(path => "'" + path.replaceAll("'", "''") + "'").join(',') + ')) {',
+  '  $acl = if ([IO.Directory]::Exists($path)) { [IO.Directory]::GetAccessControl($path) }',
+  '    else { [IO.File]::GetAccessControl($path) }',
+  "  if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $owner,'S-1-5-32-544') { exit }",
+  ...(exclusive ? [
+    '  foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {',
+    "    if ($rule.AccessControlType -eq 'Allow' -and $rule.PropagationFlags -notmatch 'InheritOnly' -and",
+    "      $rule.IdentityReference.Value -notin $owner,'S-1-5-32-544','S-1-5-18' -and",
+    // Any right to write, append, delete, or change attributes, permissions or owner.
+    '      ([int]$rule.FileSystemRights -band 0x500D0156)) { exit }',
+    '  }',
+  ] : []),
+  '}',
+]
+/**
+ * PowerShell that stops unless the process `$p` is older than the runtime file.
+ * Windows hides the owner of an elevated process from an ordinary one, even when
+ * one person runs both, but also the owner of another person's process. Where
+ * nobody else may change the file, a process created before T3 wrote it has held
+ * its id ever since, so it is that T3.
+ */
+export const windowsOlderThan = (hiddenSince: number) =>
+  'if (([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() -gt ' + hiddenSince + ') { exit }'
 const macHelpers = [' Helper', ' Helper (GPU)', ' Helper (Plugin)', ' Helper (Renderer)']
 export function isT3ServerProgram(name: string, platform: NodeJS.Platform) {
   const macPrograms = desktopPrograms.flatMap(program => [program, ...macHelpers.map(suffix => program + suffix)])
@@ -30,8 +52,8 @@ export function isT3ServerProgram(name: string, platform: NodeJS.Platform) {
 const files = ['server-runtime.json', 'environment-id', database, database + '-wal', database + '-shm']
 export type VerifyBudget = { until: number; signal: AbortSignal }
 const run = async (program: string, args: string[], budget?: VerifyBudget) => {
-  // Starting PowerShell and its queries takes 3 to 4 seconds on a slower Windows computer.
-  const timeout = budget ? budget.until - Date.now() : 10_000
+  // Starting PowerShell and its queries takes 3 to 5 seconds on a slower Windows computer.
+  const timeout = budget ? budget.until - Date.now() : process.platform === 'win32' ? 10_000 : 4000
   if (timeout <= 0) throw new Error('T3 verification deadline reached')
   return (await promisify(execFile)(program, args, {
     windowsHide: true, timeout, signal: budget?.signal, maxBuffer: 128 * 1024, encoding: 'utf8',
@@ -68,23 +90,15 @@ export const windowsOwnsPorts = async (
   { pid, port, hiddenSince }: Runtime, paths: string[], bearer: boolean, execute = run,
 ) => {
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const literals = paths.map(path => "'" + path.replaceAll("'", "''") + "'").join(',')
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    '$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
     'if ((Get-Process -Id ' + pid + ').ProcessName -notin ' + windowsProgramList + ') { exit }',
     '$p = Get-CimInstance Win32_Process -Filter "ProcessId = ' + pid + '"',
     '$process = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid',
-    'if ($process.ReturnValue -eq 2) { ' + windowsWroteRuntime(hiddenSince) + ' }', // 2 is access denied
+    ...windowsOwnedPaths(paths, hiddenSince !== undefined),
+    // 2 is access denied.
+    'if ($process.ReturnValue -eq 2) { ' + (hiddenSince === undefined ? 'exit' : windowsOlderThan(hiddenSince)) + ' }',
     'elseif ($process.Sid -ne $owner) { exit }',
-    'foreach ($path in @(' + literals + ')) {',
-    '  $acl = if ([IO.Directory]::Exists($path)) { [IO.Directory]::GetAccessControl($path) }',
-    '    else { [IO.File]::GetAccessControl($path) }',
-    '  $fileOwner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value',
-    '  if ($fileOwner -eq $owner) { continue }',
-    "  if ((Split-Path $path -Leaf) -eq 'server-runtime.json' -and $fileOwner -eq 'S-1-5-32-544') { continue }",
-    '  exit',
-    '}',
     bearer ? '$addresses = @("127.0.0.1")' : '$addresses = @("127.0.0.1","0.0.0.0","::","::ffff:127.0.0.1")',
     'Get-NetTCPConnection -State Listen -LocalPort ' + port
       + ' | Where-Object { $_.LocalAddress -in $addresses } | ForEach-Object { $_.OwningProcess }',

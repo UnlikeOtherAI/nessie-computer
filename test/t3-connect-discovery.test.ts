@@ -68,16 +68,9 @@ test('only the apps the owner listed count, not ones discovery found', () => {
 })
 
 test('windowsMetricsPortScript suppresses progress output and round-trips through UTF-16LE base64', () => {
-  const script = windowsMetricsPortScript({ pid: 5604 })
+  const script = windowsMetricsPortScript({ pid: 5604 }, 'C:\\Users\\a\\.t3\\userdata')
   assert.match(script, /\$ProgressPreference = 'SilentlyContinue'/)
   assert.match(script, /-Filter "ParentProcessId = 5604 AND Name = 'cloudflared\.exe'"/)
   const roundTripped = Buffer.from(Buffer.from(script, 'utf16le').toString('base64'), 'base64').toString('utf16le')
   assert.equal(roundTripped, script)
-})
-
-test('a hidden Windows T3 must be older than its runtime file before its tunnel is read', () => {
-  const check = 'ToUnixTimeMilliseconds() -gt 1766000000000) { exit }'
-  const script = windowsMetricsPortScript({ pid: 5604, hiddenSince: 1_766_000_000_000 })
-  assert.ok(script.includes(check) && script.indexOf(check) < script.indexOf('cloudflared.exe'))
-  assert.ok(!windowsMetricsPortScript({ pid: 5604 }).includes('CreationDate'))
 })

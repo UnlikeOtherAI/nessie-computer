@@ -31,13 +31,15 @@ export async function toolOnPath(name: string, searchPath = process.env.PATH): P
   return uncertain ? 'unknown' : 'missing'
 }
 
-async function activeT3Sessions(): Promise<Pick<ExecutorDevTelemetry, 'activeT3Sessions' | 'activeT3ThreadIds'>> {
+async function activeT3Sessions(signal?: AbortSignal): Promise<Pick<ExecutorDevTelemetry, 'activeT3Sessions' | 'activeT3ThreadIds'>> {
   const unknown = { activeT3Sessions: null }
   try {
     const directory = t3DataDir()
     const runtime = await readT3Runtime(directory)
     const database = join(directory, 'statev2.sqlite')
-    if (!runtime || !await ownedFile(database) || !await verifyT3LocalSource(directory, runtime)) return unknown
+    const budget = signal && { until: Date.now() + 10_000, signal }
+    if (!runtime || !await ownedFile(database)
+      || !await verifyT3LocalSource(directory, runtime, false, budget)) return unknown
     const result = await readT3SessionDatabase(database, true)
     const current = await readT3Runtime(directory)
     if (!result || result === 'busy' || current?.pid !== runtime.pid || current.port !== runtime.port) return unknown
@@ -46,9 +48,9 @@ async function activeT3Sessions(): Promise<Pick<ExecutorDevTelemetry, 'activeT3S
   } catch { return unknown }
 }
 
-export async function readDevHostTelemetry(): Promise<ExecutorDevTelemetry> {
+export async function readDevHostTelemetry(signal?: AbortSignal): Promise<ExecutorDevTelemetry> {
   const capturedAt = new Date().toISOString()
-  const [sessions, availability] = await Promise.all([activeT3Sessions(),
+  const [sessions, availability] = await Promise.all([activeT3Sessions(signal),
     Promise.all(tools.map(async name => [name, await toolOnPath(name)] as const))])
   return { capturedAt, ...sessions, toolchain: Object.fromEntries(availability) }
 }

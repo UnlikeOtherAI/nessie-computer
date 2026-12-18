@@ -27,6 +27,7 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
   let subscriptionsIncomplete = false
   let connected = false
   let stopped = false
+  const stopping = new AbortController()
   let sampling: Promise<void> | undefined
   let probing: Promise<void> | undefined
   let lastProbe = 0
@@ -42,7 +43,7 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
     }
     if (!samplingDev && watching() && devSupported && (lastDev === 0 || now() - lastDev >= 10_000)) {
       lastDev = now()
-      samplingDev = (dependencies.devSample ?? readDevHostTelemetry)().then(value => {
+      samplingDev = (dependencies.devSample ?? readDevHostTelemetry)(stopping.signal).then(value => {
         if (watching() && devSupported) dev = value
       }, () => undefined).finally(() => { samplingDev = undefined })
     }
@@ -96,6 +97,7 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
     },
     stop: async (): Promise<void> => {
       stopped = true
+      stopping.abort()
       clearInterval(interval)
       await Promise.allSettled([sampling, probing, samplingDev])
     },

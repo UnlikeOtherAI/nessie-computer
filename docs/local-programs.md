@@ -131,12 +131,14 @@ need T3 Code as a local app: under `installed` unless `t3-code` (or `t3`) is in
 Removing it stops both at once. The command rules must also allow
 `t3 thread list --json` and `t3 status --json`. On Windows the T3 server must
 run under the owner's account. It may run elevated, as it does from a scheduled
-task with an S4U logon for an administrator account. Windows then refuses an
-ordinary process the server's owner, so the computer checks instead that the
-process was created before T3 wrote `server-runtime.json`. Only the owner or an
-administrator can write that file, and such a process has held its id since, so
-it is the one that wrote it. Without a `startedAt` in the file there is no proof
-and the server is skipped.
+task with an S4U logon for an administrator account. Windows hides the owner of
+such a process from an ordinary one, just as it hides the owner of another
+person's process. The computer then requires two things instead. Only the owner,
+the administrators or Windows itself may be able to change T3's `userdata`
+folder and `server-runtime.json`. And the process must have been created before
+the `startedAt` in that file, so it has held its id since T3 wrote it. If either
+is missing, or `startedAt` is in the future, the server is skipped. A
+`T3CODE_HOME` on a drive where every signed-in person can write is skipped too.
 Remote (`url`, `http`, `sse`) servers are
 not local apps. A name is fitted to the server grammar (`node_repl` becomes
 `node-repl`) or the server is left out; the first source to claim a name keeps
