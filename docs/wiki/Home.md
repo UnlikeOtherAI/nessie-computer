@@ -14,6 +14,7 @@ installed there. Everything they can use is decided on the computer, by you.
 
 | I want to… | Read |
 |---|---|
+| Open a local build dashboard | [Builderella](Builderella.md) |
 | Stop agents for a while | [Pause and resume](Pause-and-resume.md) |
 | Use one computer for several teams | [Several teams on one computer](Several-teams-on-one-computer.md) |
 | Choose which programs agents may start | [Programs](Programs.md) |
