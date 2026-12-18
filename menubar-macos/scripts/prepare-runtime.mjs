@@ -12,11 +12,23 @@ import { prepareMacExecutorRuntime } from '../../packaging/macos/prepare-runtime
 const appDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const repositoryDirectory = resolve(appDirectory, '..')
 
-const outputDirectory = process.argv[2]
-  ? resolve(process.argv[2])
+const args = process.argv.slice(2)
+let outputArg
+let archArg = process.env.NESSIE_EXECUTOR_ARCH
+for (let index = 0; index < args.length; index += 1) {
+  if (args[index] === '--arch') {
+    archArg = args[index + 1]
+    index += 1
+  } else if (!outputArg) {
+    outputArg = args[index]
+  }
+}
+
+const outputDirectory = outputArg
+  ? resolve(outputArg)
   : resolve(appDirectory, 'build/executor-runtime')
 
-const prepared = await prepareMacExecutorRuntime(repositoryDirectory, outputDirectory)
+const prepared = await prepareMacExecutorRuntime(repositoryDirectory, outputDirectory, undefined, archArg)
 
 // The build script copies this directory into the app bundle's Resources, so the
 // last line is the path it reads.

@@ -51,6 +51,14 @@ test('stable composition refuses a release missing any supported platform', asyn
   }
 })
 
+test('preview and stable catalogs accept optional Intel macOS DMG assets', async t => {
+  const intelName = `NessieExecutor_${version}_x64.dmg`
+  assert.equal(targetFor(intelName, version), 'darwin-x64-dmg')
+  const directory = await fixture(t, [...Object.values(packages).flat(), intelName])
+  const manifest = await composeManifest({ ...facts, directory, channel: 'stable' })
+  assert.equal(manifest.targets['darwin-x64-dmg']?.[0]?.name, intelName)
+})
+
 test('preview can select one complete platform without enabling other platforms', async t => {
   for (const [target, names] of Object.entries(packages)) {
     const directory = await fixture(t, names)

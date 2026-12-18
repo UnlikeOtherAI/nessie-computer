@@ -13,7 +13,13 @@ pub(super) fn target() -> UpdateResult<Target> {
         return Err("update.unsupported_platform");
     }
     #[cfg(target_os = "macos")]
-    { if std::env::consts::ARCH == "aarch64" { Ok(Target::DarwinArm64Dmg) } else { Err("update.unsupported_platform") } }
+    {
+        match std::env::consts::ARCH {
+            "aarch64" => Ok(Target::DarwinArm64Dmg),
+            "x86_64" => Ok(Target::DarwinX64Dmg),
+            _ => Err("update.unsupported_platform"),
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         if std::env::consts::ARCH != "x86_64" { return Err("update.unsupported_platform"); }
@@ -63,10 +69,15 @@ pub(super) fn inspect(mut command: Command, input: Option<Vec<u8>>) -> UpdateRes
 fn package(manifest: &Manifest, directory: &Path) -> UpdateResult<PathBuf> {
     let target = target()?;
     let assets = manifest.targets.get(&target).ok_or("update.unsupported_platform")?;
-    let suffix = match target { Target::DarwinArm64Dmg => ".dmg", Target::LinuxX64Deb => ".deb",
-        Target::LinuxX64Rpm => ".rpm", _ => return Err("update.unsupported_platform") };
+    let suffix = match target {
+        Target::DarwinArm64Dmg | Target::DarwinX64Dmg => ".dmg",
+        Target::LinuxX64Deb => ".deb",
+        Target::LinuxX64Rpm => ".rpm",
+        _ => return Err("update.unsupported_platform"),
+    };
     let packages: Vec<_> = assets.iter().filter(|asset| asset.name.ends_with(suffix)).collect();
-    if packages.len() != 1 || assets.len() != if target == Target::DarwinArm64Dmg { 1 } else { 2 } {
+    let expected = if matches!(target, Target::DarwinArm64Dmg | Target::DarwinX64Dmg) { 1 } else { 2 };
+    if packages.len() != 1 || assets.len() != expected {
         return Err("update.invalid_package");
     }
     Ok(directory.join(&packages[0].name))

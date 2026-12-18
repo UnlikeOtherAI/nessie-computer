@@ -16,6 +16,8 @@ pub enum Target {
     WindowsX64Msi,
     #[serde(rename = "darwin-arm64-dmg")]
     DarwinArm64Dmg,
+    #[serde(rename = "darwin-x64-dmg")]
+    DarwinX64Dmg,
     #[serde(rename = "linux-x64-deb")]
     LinuxX64Deb,
     #[serde(rename = "linux-x64-rpm")]

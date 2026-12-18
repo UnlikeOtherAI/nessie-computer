@@ -25,6 +25,7 @@ import { promisify } from 'node:util'
 import { prepareMacExecutorRuntime } from './prepare-runtime.mjs'
 import { finishMacManagedManifest } from './managed-release.mjs'
 import { signMacApp, notarizeAndStaple } from './sign-app.mjs'
+import { assertMontereyDeploymentTarget } from '../cli/release-plan.mjs'
 import {
   APPLICATIONS_SYMLINK_NAME,
   APPLICATIONS_SYMLINK_TARGET,
@@ -33,6 +34,7 @@ import {
   EXECUTOR_RUNTIME_DIRECTORY,
   assertBundleIdentifier,
   codesignArguments,
+  dmgArchitecture,
   dmgFileName,
   dmgVolumeName,
   gatekeeperAssessArguments,
@@ -78,12 +80,20 @@ const exists = async (path) => {
  * that contract and is told so here, rather than leaving a later step to fail on
  * a path that was never a path.
  */
-const buildApp = async () => {
+const resolveTargetArchitecture = () => {
+  const args = process.argv.slice(2)
+  const flagIndex = args.indexOf('--arch')
+  const raw = flagIndex >= 0 ? args[flagIndex + 1] : (process.env.NESSIE_EXECUTOR_ARCH ?? process.arch)
+  return dmgArchitecture(raw === 'x86_64' ? 'x64' : raw)
+}
+
+const buildApp = async (architecture) => {
   const scriptPath = resolve(repositoryDirectory, BUILD_APP_SCRIPT)
   if (!await exists(scriptPath)) throw new Error(missingBuildScriptMessage(scriptPath))
   const { stdout } = await run(scriptPath, [
     '--configuration', 'Release',
     '--output', buildDirectory,
+    '--arch', architecture === 'x64' ? 'x86_64' : 'arm64',
   ], { cwd: repositoryDirectory, maxBuffer: 64 * 1024 * 1024 })
   process.stdout.write(stdout)
   const lastLine = stdout.split('\n').map((line) => line.trim()).filter(Boolean).at(-1)
@@ -115,8 +125,21 @@ const plistValue = async (appPath, key) => {
  * here: the desktop bundle, the Linux package and this installer are three
  * callers of one preparation.
  */
-const embedExecutorRuntime = async (appPath, version) => prepareMacExecutorRuntime(repositoryDirectory,
-  join(appPath, EXECUTOR_RUNTIME_DIRECTORY), version)
+const embedExecutorRuntime = async (appPath, version, architecture) => prepareMacExecutorRuntime(
+  repositoryDirectory,
+  join(appPath, EXECUTOR_RUNTIME_DIRECTORY),
+  version,
+  architecture,
+)
+
+const verifyIntelMontereyBinaries = async (appPath, runtime) => {
+  const mainExecutable = join(appPath, 'Contents/MacOS', await plistValue(appPath, 'CFBundleExecutable'))
+  for (const binary of [mainExecutable, runtime.nodePath, join(runtime.runtimeDirectory, 'nessie-executor-native')]) {
+    await run('lipo', [binary, '-verify_arch', 'x86_64'])
+    const { stdout } = await run('otool', ['-arch', 'x86_64', '-l', binary])
+    assertMontereyDeploymentTarget(stdout)
+  }
+}
 
 const sha256File = async (path) => createHash('sha256').update(await readFile(path)).digest('hex')
 
@@ -147,20 +170,22 @@ const mode = resolveBuildMode(process.env, {
   requireSigned: process.argv.includes('--require-signed'),
 })
 
+const architecture = resolveTargetArchitecture()
 await mkdir(outputDirectory, { recursive: true })
 await rm(buildDirectory, { force: true, recursive: true })
 await mkdir(buildDirectory, { recursive: true })
 
-const appPath = await buildApp()
+const appPath = await buildApp(architecture)
 assertBundleIdentifier(await plistValue(appPath, 'CFBundleIdentifier'))
 const version = resolveDmgVersion({
   bundleVersion: await plistValue(appPath, 'CFBundleShortVersionString'),
   declared: process.env.NESSIE_EXECUTOR_VERSION,
 })
-const name = dmgFileName(version, process.arch, mode.kind)
+const name = dmgFileName(version, architecture, mode.kind)
 const packagePath = join(outputDirectory, name)
 
-const runtime = await embedExecutorRuntime(appPath, version)
+const runtime = await embedExecutorRuntime(appPath, version, architecture)
+if (architecture === 'x64') await verifyIntelMontereyBinaries(appPath, runtime)
 
 if (mode.kind === 'release') {
   await signMacApp(appPath, mode, runtime)

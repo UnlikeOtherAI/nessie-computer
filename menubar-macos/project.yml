@@ -11,13 +11,12 @@ options:
   bundleIdPrefix: com.unlikeotherai.nessie.executor
   createIntermediateGroups: true
   deploymentTarget:
-    macOS: "15.0"
+    macOS: "12.0"
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    # Apple Silicon only, which is the executor's own macOS support statement
-    # (executor/src/host-platform.ts refuses an Intel Mac rather than degrading).
-    ARCHS: arm64
+    # Apple Silicon and Intel Macs on macOS 12+; packaging selects one arch per DMG.
+    ARCHS: arm64 x86_64
     ONLY_ACTIVE_ARCH: NO
     # The version the DMG is named after, so the installer pipeline has a real
     # one to read out of CFBundleShortVersionString rather than a placeholder.

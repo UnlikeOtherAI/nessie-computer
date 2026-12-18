@@ -22,7 +22,7 @@ for (const [file, entitlements] of [
   [join(runtime.runtimeDirectory, 'nessie-executor-native'), null],
 ]) {
   if (process.arch === 'x64') {
-    await run('lipo', ['-verify_arch', 'x86_64', file])
+    await run('lipo', [file, '-verify_arch', 'x86_64'])
     const { stdout } = await run('otool', ['-arch', 'x86_64', '-l', file])
     assertMontereyDeploymentTarget(stdout)
   }

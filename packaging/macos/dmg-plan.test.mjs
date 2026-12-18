@@ -430,14 +430,15 @@ test('the app build contract is stated, and its absence is a named state', () =>
   assert.ok(buildScript.includes("lastLine.endsWith('.app')"))
 })
 
-test('the architecture is the build host’s, because the Node is', () => {
+test('the architecture defaults to the build host and supports x64 Monterey builds', () => {
   assert.deepEqual(DMG_ARCHITECTURES, ['arm64', 'x64'])
   assert.equal(dmgArchitecture('arm64'), 'arm64')
+  assert.equal(dmgArchitecture('x64'), 'x64')
   for (const architecture of ['x86_64', 'aarch64', 'universal', '']) {
     assert.throws(() => dmgArchitecture(architecture), /not a macOS architecture/)
   }
-  // process.arch, not a flag: prepare-runtime copies the running Node binary.
-  assert.ok(buildScript.includes('dmgFileName(version, process.arch, mode.kind)'))
+  assert.ok(buildScript.includes('dmgFileName(version, architecture, mode.kind)'))
+  assert.ok(buildScript.includes('process.env.NESSIE_EXECUTOR_ARCH ?? process.arch'))
 })
 
 test('host entitlements apply only to the outer bundle', () => {
