@@ -26,6 +26,7 @@ import { createDaemonLiveState } from './daemon-live-state.js'
 import { watchLocalFiles } from './daemon-local-watch.js'
 import { createDaemonOwnerPause } from './daemon-owner-pause.js'
 import { createBuilderellaHeartbeat } from './builderella-heartbeat.js'
+import { createT3LocalBridgeHeartbeat } from './t3-local-bridge-heartbeat.js'
 import { createT3ConnectHeartbeat, ownerNamedApps } from './t3-connect-heartbeat.js'
 import { createDaemonIMessage } from './imessage/imessage-daemon.js'
 import { createDaemonToolbox } from './daemon-tools.js'
@@ -191,6 +192,7 @@ export const serveExecutor = async (
     let lastSoftwareAt = 0
     let softwareIdle = false
     const builderella = createBuilderellaHeartbeat(() => { if (!shuttingDown) cadence.wake(['heartbeat']) })
+    const t3LocalBridge = createT3LocalBridgeHeartbeat(() => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const t3Connect = createT3ConnectHeartbeat(undefined, () => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const heartbeat = createNonOverlappingExecutorTask(async () => {
       let attempt = beginCodingSessionExchange(toolbox, live)
@@ -228,6 +230,8 @@ export const serveExecutor = async (
             ownerNamedApps(live.current.mcpServers)),
           builderella(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
             localMcpPolicyOf(live.current), ownerNamedApps(live.current.mcpServers)),
+          t3LocalBridge(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
+            localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers)),
         )
         if (!attempt.current()) return
         await reportConnecting(false)
@@ -379,6 +383,7 @@ export const serveExecutor = async (
       saved.stop()
       doorbell.stop()
       await t3Lane?.close()
+      await t3LocalBridge.dispose()
       // Capture, publication, read demand and native/server withdrawal join
       // before global API cancellation and physical source owner release.
       await closeRetained()

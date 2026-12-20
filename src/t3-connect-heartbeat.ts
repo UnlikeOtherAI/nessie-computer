@@ -16,7 +16,7 @@ const isT3App = (name: string) => name === 't3' || name === 't3-code'
 /** T3 Code is one of the team's local apps: every installed app under `installed`,
  * or one the owner named under `listed` (what every older connection reads as).
  * Both the session list and the T3 Connect host need it. */
-const t3AppAllowed = (apps: LocalMcpPolicy, named: readonly string[]) =>
+export const t3AppAllowed = (apps: LocalMcpPolicy, named: readonly string[]) =>
   !apps.disabled.some(isT3App) && (apps.mode === 'installed' || named.some(isT3App))
 
 /** The apps the owner listed; discovered ones carry the `source` that found them. */

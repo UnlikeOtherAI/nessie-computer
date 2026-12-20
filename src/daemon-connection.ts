@@ -15,6 +15,7 @@ import {
   type ExecutorSoftwareUpdateRequest,
 } from '@nessie/executor-protocol'
 import type { BuilderellaHeartbeat } from './builderella-heartbeat.js'
+import type { T3LocalBridgeHeartbeat } from './t3-local-bridge-heartbeat.js'
 import type { T3ConnectHeartbeat } from './t3-connect-heartbeat.js'
 import { executorApi, ExecutorApiError, type ExecutorApiClient } from './api-client.js'
 import { signExecutorDaemonPayload } from './daemon-signature.js'
@@ -98,6 +99,7 @@ export const heartbeatExecutor = async (
   imessage?: IMessageHeartbeat,
   t3?: T3ConnectHeartbeat,
   builderella?: BuilderellaHeartbeat,
+  t3LocalBridge?: T3LocalBridgeHeartbeat,
 ): Promise<unknown> => {
   let report = ownerPause?.paused === true
   let sample = monitor
@@ -106,7 +108,7 @@ export const heartbeatExecutor = async (
   for (;;) {
     try {
       return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, sample,
-        onMonitorRequest, imessage, t3Report, builderella)
+        onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge)
     } catch (error) {
       // During a rolling update the next heartbeat may hit an older replica.
       // Only a strict unknown-field refusal is safe to retry with that field omitted.
@@ -116,8 +118,12 @@ export const heartbeatExecutor = async (
       const omitDashboard = builderella?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         && JSON.stringify(error.details ?? error.message).includes('builderella')
-      if (!omitPause && !omitDev && !omitT3 && !omitDashboard) throw error
+      const omitT3Bridge = t3LocalBridge?.report && error instanceof ExecutorApiError
+        && error.status === 400 && error.code === 'VALIDATION_ERROR'
+        && JSON.stringify(error.details ?? error.message).includes('t3LocalBridge')
+      if (!omitPause && !omitDev && !omitT3 && !omitDashboard && !omitT3Bridge) throw error
       if (omitDashboard) builderella = undefined
+      if (omitT3Bridge) t3LocalBridge = undefined
       if (omitPause) { report = false; ownerPause?.refused() }
       if (omitDev) {
         sample = { ...sample! }
@@ -185,6 +191,7 @@ const sendHeartbeat = async (
   imessage: IMessageHeartbeat | undefined,
   t3: T3ConnectHeartbeat | undefined,
   builderella?: BuilderellaHeartbeat,
+  t3LocalBridge?: T3LocalBridgeHeartbeat,
 ): Promise<unknown> => {
   if (!state.connectionEpoch) {
     throw new Error('This team is not connected from this computer right now.')
@@ -205,6 +212,7 @@ const sendHeartbeat = async (
     ...(monitor === undefined ? {} : { monitor: ExecutorMonitorSnapshotSchema.parse(monitor) }),
     ...(onMonitorRequest ? { monitorVersion: 1 as const } : {}),
     ...(builderella?.report && !ownerPaused ? { builderella: builderella.report } : {}),
+    ...(t3LocalBridge?.report && !ownerPaused ? { t3LocalBridge: t3LocalBridge.report } : {}),
     ...(t3?.serviceOnly ? { t3SessionsServiceOnly: true as const } : {}),
     ...(t3?.sessions && !ownerPaused ? { t3Sessions: t3.sessions } : {}),
     ...(t3?.host && !ownerPaused ? { t3ConnectHost: t3.host } : {}),
@@ -216,6 +224,10 @@ const sendHeartbeat = async (
   const response = await api.heartbeat(state.apiBaseUrl, body)
   await onExistingSessionAccess?.(response.existingSessionsAllowed === true)
   builderella?.accepted(response.builderellaSupported === true && response.status === 'online', response.builderellaRequests)
+  t3LocalBridge?.accepted(
+    response.t3LocalBridgeSupported === true && response.status === 'online',
+    response.t3LocalBridgeRequests,
+  )
   t3?.accepted(response.t3Discovery === true && response.status === 'online', response.t3SessionsRequest,
     response.t3SessionsSupported, response.t3ThreadOrganizeSupported)
   imessage?.onSwitch(response.imessage)

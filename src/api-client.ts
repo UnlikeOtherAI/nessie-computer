@@ -85,6 +85,8 @@ export type ExecutorApiClient = {
     devMonitorSupported?: true
     builderellaSupported?: true
     builderellaRequests?: unknown
+    t3LocalBridgeSupported?: true
+    t3LocalBridgeRequests?: unknown
     t3Discovery?: true
     t3SessionsRequest?: unknown
     t3SessionsSupported?: true

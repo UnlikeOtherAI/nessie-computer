@@ -60,14 +60,16 @@ include linked computers. It can tell you which ones it couldn't check.
 Starting a thread or sending a message stays local to this computer.
 [How session access works](docs/t3-code-mcp.md)
 
-To see your own T3 sessions, choose **Computers → your computer → Sessions**
-in Nessie and turn on **Show T3 sessions**. The same local permissions apply.
-Nessie Computer reads the running T3 Code v2 server's local thread list in
-read-only mode. It shares titles, identifiers, activity and update times with
-your private pairing. You don't need a tunnel or another sign-in. This list
-omits messages. Turning the switch off deletes the list from Nessie. On Windows,
-use a connection from the Nessie Computer tray. The Windows service runs
-under a separate account and cannot read your profile.
+Open **Dev → Sessions** or **Computers → your computer → Sessions** in Nessie.
+With the default settings, your private pairing lists local sessions while
+T3 Code v2 is running. Open a session to read earlier messages, inspect work,
+send instructions, answer requests or stop a run. You don't need a tunnel,
+a separate sign-in or a grant for each session. The list contains titles and
+activity. Opening a session requests its history from your computer.
+
+Turn off **Show T3 sessions** to remove the list and stop local session access.
+On Windows, use a connection from the Nessie Computer tray. The Windows service
+runs under a separate account and cannot read your profile.
 
 ## Everyday tasks
 
