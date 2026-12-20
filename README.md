@@ -158,7 +158,9 @@ limits are recorded in [automatic updates](docs/automatic-updates.md).
 
 To use **Dev → Builderella**, connect Nessie Computer on the machine that runs the
 Builderella controller. Sign in locally with `bella login` using pinned HTTPS.
-The controller must listen on IPv4 loopback at the login's port. Allow Builderella
+Nessie Computer checks the login's port on loopback and on this machine's own
+IPv4 and IPv6 addresses. A local name such as `builder.local` works even without
+mDNS. If the port or certificate changes, sign in again. Allow Builderella
 under **All installed apps** or name `bella` or `builderella` in the team's local
 apps. Windows service-only connections do not inspect a person's login.
 

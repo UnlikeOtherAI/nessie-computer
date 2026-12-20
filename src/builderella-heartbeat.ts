@@ -44,11 +44,12 @@ export function createBuilderellaHeartbeat(wake: () => void, discover = discover
         if (cycle !== generation) return
         if (!supported) return reset()
         if (Date.now() >= next) {
-          next = Date.now() + 10_000
+          next = Infinity
           void discover().catch(() => undefined).then(local => {
             if (cycle !== generation) return
+            next = Date.now() + 10_000
             if (!local && !current) return
-            if (local && current && local.fleetId === current.local.fleetId &&
+            if (local && current && local.fleetId === current.local.fleetId && local.host === current.local.host &&
               local.fingerprint === current.local.fingerprint && local.port === current.local.port) {
               current.until = Date.now() + 30_000
               return

@@ -1,10 +1,40 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createBuilderellaHeartbeat } from '../src/builderella-heartbeat.js'
+import { findController, localHosts, localRequest } from '../src/builderella-local.js'
 import { allowedDashboardPath } from '../src/builderella-dashboard.js'
 
 const installed = { mode: 'installed' as const, disabled: [] }
-const local = { fleetId: 'flt_' + 'a'.repeat(32), port: 7420, fingerprint: 'b'.repeat(64) }
+const local = { host: '127.0.0.1', fleetId: 'flt_' + 'a'.repeat(32), port: 7420, fingerprint: 'b'.repeat(64) }
+
+test('a DNS name or an old login address never sends discovery off this Computer', async () => {
+  const hosts = localHosts({ en0: [{
+    family: 'IPv4' as const, address: '192.0.2.10', netmask: '255.255.255.0',
+    mac: '00:00:00:00:00:00', internal: false, cidr: '192.0.2.10/24',
+  }, {
+    family: 'IPv6' as const, address: '2001:db8::7', netmask: 'ffff:ffff:ffff:ffff::',
+    mac: '00:00:00:00:00:00', internal: false, scopeid: 0, cidr: '2001:db8::7/64',
+  }] })
+  assert.deepEqual([...hosts], ['127.0.0.1', '::1', '192.0.2.10', '2001:db8::7'])
+  for (const name of ['controller.local', '192.0.2.11', '0.0.0.0', '[::1]', '::ffff:192.0.2.10']) {
+    const tried: string[] = []
+    const result = await findController(hosts, name, async host => {
+      tried.push(host)
+      if (host !== '192.0.2.10') throw new Error('Unrelated listener')
+      return local.fleetId
+    })
+    assert.deepEqual(result, { host: '192.0.2.10', fleetId: local.fleetId })
+    assert.ok(tried.every(host => hosts.has(host)))
+  }
+  const first = await findController(hosts, '[2001:db8::7]', async () => local.fleetId)
+  assert.equal(first.host, '2001:db8::7')
+  await assert.rejects(findController(hosts, 'worker.local', async () => { throw new Error('Wrong pin') }))
+})
+
+test('a stale nonlocal address is refused before opening a socket', async () => {
+  await assert.rejects(localRequest({ ...local, host: '203.0.113.74' }, 'GET', '/whoami', 'fixture'),
+    /no longer local/)
+})
 
 test('only a supported, permitted, unpaused connection publishes the detected fleet', async () => {
   let probes = 0
