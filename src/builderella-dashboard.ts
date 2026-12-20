@@ -20,7 +20,12 @@ export function allowedDashboardPath(method: string, path: string): boolean {
   if (!route || route.includes('..') || /%2e|%2f|%5c/i.test(route)) return false
   if (method === 'GET') {
     if (query && !/^\/(?:jobs(?:\/job_[0-9a-f]{32}\/logs)?|events)$/.test(route)) return false
-    return /^\/(?:whoami|fleet(?:\/compatibility)?|queue|projects|events|environments(?:\/env_[a-f0-9]{32})?|jobs(?:\/job_[a-f0-9]{32}(?:\/(?:logs|artifacts))?)?)$/.test(route)
+    const readPaths = new RegExp(
+      '^\\/(?:whoami|fleet(?:\\/compatibility)?|queue|projects|events'
+      + '|environments(?:\\/env_[a-f0-9]{32})?'
+      + '|jobs(?:\\/job_[a-f0-9]{32}(?:\\/(?:logs|artifacts))?)?)$',
+    )
+    return readPaths.test(route)
   }
   if (query) return false
   if (method === 'PATCH') return /^\/machines\/mch_[a-f0-9]{32}$/.test(route)
