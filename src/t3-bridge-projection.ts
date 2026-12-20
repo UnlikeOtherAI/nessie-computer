@@ -21,7 +21,8 @@ const projection = z.object({
   turnItems: z.array(z.record(z.string(), z.unknown())),
   messages: z.array(z.object({ id: z.string(), text: z.string() })),
   checkpoints: z.array(z.object({
-    id: z.string(), files: z.array(z.unknown()), status: z.string(), appRunOrdinal: z.number().nullish(),
+    id: z.string(), files: z.array(z.unknown()), status: z.string(),
+    runId: maybeText, appRunOrdinal: z.number().nullish(),
   })),
   subagents: z.array(z.record(z.string(), z.unknown())).default([]),
 })
@@ -64,6 +65,11 @@ export function projectBridgeSnapshot(raw: unknown, threadId: string) {
       delete item[field + 'Omitted']
     }
   }
-  const toTurnCount = Math.max(0, ...checkpoints.map(c => c.status === 'ready' ? c.appRunOrdinal ?? 0 : 0))
+  // T3 can save a ready checkpoint for a stopped or failed run, but its
+  // full-thread diff endpoint only accepts checkpoints from completed runs.
+  const completed = new Set(runs.filter(run => run.status === 'completed').map(run => run.id))
+  const toTurnCount = checkpoints.reduce((latest, checkpoint) =>
+    checkpoint.status === 'ready' && checkpoint.runId && completed.has(checkpoint.runId)
+      ? Math.max(latest, checkpoint.appRunOrdinal ?? 0) : latest, 0)
   return { ...meta, projection: { thread, runs, runtimeRequests, visibleTurnItems }, toTurnCount }
 }

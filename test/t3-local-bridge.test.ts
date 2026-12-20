@@ -120,3 +120,17 @@ test('bounded snapshots restore shared text and pending requests without exposin
   assert.equal(result.projection.visibleTurnItems[0]?.item.textOmitted, undefined)
   assert.throws(() => projectBridgeSnapshot(raw, 'other'), /different session/u)
 })
+
+test('thread diff uses the last completed run and skips failed and unfinished checkpoints', () => {
+  const runs = ['completed', 'failed', 'running'].map((status, i) => ({ id: String(i), ordinal: i + 1, status }))
+  const projection = {
+    thread: { id: 't', title: 'Work' }, runs, runtimeRequests: [], messages: [], turnItems: [], visibleTurnItems: [],
+    checkpoints: runs.map(run => ({
+      id: run.id, runId: run.id, appRunOrdinal: run.ordinal, status: 'ready', files: [],
+    })),
+  }
+  const raw = { projection, snapshotSequence: 5, hasMoreHistory: false }
+  assert.equal(projectBridgeSnapshot(raw, 't').toTurnCount, 1)
+  projection.checkpoints[0]!.status = 'pending'
+  assert.equal(projectBridgeSnapshot(raw, 't').toTurnCount, 0)
+})
