@@ -83,6 +83,8 @@ export type ExecutorApiClient = {
     connectionEpoch: string; status: string; codingSessionClose?: unknown; existingSessionsAllowed?: boolean;
     softwareUpdateRequest?: ExecutorSoftwareUpdateRequest; monitorRequest?: unknown; imessage?: unknown
     devMonitorSupported?: true
+    builderellaSupported?: true
+    builderellaRequests?: unknown
     t3Discovery?: true
     t3SessionsRequest?: unknown
     t3SessionsSupported?: true
