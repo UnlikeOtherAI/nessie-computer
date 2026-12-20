@@ -330,6 +330,11 @@ describes the models and thinking efforts agents may pick.
 
 ### Local T3 Code bridge
 
+On your own private pairing, open **Dev → Sessions** while T3 Code is running.
+Default settings let you browse history, send messages, answer requests and
+stop runs. Turn off **Show T3 sessions** to remove the list and stop access
+from that pairing. The owner controls are separate from agent access.
+
 The pairing owner can use their agent's local-app access to start a T3 session
 on the Computer. Supply the approved Nessie project to `orchestrator_capabilities`
 and `t3_project_checkout`. Checkout discovery only returns projects whose live

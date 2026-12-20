@@ -27,11 +27,11 @@ export const t3OwnerRevokeArgs = (directory: string, id: string) =>
   ['auth', 'session', 'revoke', ...ownerLocation(directory), '--', id]
 
 export function mayOrganizeT3(policy: LocalCommandPolicy, directory = t3DataDir(),
-  launch?: ReturnType<typeof resolveT3CliLaunch>) {
+  launch?: ReturnType<typeof resolveT3CliLaunch>, issue = t3OwnerIssueArgs(directory)) {
   const argv = (args: string[]) => [['t3', ...args], ...(launch ? [[launch.program, ...launch.prefix, ...args]] : [])]
   const rejects = (rules: LocalCommandPolicy, args: string[]) => argv(args).some((command, index) =>
     localTerminalCommandRefusal(index ? { ...rules, mode: 'all' } : rules, command))
-  if (rejects(policy, t3OwnerIssueArgs(directory))) return false
+  if (rejects(policy, issue)) return false
   const revoke = t3OwnerRevokeArgs(directory, 'temporary-session')
   const allowlist = policy.allowlist.filter(rule => {
     const pattern = parseExecutorCommandPattern(rule)
