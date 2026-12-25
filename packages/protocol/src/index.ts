@@ -1,6 +1,7 @@
 export * from './builderella.js'
 export * from './t3-local-bridge.js'
 export * from './t3-local-sessions.js'
+export * from './t3-thread-usage.js'
 export * from './access-context.js'
 export * from './api.js'
 export * from './capability-purpose.js'

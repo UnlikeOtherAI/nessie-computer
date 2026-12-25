@@ -3,12 +3,13 @@ import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { z } from 'zod'
-import type { T3LocalBridgeOperation, T3LocalBridgeReply, T3LocalBridgeRequest } from '@nessie/executor-protocol'
+import type { T3LocalBridgeOperation, T3LocalBridgeReply, T3LocalBridgeRequest, T3RunUsage } from '@nessie/executor-protocol'
 import { locateT3Cli } from './local-app-discovery.js'
 import { resolveT3CliLaunch, runT3Launch } from './t3-code-cli.js'
 import { t3DataDir } from './t3-connect-discovery.js'
 import { verifiedT3Runtime } from './t3-local-sessions.js'
 import { projectBridgeSnapshot } from './t3-bridge-projection.js'
+import { projectThreadUsage } from './t3-thread-usage.js'
 import { localT3Json, LocalT3HttpError, readT3Descriptor } from './t3-code-loopback.js'
 import type { LocalCommandPolicy } from './command-policy.js'
 import { mayOrganizeT3, t3OwnerRevokeArgs } from './t3-code-owner-client.js'
@@ -80,6 +81,8 @@ export type LocalT3BridgeClient = {
   execute: (
     request: T3LocalBridgeRequest, current: () => boolean, rules: LocalCommandPolicy,
   ) => Promise<T3LocalBridgeReply>
+  /** What a thread's finished runs used; none when T3 no longer has the thread. */
+  usage: (environmentId: string, threadId: string, rules: LocalCommandPolicy) => Promise<T3RunUsage[]>
   dispose: () => Promise<void>
 }
 
@@ -246,6 +249,12 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
     return { ...runtime, directory }
   }
 
+  const mayIssue = async (runtime: VerifiedRuntime, rules: LocalCommandPolicy) => {
+    const cli = await locateT3Cli()
+    return Boolean(cli
+      && mayOrganizeT3(rules, runtime.directory, resolveT3CliLaunch(cli), issueArgs(runtime.directory)))
+  }
+
   let generation = 0
   const ensureCurrent = async (runtime: VerifiedRuntime) => {
     const live = await verifyRuntime()
@@ -410,8 +419,7 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
         if (!runtime || runtime.environmentId !== request.environmentId || !current()) {
           return { id: request.id, ok: false, status: 503, code: 't3_offline', error: 'T3 Code is not running on this computer.' }
         }
-        const cli = await locateT3Cli()
-        if (!cli || !mayOrganizeT3(rules, runtime.directory, resolveT3CliLaunch(cli), issueArgs(runtime.directory))) {
+        if (!await mayIssue(runtime, rules)) {
           return { id: request.id, ok: false, status: 403, code: 'disabled', error: 'T3 Code is unavailable.' }
         }
         const value = await runOperation(runtime, request.operation, current)
@@ -429,6 +437,19 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
         }
         const message = 'T3 Code could not complete the request.'
         return { id: request.id, ok: false, status: 502, code: 't3_bridge_error', error: message.slice(0, 480) }
+      }
+    },
+    async usage(environmentId, threadId, rules) {
+      const runtime = await verifyRuntime()
+      if (runtime?.environmentId !== environmentId || !await mayIssue(runtime, rules)) {
+        throw new Error('T3 Code is unavailable.')
+      }
+      try {
+        return projectThreadUsage(await authedGetJson(runtime, '/api/orchestration/threads/'
+          + encodeURIComponent(threadId) + '/bounded?compactTurnItems=1&dedupeBodies=1&deferWork=1'), threadId)
+      } catch (error) {
+        if (error instanceof LocalBridgeHttpError && error.status === 404) return []
+        throw error
       }
     },
     async dispose() {
