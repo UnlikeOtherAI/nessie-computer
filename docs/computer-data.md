@@ -181,3 +181,18 @@ child threads. It sends no T3 titles, project paths, executable paths, process
 arguments or credentials in these fields. A stopped, inaccessible or unfamiliar
 local T3 projection leaves the count unknown. Each reading has its own capture
 time.
+
+### Token usage of ticket sessions
+
+Nessie can ask a paired computer what the T3 threads linked to its tickets have
+used. The heartbeat response names at most four threads of one T3 environment.
+The computer reads those threads from the local T3 app and answers in its next
+signed heartbeat. It never offers a thread Nessie did not name, and it does not
+answer while paused, or when T3 Code or its thread commands are switched off.
+
+Each finished run carries T3's own counters for input, cache reads, cache writes
+and output, with subagents and compaction counted apart. Input includes the cache
+counters. A counter the provider did not report is null, never zero, and a run
+whose work is only partly reported says so. No text, title, path, account or
+balance is sent. T3 returns the latest runs of a thread, so older runs can be
+missing; run ordinals show the gap.

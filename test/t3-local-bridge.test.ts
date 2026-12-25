@@ -30,6 +30,7 @@ test('local T3 bridge probes after server negotiation, executes requests and res
         payloadGzip: gzipSync(Buffer.from(JSON.stringify({ ok: true }))).toString('base64url'),
       }
     },
+    usage: async () => [],
     dispose: async () => { disposes++ },
   }
   const bridge = createT3LocalBridgeHeartbeat(() => { wakes++ }, client)
