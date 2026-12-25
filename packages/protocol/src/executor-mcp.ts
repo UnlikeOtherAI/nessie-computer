@@ -124,9 +124,11 @@ export const STANDALONE_T3_BRIDGE_VERSION = '2.1.0'
 
 export const NESSIE_T3_TITLE_PREFIX = 'Nessie: '
 /** Name every T3 Code session Nessie starts "Nessie: <what it does>", so the
- * person can tell it from their own. A title that already says so is kept. */
-export const nessieT3Title = (title: string | undefined, maxLength: number): string => {
-  const name = (title ?? '').trim().replace(/^nessie\s*:\s*/iu, '') || 'development'
+ * person can tell it from their own. A title that already says so is kept, and an
+ * untitled start is named after the first line of its message. */
+export const nessieT3Title = (title: string | undefined, maxLength: number, message = ''): string => {
+  const line = message.trim().split(/\r?\n/u, 1)[0]!.slice(0, 80)
+  const name = (title ?? line).trim().replace(/^nessie\s*:\s*/iu, '') || 'development'
   return (NESSIE_T3_TITLE_PREFIX + name).slice(0, maxLength).trimEnd()
 }
 

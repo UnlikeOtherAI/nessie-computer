@@ -55,6 +55,7 @@ test('a session Nessie starts is named after what it does, with one Nessie prefi
   assert.equal(nessieT3Title('Build the login page', 200), 'Nessie: Build the login page')
   assert.equal(nessieT3Title('nessie:  Přihlašovací stránka', 200), 'Nessie: Přihlašovací stránka')
   assert.equal(nessieT3Title('Nessie Computer update', 200), 'Nessie: Nessie Computer update')
+  assert.equal(nessieT3Title(undefined, 200, '\nFix the tests\nThey fail on Linux.'), 'Nessie: Fix the tests')
   assert.equal(nessieT3Title(undefined, 200), 'Nessie: development')
   assert.equal(nessieT3Title('Nessie: ', 200), 'Nessie: development')
   assert.equal(nessieT3Title('x'.repeat(200), 118).length, 118)
@@ -194,7 +195,8 @@ test('explicit options use the live catalogue and separate configured and observ
     name: 't3_thread_start', args: explicit,
     runCli: async (_, args) => {
       calls.push('launch')
-      assert.deepEqual(args, ['thread', 'start', '--json', '--provider', 'codex-2', '--model', 'fixture',
+      assert.deepEqual(args, ['thread', 'start', '--json', '--title', 'Nessie: Run the focused tests',
+        '--provider', 'codex-2', '--model', 'fixture',
         '--worktree', 'origin/main', '--branch', 'fixture/launch', '--option', 'fastMode=false',
         '--option', 'reasoningEffort=high', '--', 'proj-1', explicit.message])
       return { threadId: 'thread-1', runId: 'run-1' }

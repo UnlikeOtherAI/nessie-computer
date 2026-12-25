@@ -255,7 +255,7 @@ export const callT3CodeMcpTool = async (input: Input): Promise<unknown> => {
     const project = nonEmptyString(input.args.project, 500, 'project')
     const message = nonEmptyString(input.args.message, 32_000, 'message')
     const title = input.args.title === undefined ? undefined : nonEmptyString(input.args.title, 200, 'title')
-    const args = ['thread', 'start', '--json', '--title', nessieT3Title(title, 200)]
+    const args = ['thread', 'start', '--json', '--title', nessieT3Title(title, 200, message)]
     const provider = input.args.provider === undefined ? undefined : nonEmptyString(input.args.provider, 80, 'provider')
     const model = input.args.model === undefined ? undefined : nonEmptyString(input.args.model, 120, 'model')
     if (provider) args.push('--provider', provider)
@@ -391,7 +391,7 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
         reconcileOnly: authority.reconcileOnly,
         launch: async (branch, marker) => {
           const raw = await run(cli, ['thread', 'start', '--json', '--worktree', checkout.baseCommit!,
-            '--title', nessieT3Title(start.title, 118) + ' ' + marker, '--branch', branch,
+            '--title', nessieT3Title(start.title, 118, start.message) + ' ' + marker, '--branch', branch,
             ...(start.provider ? ['--provider', start.provider] : []), ...(start.model ? ['--model', start.model] : []),
             ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
             '--', project, start.message])
