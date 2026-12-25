@@ -1,7 +1,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { ExecutorStandaloneT3AuthoritySchema, nessieT3Title, STANDALONE_T3_AUTHORITY_META,
+import { ExecutorStandaloneT3AuthoritySchema, t3StartTitle, STANDALONE_T3_AUTHORITY_META,
   STANDALONE_T3_BASE_REF_MAX, STANDALONE_T3_BRIDGE_VERSION } from '@nessie/executor-protocol'
 import { z } from 'zod'
 import { runT3Cli } from './t3-cli.js'
@@ -41,7 +41,7 @@ const scopedStartProperties = {
   requestKey: { type: 'string', format: 'uuid', description: 'Keep this key for retries of the same launch.' },
   message: { type: 'string', minLength: 1, maxLength: 32_000 },
   title: { type: 'string', minLength: 1, maxLength: 200,
-    description: 'What the session does, in a few words. Nessie puts "Nessie: " in front of it.' },
+    description: 'What the session does, in a few words, without ids. Nessie puts the project name in front of it.' },
   provider: { type: 'string', minLength: 1, maxLength: 80 },
   model: { type: 'string', minLength: 1, maxLength: 120 },
   effort: { type: 'string', minLength: 1, maxLength: 64, description: 'An advertised reasoning effort for the chosen model.' },
@@ -255,7 +255,7 @@ export const callT3CodeMcpTool = async (input: Input): Promise<unknown> => {
     const project = nonEmptyString(input.args.project, 500, 'project')
     const message = nonEmptyString(input.args.message, 32_000, 'message')
     const title = input.args.title === undefined ? undefined : nonEmptyString(input.args.title, 200, 'title')
-    const args = ['thread', 'start', '--json', '--title', nessieT3Title(title, 200, message)]
+    const args = ['thread', 'start', '--json', '--title', t3StartTitle(title, message)]
     const provider = input.args.provider === undefined ? undefined : nonEmptyString(input.args.provider, 80, 'provider')
     const model = input.args.model === undefined ? undefined : nonEmptyString(input.args.model, 120, 'model')
     if (provider) args.push('--provider', provider)
@@ -386,12 +386,13 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
       const intent = receiptHash([authority.teamId, authority.projectId, authority.host, authority.repository, base,
         start.project, start.title ?? null, start.message, configured.provider, configured.model,
         Object.entries(selected).sort(), [...new Set(start.requires)].sort()])
-      const receipt = await launchT3Once({ key, intent, projectId: project, call, directory: deps.receiptDirectory,
+      const title = t3StartTitle(start.title, start.message)
+      const receipt = await launchT3Once({ key, intent, projectId: project, title, call, directory: deps.receiptDirectory,
         observe: receipt => t3LaunchObservation(receipt, call), keepRead,
         reconcileOnly: authority.reconcileOnly,
-        launch: async (branch, marker) => {
+        launch: async branch => {
           const raw = await run(cli, ['thread', 'start', '--json', '--worktree', checkout.baseCommit!,
-            '--title', nessieT3Title(start.title, 118, start.message) + ' ' + marker, '--branch', branch,
+            '--title', title, '--branch', branch,
             ...(start.provider ? ['--provider', start.provider] : []), ...(start.model ? ['--model', start.model] : []),
             ...Object.entries(selected).flatMap(([key, value]) => ['--option', key + '=' + String(value)]),
             '--', project, start.message])

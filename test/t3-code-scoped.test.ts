@@ -127,9 +127,13 @@ test('a lost T3 response reconciles the stored launch key with its original thre
   const args = { projectId: authority.projectId, project, requestKey: randomUUID(), message: 'Summarize the README',
     title: 'Summarize the README' }
   let launches = 0, title = '', branch = '', visible = false
-  const read: WithT3Read = (_cli, _run, handle) => handle(async name => {
+  const read: WithT3Read = (_cli, _run, handle) => handle(async (name, input) => {
     if (name === 't3_project_read') return { id: project, workspaceRoot: directory }
-    if (name === 't3_thread_list') return { threads: visible ? [{ threadId: 'first-thread', title }] : [] }
+    // Another session of the project may have the same title.
+    if (name === 't3_thread_list') return { threads: [{ threadId: 'other-thread', title },
+      ...visible ? [{ threadId: 'first-thread', title }] : []] }
+    if (input.threadId === 'other-thread') return { thread: { threadId: 'other-thread', projectId: project,
+      branch: 'nessie/other', worktreePath: join(directory, 'other'), latestRunId: 'other-run' } }
     return { thread: { threadId: 'first-thread', projectId: project, branch,
       worktreePath: join(directory, 'worktree'), latestRunId: 'first-run' } }
   })
@@ -141,7 +145,7 @@ test('a lost T3 response reconciles the stored launch key with its original thre
   } }
   const start = () => callScopedT3Tool('t3_thread_start', args, authority, deps)
   await assert.rejects(start(), { code: 't3_launch_unconfirmed' })
-  assert.match(title, /^Nessie: Summarize the README \[Nessie [0-9a-f]{64}\]$/)
+  assert.equal(title, 'Summarize the README')
   await assert.rejects(start(), { code: 't3_launch_unconfirmed' })
   visible = true
   assert.equal((await start() as { threadId: string }).threadId, 'first-thread')
