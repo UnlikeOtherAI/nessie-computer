@@ -39,15 +39,14 @@ async function writeReceipt(path: string, intent: string, receipt: () => Receipt
 }
 
 export async function launchT3Once(input: {
-  key: string; intent: string; projectId: string; call: ReadTool; directory?: string;
-  reconcileOnly?: boolean; launch: (branch: string, marker: string) => Promise<unknown>
+  key: string; intent: string; projectId: string; title: string; call: ReadTool; directory?: string;
+  reconcileOnly?: boolean; launch: (branch: string) => Promise<unknown>
   observe?: (receipt: Receipt) => Promise<Observation>; keepRead?: (work: Promise<unknown>) => void
 }) {
   const directory = input.directory ?? join(t3DataDir(), 'nessie-launches')
   const path = join(directory, input.key + '.json')
   const recoveredPath = path + '.recovered'
   const branch = 'nessie/' + input.key.slice(0, 32)
-  const marker = '[Nessie ' + input.key + ']'
   await mkdir(directory, { mode: 0o700, recursive: true })
   const info = await lstat(directory)
   if (!info.isDirectory() || (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))) {
@@ -81,18 +80,18 @@ export async function launchT3Once(input: {
       if (recovered?.intent === input.intent && recovered.receipt) return recovered.receipt
     }
   }
-  let receipt
+  let receipt: Receipt | undefined
   if (claimed) {
-    receipt = threadReceipt.safeParse(await input.launch(branch, marker)).data
+    receipt = threadReceipt.safeParse(await input.launch(branch)).data
   } else {
     const result = listed.safeParse(await input.call('t3_thread_list', { projectId: input.projectId, limit: 100 }))
-    const matches = result.data?.threads.filter(thread => thread.title.endsWith(marker)) ?? []
-    if (matches.length !== 1) throw unconfirmed()
-    const id = matches[0]!.threadId
-    const found = read.safeParse(await input.call('t3_thread_read', { threadId: id, view: 'activity', limit: 1 })).data?.thread
-    if (found?.threadId === id && found.projectId === input.projectId && found.branch === branch) {
+    // Sessions can share a title. The branch was made for this launch key alone.
+    for (const { threadId } of result.data?.threads.filter(thread => thread.title === input.title) ?? []) {
+      const found = read.safeParse(await input.call('t3_thread_read', { threadId, view: 'activity', limit: 1 })).data?.thread
+      if (found?.threadId !== threadId || found.projectId !== input.projectId || found.branch !== branch) continue
       // The thread and its worktree are proven. Its latest run may be a later turn.
-      receipt = { threadId: id, projectId: found.projectId, worktreePath: found.worktreePath, runId: null }
+      receipt = { threadId, projectId: found.projectId, worktreePath: found.worktreePath, runId: null }
+      break
     }
   }
   if (!receipt || receipt.projectId && receipt.projectId !== input.projectId) throw unconfirmed()
