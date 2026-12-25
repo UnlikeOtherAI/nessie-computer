@@ -342,7 +342,9 @@ Git origin matches the approved repository, with their base availability.
 If the project has several verified repositories, supply `repository` as
 `owner/repo` or `host/owner/repo`.
 In `t3_thread_start`, give the matched local project, the provider and model
-for explicit options, and a launch key. The Computer validates the catalogue,
+for explicit options, and a launch key. The title says what the session does.
+T3 Code shows it as "Nessie: " and that title, so you can tell sessions Nessie
+started from your own. The Computer validates the catalogue,
 checkout, base and requested executables before starting T3 in an isolated
 worktree. Reuse the original key on the same Computer when a receipt is lost.
 The reply separates configured options from executed model and effort. The

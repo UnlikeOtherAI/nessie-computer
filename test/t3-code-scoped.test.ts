@@ -124,7 +124,8 @@ test('a lost T3 response reconciles the stored launch key with its original thre
   const authority = { teamId: randomUUID(), projectId: randomUUID(), host: 'forge.example', repository: 'team/app',
     baseRef: 'origin/main' }
   const project = 'local'
-  const args = { projectId: authority.projectId, project, requestKey: randomUUID(), message: 'Summarize the README' }
+  const args = { projectId: authority.projectId, project, requestKey: randomUUID(), message: 'Summarize the README',
+    title: 'Summarize the README' }
   let launches = 0, title = '', branch = '', visible = false
   const read: WithT3Read = (_cli, _run, handle) => handle(async name => {
     if (name === 't3_project_read') return { id: project, workspaceRoot: directory }
@@ -140,6 +141,7 @@ test('a lost T3 response reconciles the stored launch key with its original thre
   } }
   const start = () => callScopedT3Tool('t3_thread_start', args, authority, deps)
   await assert.rejects(start(), { code: 't3_launch_unconfirmed' })
+  assert.match(title, /^Nessie: Summarize the README \[Nessie [0-9a-f]{64}\]$/)
   await assert.rejects(start(), { code: 't3_launch_unconfirmed' })
   visible = true
   assert.equal((await start() as { threadId: string }).threadId, 'first-thread')

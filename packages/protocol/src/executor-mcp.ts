@@ -122,6 +122,14 @@ export const ExecutorStandaloneT3AuthoritySchema = z.object({
 export const STANDALONE_T3_AUTHORITY_META = 'nessie/standalone-t3-authority'
 export const STANDALONE_T3_BRIDGE_VERSION = '2.1.0'
 
+export const NESSIE_T3_TITLE_PREFIX = 'Nessie: '
+/** Name every T3 Code session Nessie starts "Nessie: <what it does>", so the
+ * person can tell it from their own. A title that already says so is kept. */
+export const nessieT3Title = (title: string | undefined, maxLength: number): string => {
+  const name = (title ?? '').trim().replace(/^nessie\s*:\s*/iu, '') || 'development'
+  return (NESSIE_T3_TITLE_PREFIX + name).slice(0, maxLength).trimEnd()
+}
+
 export const ExecutorMcpCallPayloadSchema = z
   .object({
     args: ExecutorMcpCallArgumentsSchema,
