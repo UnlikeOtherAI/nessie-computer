@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { nessieT3Title } from '@nessie/executor-protocol'
 import { callT3CodeMcpTool, resolveDirectT3Executable, resolveDirectT3Launch, T3CodeMcpError } from '../src/t3-code-mcp.js'
 import { locateT3Cli } from '../src/local-app-discovery.js'
 import { resolveT3CliLaunch } from '../src/t3-code-cli.js'
@@ -44,10 +45,20 @@ test('t3_thread_show, t3_thread_start and t3_thread_send invoke t3 CLI with safe
 
   assert.deepEqual(calls, [
     { cli: '/bin/t3', args: ['thread', 'show', '--json', '--messages', '10', '--', 't-1'] },
-    { cli: '/bin/t3', args: ['thread', 'start', '--json', '--title', 'Test fix', '--provider', 'codex',
+    { cli: '/bin/t3', args: ['thread', 'start', '--json', '--title', 'Nessie: Test fix', '--provider', 'codex',
       '--branch', 'fix/tests', '--', 'proj-1', 'Fix tests'] },
     { cli: '/bin/t3', args: ['thread', 'send', '--json', '--', 't-1', 'Continue'] },
   ])
+})
+
+test('a session Nessie starts is named after what it does, with one Nessie prefix', () => {
+  assert.equal(nessieT3Title('Build the login page', 200), 'Nessie: Build the login page')
+  assert.equal(nessieT3Title('nessie:  Přihlašovací stránka', 200), 'Nessie: Přihlašovací stránka')
+  assert.equal(nessieT3Title('Nessie Computer update', 200), 'Nessie: Nessie Computer update')
+  assert.equal(nessieT3Title(undefined, 200, '\nFix the tests\nThey fail on Linux.'), 'Nessie: Fix the tests')
+  assert.equal(nessieT3Title(undefined, 200), 'Nessie: development')
+  assert.equal(nessieT3Title('Nessie: ', 200), 'Nessie: development')
+  assert.equal(nessieT3Title('x'.repeat(200), 118).length, 118)
 })
 
 test('rejects invalid arguments and unknown tools cleanly', async () => {
@@ -184,7 +195,8 @@ test('explicit options use the live catalogue and separate configured and observ
     name: 't3_thread_start', args: explicit,
     runCli: async (_, args) => {
       calls.push('launch')
-      assert.deepEqual(args, ['thread', 'start', '--json', '--provider', 'codex-2', '--model', 'fixture',
+      assert.deepEqual(args, ['thread', 'start', '--json', '--title', 'Nessie: Run the focused tests',
+        '--provider', 'codex-2', '--model', 'fixture',
         '--worktree', 'origin/main', '--branch', 'fixture/launch', '--option', 'fastMode=false',
         '--option', 'reasoningEffort=high', '--', 'proj-1', explicit.message])
       return { threadId: 'thread-1', runId: 'run-1' }
