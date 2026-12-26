@@ -1,4 +1,4 @@
-//! Idle scheduling for the Windows update worker, mirroring `macos_idle.rs`.
+//! Idle scheduling for the Windows update worker, mirroring `unix_idle.rs`.
 //!
 //! These observations schedule work only. Every launch, replacement and status
 //! request still uses the native installer's independent verification.

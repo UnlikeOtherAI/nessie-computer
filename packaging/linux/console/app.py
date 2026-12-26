@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Unprivileged local software settings. No HTTP listener or remote navigation."""
 import concurrent.futures
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,34 @@ CLI = "/usr/bin/nessie-executor"
 LAUNCHER = "/usr/bin/nessie-executor-app"
 PAGE = Path(__file__).resolve().with_name("index.html").as_uri()
 ACTIVE = {"downloading", "waiting", "installing", "restarting"}
+ACTIVE_POLL_SECONDS = 15
+BACKGROUND_POLL_SECONDS = 300
+
+
+def poll_interval_seconds(window_visible, phase):
+    """Poll rapidly only while the settings window is open or an update is active."""
+    if window_visible or phase in ACTIVE:
+        return ACTIVE_POLL_SECONDS
+    return BACKGROUND_POLL_SECONDS
+
+
+def default_background_lock_path():
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_dir:
+        return Path(runtime_dir) / "nessie-executor-console.lock"
+    return Path.home() / ".local" / "state" / "nessie-executor" / "console.lock"
+
+
+def acquire_background_lock(lock_path=None):
+    """Ensure at most one --background monitor runs per user across desktop sessions."""
+    path = Path(lock_path) if lock_path is not None else default_background_lock_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a+")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except OSError:
+        return None
 
 
 def update_arguments(request):
@@ -59,6 +88,9 @@ class ExecutorSettings(Gtk.Application):
         self.window = None
         self.view = None
         self.polling = False
+        self.poll_source = None
+        self.last_phase = None
+        self.background_lock = None
         self.announced = None
         self.installed_version = None
         self.requests = 0
@@ -67,8 +99,24 @@ class ExecutorSettings(Gtk.Application):
     def do_startup(self):
         Gtk.Application.do_startup(self)
         self.hold()
-        GLib.timeout_add_seconds(15, self.poll)
+        self.schedule_poll()
         self.poll({"operation": "check"})
+
+    def is_window_visible(self):
+        return self.window is not None and self.window.get_visible()
+
+    def schedule_poll(self):
+        if self.poll_source is not None:
+            GLib.source_remove(self.poll_source)
+            self.poll_source = None
+        interval = poll_interval_seconds(self.is_window_visible(), self.last_phase)
+        self.poll_source = GLib.timeout_add_seconds(interval, self.on_poll_timer)
+
+    def on_poll_timer(self):
+        self.poll_source = None
+        self.poll()
+        self.schedule_poll()
+        return False
 
     def do_command_line(self, command):
         if "--background" not in command.get_arguments()[1:]:
@@ -79,12 +127,14 @@ class ExecutorSettings(Gtk.Application):
         if self.window is None:
             self.create_window()
         self.window.present()
+        self.schedule_poll()
+        self.poll()
 
     def create_window(self):
         self.window = Gtk.ApplicationWindow(application=self, title="Nessie Computer")
         self.window.set_default_size(640, 520)
         self.window.set_icon_name("computer-symbolic")
-        self.window.connect("delete-event", lambda window, _event: window.hide_on_delete())
+        self.window.connect("delete-event", self.on_window_hide)
         manager = WebKit2.UserContentManager()
         manager.connect("script-message-received::executor", self.message)
         manager.register_script_message_handler("executor")
@@ -100,6 +150,11 @@ class ExecutorSettings(Gtk.Application):
         self.view.load_uri(PAGE)
         self.window.add(self.view)
         self.window.show_all()
+
+    def on_window_hide(self, window, _event):
+        window.hide_on_delete()
+        self.schedule_poll()
+        return True
 
     @staticmethod
     def navigation(_view, decision, decision_type):
@@ -169,7 +224,10 @@ class ExecutorSettings(Gtk.Application):
         def complete(status, failed):
             self.polling = False
             if failed:
+                self.schedule_poll()
                 return
+            self.last_phase = status.get("phase")
+            self.schedule_poll()
             version = status["installedVersion"]
             if self.installed_version is not None and version != self.installed_version:
                 arguments = [LAUNCHER]
@@ -197,4 +255,9 @@ class ExecutorSettings(Gtk.Application):
 
 
 if __name__ == "__main__":
-    raise SystemExit(ExecutorSettings().run(sys.argv))
+    app = ExecutorSettings()
+    if "--background" in sys.argv[1:]:
+        app.background_lock = acquire_background_lock()
+        if app.background_lock is None:
+            raise SystemExit(0)
+    raise SystemExit(app.run(sys.argv))
