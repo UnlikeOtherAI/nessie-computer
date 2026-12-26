@@ -1,6 +1,6 @@
 import { verifyInferenceTestState } from './fixtures/local-inference-security.js'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-import { LocalInferenceCoordinator } from '../src/local-inference-coordinator.js'
+import { ORPHANED_TURN_GRACE_MS, LocalInferenceCoordinator } from '../src/local-inference-coordinator.js'
 
 const fixture = async (t: test.TestContext) => {
   const directory = await mkdtemp(join(tmpdir(), 'nessie-inference-coordinator-'))
@@ -87,6 +87,71 @@ test('uncertain termination remains occupied until explicit confirmation and ack
     assert.deepEqual(termination, { ...identity, confirmed: true })
   })
   assert.ok(await executor.acquire())
+})
+
+const bound = () => ({
+  admissionId: randomUUID(), attemptId: randomUUID(), fence: randomUUID(), resourceId: randomUUID(),
+})
+
+test('a CLI engine turn that was cancelled frees its slot, because its process has exited', async (t) => {
+  const { directory, security } = await fixture(t)
+  const pool = await LocalInferenceCoordinator.open({ directory, security, childProcesses: true })
+  const lease = await pool.acquire()
+  assert.ok(lease)
+  const identity = bound()
+  await lease.bind(identity)
+  await lease.finish(false)
+  assert.equal(await pool.healthReason(), null)
+  await pool.flushTerminations(async (termination) => {
+    assert.deepEqual(termination, { ...identity, confirmed: true })
+  })
+  assert.ok(await pool.acquire(), 'The next turn starts without anybody confirming the last one.')
+})
+
+test('a CLI engine pool closed by an earlier cancelled turn opens again with the daemon', async (t) => {
+  const { desktop, directory, security } = await fixture(t)
+  const lease = await desktop.acquire()
+  assert.ok(lease)
+  const identity = bound()
+  await lease.bind(identity)
+  await lease.finish(false)
+  assert.equal(await desktop.healthReason(), 'termination_uncertain')
+  const restarted = await LocalInferenceCoordinator.open({ directory, security, childProcesses: true })
+  assert.equal(await restarted.acquire(), null, 'The old turn is reported first.')
+  assert.equal(await restarted.healthReason(), null)
+  await restarted.flushTerminations(async (termination) => {
+    assert.deepEqual(termination, { ...identity, confirmed: true })
+  })
+  assert.ok(await restarted.acquire())
+})
+
+test('a CLI engine turn is over once its daemon died and its guard had time to end it', async (t) => {
+  const { desktop, directory, security } = await fixture(t)
+  const lease = await desktop.acquire()
+  assert.ok(lease)
+  await lease.bind(bound())
+  let now = Date.now()
+  const pool = await LocalInferenceCoordinator.open({ directory, security, childProcesses: true, now: () => now })
+  const sent: boolean[] = []
+  const poll = async (after = 0) => {
+    now += after
+    assert.equal(await pool.acquire(), null)
+    await pool.flushTerminations(async (termination) => { sent.push(termination.confirmed) })
+  }
+  await poll()
+  await poll(ORPHANED_TURN_GRACE_MS)
+  assert.deepEqual(sent, [], 'The running turn of a daemon that lives is left alone.')
+  const gone = await promisify(execFile)(process.execPath, ['-p', 'process.pid'])
+  const slot = join(directory, 'slot-0.json')
+  const stored = JSON.parse(await readFile(slot, 'utf8')) as Record<string, unknown>
+  await writeFile(slot, JSON.stringify({ ...stored, pid: Number(gone.stdout) }), { mode: 0o600 })
+  await poll()
+  await poll(ORPHANED_TURN_GRACE_MS - 1)
+  assert.deepEqual(sent, [], 'The turn may still be ending.')
+  assert.equal(await pool.healthReason(), 'termination_uncertain')
+  await poll(1)
+  assert.deepEqual(sent, [true])
+  assert.ok(await pool.acquire())
 })
 
 test('confirmed completion can be acknowledged by another transport without another model call', async (t) => {

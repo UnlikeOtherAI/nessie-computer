@@ -81,7 +81,7 @@ export const connectLocalCliHost = async (input: {
   return startLocalInferenceHostSession({
     apiBaseUrl: state.apiBaseUrl,
     backend: input.backend,
-    coordinator: await LocalInferenceCoordinator.open({ directory: pool }),
+    coordinator: await LocalInferenceCoordinator.open({ directory: pool, childProcesses: true }),
     identity: {
       connectionEpoch, executorConnectionEpoch: state.connectionEpoch, hostId: input.host.hostId,
       machinePrivateKey: state.machinePrivateKey, organizationId: input.host.organizationId,

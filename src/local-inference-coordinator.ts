@@ -16,58 +16,39 @@ import {
 } from './cloud-capacity-state.js'
 import { CloudCapacityReceipts, sameCloudTerminationIdentity } from './cloud-capacity-receipts.js'
 import { openInferenceResourceIdentity } from './inference-resource-identity.js'
+import {
+  MAX_POLL_INTENTS, POLL_INTENT_TTL_MS, pollIntentsAreValid, processIsAlive, slotIsValid, stateIsValid,
+  type CoordinatorState, type PollIntent, type Slot,
+} from './local-inference-slots.js'
 
 import {
   ensureOwnerOnlyStateDirectory, assertOwnerOnlyStatePath, secureOwnerOnlyStateFile, type StateSecurityDeps,
 } from './state-security.js'
 
-type CoordinatorState = {
-  capacity: number; controlRevision: number; paused: boolean; resourceId: string | null
-  pendingAction: 'pause' | 'resume' | null
-}
-type Slot = {
-  owner: string
-  hostId: string | null
-  pid: number
-  state: 'reserved' | 'running' | 'confirmed' | 'uncertain'
-  termination: LocalInferenceTermination | null
-  /** When the poll token was issued; absent on a slot written before it was recorded. */
-  reservedAt?: number
-  processStartedAt?: string
-}
 type CoordinatorOptions = {
   directory?: string; security?: StateSecurityDeps; now?: () => number
   processes?: AdmissionProcessInspector; lock?: PersonalAdmissionLockOptions
   /** Windows production supplies only the verified native personal-state consumer. */
   cloudMutation?: CloudCapacityMutation
   cloudBarrier?: (directory: string) => Promise<void>
+  /**
+   * The pool's generations are child processes of the daemon that holds the slot (a CLI engine turn).
+   * A turn's process has exited before its slot is finished, and its guard ends it when the daemon
+   * dies, so a cancelled, failed or orphaned turn is over and nobody has to confirm that it stopped.
+   */
+  childProcesses?: true
 }
 
-type PollIntent = { hostId: string; pid: number; expiresAt: number }
-const POLL_INTENT_TTL_MS = 5_000
-const MAX_POLL_INTENTS = 256
 /** Only an unbound poll token can expire; binding is durable before invocation. */
 export const STALE_RESERVATION_MS = 5 * 60_000
+
+/** A dead daemon's guard ends its turn within three seconds (`agent-guard.ts`); this leaves room. */
+export const ORPHANED_TURN_GRACE_MS = 15_000
 
 /** The slot a lease pointed at was reclaimed or settled by another transport. */
 export class LocalInferenceSlotFencedError extends Error {
   override readonly name = 'LocalInferenceSlotFencedError'
   constructor() { super('Local inference slot was fenced.') }
-}
-
-const pollIntentsAreValid = (value: unknown): value is PollIntent[] => {
-  if (!Array.isArray(value) || value.length > MAX_POLL_INTENTS) return false
-  const hosts = new Set<string>()
-  return value.every((candidate: unknown) => {
-    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false
-    const intent = candidate as PollIntent
-    if (Object.keys(candidate).length !== 3 || typeof intent.hostId !== 'string'
-      || intent.hostId.length === 0 || intent.hostId.length > 128 || hosts.has(intent.hostId)
-      || !Number.isSafeInteger(intent.pid) || intent.pid < 1
-      || !Number.isSafeInteger(intent.expiresAt) || intent.expiresAt < 1) return false
-    hosts.add(intent.hostId)
-    return true
-  })
 }
 
 export type LocalInferenceCoordinatorLease = {
@@ -78,35 +59,11 @@ export type LocalInferenceCoordinatorLease = {
   releaseIdle: () => Promise<void>
 }
 
-const stateIsValid = (value: unknown): value is CoordinatorState => {
-  if (!value || typeof value !== 'object') return false
-  const state = value as CoordinatorState
-  return Number.isInteger(state.capacity) && state.capacity >= 1 && state.capacity <= 16
-    && Number.isInteger(state.controlRevision) && state.controlRevision >= 0
-    && typeof state.paused === 'boolean' && (state.resourceId === null || typeof state.resourceId === 'string')
-    && (state.pendingAction === null || state.pendingAction === 'pause' || state.pendingAction === 'resume')
-}
-
-const slotIsValid = (value: unknown): value is Slot => {
-  if (!value || typeof value !== 'object') return false
-  const slot = value as Slot
-  return typeof slot.owner === 'string' && Number.isSafeInteger(slot.pid) && slot.pid >= 0
-    && (slot.hostId === null || typeof slot.hostId === 'string')
-    && ['reserved', 'running', 'confirmed', 'uncertain'].includes(slot.state)
-    && (slot.termination === null || LocalInferenceTerminationSchema.safeParse(slot.termination).success)
-    && (slot.reservedAt === undefined || Number.isSafeInteger(slot.reservedAt) && slot.reservedAt >= 0)
-    && (slot.processStartedAt === undefined || /^[0-9]+$/.test(slot.processStartedAt))
-}
-
-const processIsAlive = (pid: number): boolean => {
-  if (pid < 1) return false
-  try { process.kill(pid, 0); return true }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' }
-}
-
 /** OS-wide physical capacity never expires; cloud pools release transport only. */
 export class LocalInferenceCoordinator {
   private readonly cloudReceipts?: CloudCapacityReceipts
+  /** When this coordinator first saw a running slot whose daemon is dead, by slot owner. */
+  private readonly orphans = new Map<string, number>()
   private constructor(
     private readonly directory: string,
     private readonly security: StateSecurityDeps,
@@ -117,6 +74,7 @@ export class LocalInferenceCoordinator {
     private readonly lockOptions: PersonalAdmissionLockOptions = {},
     private readonly cloudMutation?: CloudCapacityMutation,
     cloudBarrier?: (directory: string) => Promise<void>,
+    private readonly childProcesses = false,
   ) {
     if (inferenceSource) this.cloudReceipts = new CloudCapacityReceipts(directory, inferenceSource, {
       read: (name) => this.read(name), replace: (name, value) => this.replace(name, value),
@@ -158,7 +116,7 @@ export class LocalInferenceCoordinator {
     const identity = await openInferenceResourceIdentity(directory, security, mutation ? { mutate: mutation,
       barrier: options.cloudBarrier ?? syncCloudCapacityDirectory } : undefined)
     const coordinator = new LocalInferenceCoordinator(directory, security, identity, options.now ?? Date.now, source,
-      options.processes, options.lock, mutation, options.cloudBarrier)
+      options.processes, options.lock, mutation, options.cloudBarrier, options.childProcesses)
     await coordinator.mutate(async () => {
       const storedSource = await coordinator.read('source.json')
       if (source) {
@@ -180,6 +138,25 @@ export class LocalInferenceCoordinator {
       }
     })
     return coordinator
+  }
+
+  /**
+   * Turns an earlier daemon left behind; their confirmation reaches Nessie with the next flush. A dead
+   * daemon's guard needs a moment to end its turn, so that one counts as over only after the grace.
+   */
+  private async confirmEndedChildren(): Promise<void> {
+    if (!this.childProcesses) return
+    for (const [index, slot] of await this.readPresentSlots()) {
+      if (!slotIsValid(slot) || !slot.termination) continue
+      if (slot.state === 'running' && !processIsAlive(slot.pid)) {
+        const seen = this.orphans.get(slot.owner) ?? this.now()
+        this.orphans.set(slot.owner, seen)
+        if (this.now() - seen < ORPHANED_TURN_GRACE_MS) continue
+        this.orphans.delete(slot.owner)
+      } else if (slot.state !== 'uncertain') continue
+      await this.replace(`slot-${index}.json`, { ...slot, state: 'confirmed',
+        termination: { ...slot.termination, confirmed: true } })
+    }
   }
 
   async control(): Promise<CoordinatorState> {
@@ -253,6 +230,7 @@ export class LocalInferenceCoordinator {
 
   async acquire(hostId?: string): Promise<LocalInferenceCoordinatorLease | null> {
     return this.mutate(async () => {
+      await this.confirmEndedChildren()
       if (this.inferenceSource) {
         await this.reconcileCloudSlots()
         if ((await this.cloudReceipts!.count()) >= 1024) return null
@@ -342,8 +320,9 @@ export class LocalInferenceCoordinator {
         if (slot.state !== 'reserved' || slot.termination) throw new Error('Local inference slot is already bound.')
         await this.replace(name, { ...slot, state: 'running', termination: { ...termination, confirmed: false } })
       }),
-      finish: (confirmed) => update(async (slot) => {
+      finish: (terminated) => update(async (slot) => {
         if (!slot.termination) throw new Error('Local inference slot is not bound.')
+        const confirmed = terminated || this.childProcesses
         if (this.inferenceSource) {
           await this.queueCloudTermination(name, { ...slot, termination: { ...slot.termination, confirmed } })
           return
