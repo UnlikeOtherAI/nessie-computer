@@ -11,66 +11,10 @@ import {
   type RedirectPolicy,
   type RedirectPolicyOptions,
 } from './redirect-policy.js'
+import { isBlockedIpAddress, validateStrictPublicHostname } from './url-safety-ip.js'
 
 export { UrlSafetyError }
 export type { RedirectPolicy }
-
-const BLOCKED_HOSTNAMES = new Set([
-  'localhost',
-  'host.docker.internal',
-  'gateway.docker.internal',
-  'metadata.google.internal',
-])
-
-const isBlockedIpv4Address = (value: string): boolean => {
-  const parts = value.split('.').map((part) => Number.parseInt(part, 10))
-  if (
-    parts.length !== 4 ||
-    parts.some((part) => Number.isNaN(part) || part < 0 || part > 255)
-  ) {
-    return true
-  }
-  const first = parts[0]
-  const second = parts[1]
-  if (first === undefined || second === undefined) return true
-  return (
-    first === 0 ||
-    first === 10 ||
-    first === 127 ||
-    (first === 100 && second >= 64 && second <= 127) ||
-    (first === 169 && second === 254) ||
-    (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 0) ||
-    (first === 192 && second === 168) ||
-    (first === 198 && (second === 18 || second === 19)) ||
-    (first === 198 && second === 51) ||
-    (first === 203 && second === 0) ||
-    first >= 224
-  )
-}
-
-const isBlockedIpv6Address = (value: string): boolean => {
-  const normalized = value.toLowerCase()
-  return (
-    normalized === '::1' ||
-    normalized === '::' ||
-    normalized.startsWith('::ffff:') ||
-    normalized.startsWith('2001:db8') ||
-    normalized.startsWith('fc') ||
-    normalized.startsWith('fd') ||
-    normalized.startsWith('fe8') ||
-    normalized.startsWith('fe9') ||
-    normalized.startsWith('fea') ||
-    normalized.startsWith('feb')
-  )
-}
-
-const isBlockedIpAddress = (value: string): boolean => {
-  const version = isIP(value)
-  if (version === 4) return isBlockedIpv4Address(value)
-  if (version === 6) return isBlockedIpv6Address(value)
-  return true
-}
 
 export type ResolveHost = (hostname: string) => Promise<string[]>
 
@@ -89,14 +33,8 @@ export type SafeUrlResolution = {
 }
 
 /** Structural admission for stored discovery URLs; every dial additionally resolves and pins DNS. */
-export const validatePublicHostname = (rawHostname: string): string => {
-  const hostname = rawHostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith('.localhost') || hostname.endsWith('.local')
-    || (isIP(hostname) !== 0 && isBlockedIpAddress(hostname))) {
-    throw new UrlSafetyError('Private or local network URLs are not allowed.')
-  }
-  return hostname
-}
+export const validatePublicHostname = (rawHostname: string): string =>
+  validateStrictPublicHostname(rawHostname)
 
 /**
  * Vet a bare hostname and hand back the addresses it resolved to.
