@@ -185,9 +185,10 @@ The host refuses, with an error frame and an error receipt:
   so Claude Code work never waits behind Ollama. Nessie sets its capacity in
   the resource control as today; recommended `2`.
 - **A turn that ended early.** A turn's CLI process has exited before its slot is finished, and its
-  guard ends it if Nessie Computer dies. So a cancelled, failed or orphaned turn is always
-  reported as stopped, and the next turn can start. Only an Ollama generation, which another
-  process runs, can stay `termination_uncertain` until a person confirms it stopped.
+  guard ends it within seconds if Nessie Computer dies. So a cancelled, failed or orphaned turn is
+  reported as stopped (an orphaned one after 15 seconds), and the next turn can start. Only an
+  Ollama generation, which another process runs, can stay `termination_uncertain` until a person
+  confirms it stopped.
 
 ## 4. Funding, sharing and errors (Nessie)
 

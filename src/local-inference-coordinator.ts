@@ -42,6 +42,9 @@ type CoordinatorOptions = {
 /** Only an unbound poll token can expire; binding is durable before invocation. */
 export const STALE_RESERVATION_MS = 5 * 60_000
 
+/** A dead daemon's guard ends its turn within three seconds (`agent-guard.ts`); this leaves room. */
+export const ORPHANED_TURN_GRACE_MS = 15_000
+
 /** The slot a lease pointed at was reclaimed or settled by another transport. */
 export class LocalInferenceSlotFencedError extends Error {
   override readonly name = 'LocalInferenceSlotFencedError'
@@ -59,6 +62,8 @@ export type LocalInferenceCoordinatorLease = {
 /** OS-wide physical capacity never expires; cloud pools release transport only. */
 export class LocalInferenceCoordinator {
   private readonly cloudReceipts?: CloudCapacityReceipts
+  /** When this coordinator first saw a running slot whose daemon is dead, by slot owner. */
+  private readonly orphans = new Map<string, number>()
   private constructor(
     private readonly directory: string,
     private readonly security: StateSecurityDeps,
@@ -131,17 +136,24 @@ export class LocalInferenceCoordinator {
           capacity: 1, controlRevision: 0, paused: false, resourceId: null, pendingAction: null,
         })
       }
-      await coordinator.confirmEndedChildren()
     })
     return coordinator
   }
 
-  /** Turns an earlier daemon left behind; their confirmation reaches Nessie with the next flush. */
+  /**
+   * Turns an earlier daemon left behind; their confirmation reaches Nessie with the next flush. A dead
+   * daemon's guard needs a moment to end its turn, so that one counts as over only after the grace.
+   */
   private async confirmEndedChildren(): Promise<void> {
     if (!this.childProcesses) return
     for (const [index, slot] of await this.readPresentSlots()) {
       if (!slotIsValid(slot) || !slot.termination) continue
-      if (slot.state !== 'uncertain' && (slot.state !== 'running' || processIsAlive(slot.pid))) continue
+      if (slot.state === 'running' && !processIsAlive(slot.pid)) {
+        const seen = this.orphans.get(slot.owner) ?? this.now()
+        this.orphans.set(slot.owner, seen)
+        if (this.now() - seen < ORPHANED_TURN_GRACE_MS) continue
+        this.orphans.delete(slot.owner)
+      } else if (slot.state !== 'uncertain') continue
       await this.replace(`slot-${index}.json`, { ...slot, state: 'confirmed',
         termination: { ...slot.termination, confirmed: true } })
     }
@@ -218,6 +230,7 @@ export class LocalInferenceCoordinator {
 
   async acquire(hostId?: string): Promise<LocalInferenceCoordinatorLease | null> {
     return this.mutate(async () => {
+      await this.confirmEndedChildren()
       if (this.inferenceSource) {
         await this.reconcileCloudSlots()
         if ((await this.cloudReceipts!.count()) >= 1024) return null

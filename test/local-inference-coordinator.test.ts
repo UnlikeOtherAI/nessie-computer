@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-import { LocalInferenceCoordinator } from '../src/local-inference-coordinator.js'
+import { ORPHANED_TURN_GRACE_MS, LocalInferenceCoordinator } from '../src/local-inference-coordinator.js'
 
 const fixture = async (t: test.TestContext) => {
   const directory = await mkdtemp(join(tmpdir(), 'nessie-inference-coordinator-'))
@@ -117,6 +117,7 @@ test('a CLI engine pool closed by an earlier cancelled turn opens again with the
   await lease.finish(false)
   assert.equal(await desktop.healthReason(), 'termination_uncertain')
   const restarted = await LocalInferenceCoordinator.open({ directory, security, childProcesses: true })
+  assert.equal(await restarted.acquire(), null, 'The old turn is reported first.')
   assert.equal(await restarted.healthReason(), null)
   await restarted.flushTerminations(async (termination) => {
     assert.deepEqual(termination, { ...identity, confirmed: true })
@@ -124,22 +125,33 @@ test('a CLI engine pool closed by an earlier cancelled turn opens again with the
   assert.ok(await restarted.acquire())
 })
 
-test('a CLI engine turn is over once its daemon died, and still runs while it lives', async (t) => {
+test('a CLI engine turn is over once its daemon died and its guard had time to end it', async (t) => {
   const { desktop, directory, security } = await fixture(t)
   const lease = await desktop.acquire()
   assert.ok(lease)
   await lease.bind(bound())
+  let now = Date.now()
+  const pool = await LocalInferenceCoordinator.open({ directory, security, childProcesses: true, now: () => now })
   const sent: boolean[] = []
-  const flush = async () => (await LocalInferenceCoordinator.open({ directory, security, childProcesses: true }))
-    .flushTerminations(async (termination) => { sent.push(termination.confirmed) })
-  await flush()
-  assert.deepEqual(sent, [], 'A reconnect of the same daemon leaves its running turn alone.')
+  const poll = async (after = 0) => {
+    now += after
+    assert.equal(await pool.acquire(), null)
+    await pool.flushTerminations(async (termination) => { sent.push(termination.confirmed) })
+  }
+  await poll()
+  await poll(ORPHANED_TURN_GRACE_MS)
+  assert.deepEqual(sent, [], 'The running turn of a daemon that lives is left alone.')
   const gone = await promisify(execFile)(process.execPath, ['-p', 'process.pid'])
   const slot = join(directory, 'slot-0.json')
   const stored = JSON.parse(await readFile(slot, 'utf8')) as Record<string, unknown>
   await writeFile(slot, JSON.stringify({ ...stored, pid: Number(gone.stdout) }), { mode: 0o600 })
-  await flush()
+  await poll()
+  await poll(ORPHANED_TURN_GRACE_MS - 1)
+  assert.deepEqual(sent, [], 'The turn may still be ending.')
+  assert.equal(await pool.healthReason(), 'termination_uncertain')
+  await poll(1)
   assert.deepEqual(sent, [true])
+  assert.ok(await pool.acquire())
 })
 
 test('confirmed completion can be acknowledged by another transport without another model call', async (t) => {
