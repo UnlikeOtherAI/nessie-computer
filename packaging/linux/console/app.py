@@ -40,12 +40,15 @@ def default_background_lock_path():
 def acquire_background_lock(lock_path=None):
     """Ensure at most one --background monitor runs per user across desktop sessions."""
     path = Path(lock_path) if lock_path is not None else default_background_lock_path()
+    handle = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(path, "a+")
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         return handle
     except OSError:
+        if handle is not None:
+            handle.close()
         return None
 
 
@@ -233,6 +236,9 @@ class ExecutorSettings(Gtk.Application):
                 arguments = [LAUNCHER]
                 if self.window is None or not self.window.get_visible():
                     arguments.append("--background")
+                if self.background_lock is not None:
+                    self.background_lock.close()
+                    self.background_lock = None
                 # The fixed root-owned package launcher selects the new console.
                 os.execv(LAUNCHER, arguments)
             self.installed_version = version
