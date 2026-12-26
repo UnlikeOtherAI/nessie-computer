@@ -2,9 +2,14 @@
 use crate::{managed_release, managed_runtime_context, macos_processes, protocol::NativeError};
 use crate::managed_macos_closure::{reconcile, unresolved_host};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, ffi::CString, fs::{self, File, OpenOptions}, io::{Read, Write},
+use std::{collections::{BTreeMap, HashMap}, ffi::CString, fs::{self, File, OpenOptions}, io::{Read, Write},
     os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{OpenOptionsExt, PermissionsExt}, net::UnixStream}},
-    path::Path, sync::atomic::{AtomicI32, Ordering}, time::Duration};
+    path::Path, sync::atomic::{AtomicI32, Ordering}, time::{Duration, Instant}};
+
+/// Interval between full process-tree sweeps while the managed child is alive.
+/// `waitpid` and probe socket accepts still run every 25 ms so exits and probes
+/// stay immediate while avoiding continuous per-PID `libproc` churn.
+const TREE_POLL: Duration = Duration::from_millis(250);
 
 fn refused() -> NativeError { NativeError::new("EXECUTOR_MANAGED_LAUNCH_REJECTED") }
 static CHILD: AtomicI32 = AtomicI32::new(0);
@@ -135,15 +140,9 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
     let mut observed = BTreeMap::<i32, String>::new();
     let mut exited = None;
     let mut settling = Settling::default();
+    let mut last_tree: Option<Instant> = None;
     loop {
-        // A snapshot this account cannot verify proves nothing either way, so
-        // it never ends supervision: the next one is taken as usual. Ending
-        // here left the daemon unsupervised and its journal held for good; on
-        // dictator a helper another app started and ended many times a second
-        // did that to the team's daemon seconds after every start.
-        let snapshot = macos_processes::all();
-        settling.looked(snapshot.is_ok());
-        if let Ok(processes) = &snapshot { observe(processes, pid, &mut observed); }
+        let mut just_exited = false;
         if exited.is_none() {
             let mut status = 0;
             let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
@@ -151,9 +150,28 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
                 CHILD.store(0, Ordering::Relaxed);
                 exited = Some(if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) }
                     else if libc::WIFSIGNALED(status) { 128 + libc::WTERMSIG(status) } else { 125 });
+                just_exited = true;
             } else if reaped < 0 { return Err(refused()); }
         }
+        let scan_due = just_exited
+            || exited.is_some()
+            || last_tree.is_none_or(|at| at.elapsed() >= TREE_POLL);
+        let snapshot = if scan_due {
+            last_tree = Some(Instant::now());
+            // A snapshot this account cannot verify proves nothing either way, so
+            // it never ends supervision: the next one is taken as usual. Ending
+            // here left the daemon unsupervised and its journal held for good; on
+            // dictator a helper another app started and ended many times a second
+            // did that to the team's daemon seconds after every start.
+            let snap = macos_processes::tree();
+            settling.looked(snap.is_ok());
+            if let Ok(processes) = &snap { observe(processes, pid, &mut observed); }
+            Some(snap)
+        } else {
+            None
+        };
         if let Some(exit) = exited {
+            let snapshot = snapshot.expect("exited pass always refreshes process tree");
             let ended = match &snapshot {
                 Ok(processes) if remains(processes, pid, &observed) => Ok(false),
                 Ok(_) => {
@@ -176,7 +194,7 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
             match ended {
                 Ok(true) => return Ok(exit),
                 Ok(false) => settling.progressed(),
-                Err(error) => if settling.exhausted(std::time::Instant::now()) { return Err(error); },
+                Err(error) => if settling.exhausted(Instant::now()) { return Err(error); },
             }
         }
         if let Ok((stream, _)) = listener.accept() { let _ = probe(stream, &record); }
@@ -187,13 +205,18 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
 /// Adds every live process of the child's tree: its group and descendants of
 /// anything already observed, so one that leaves the group is still followed.
 fn observe(processes: &[macos_processes::Process], pid: i32, observed: &mut BTreeMap<i32, String>) {
+    let by_pid: HashMap<i32, usize> = processes
+        .iter()
+        .enumerate()
+        .map(|(index, process)| (process.pid, index))
+        .collect();
     for process in processes {
         let mut parent = process.parent_pid; let mut depth = 0;
         let mut belongs = process.pid == pid || process.group == pid;
         while !belongs && parent > 1 && depth < processes.len() {
             belongs = parent == pid || observed.contains_key(&parent);
-            let Some(ancestor) = processes.iter().find(|item| item.pid == parent) else { break; };
-            parent = ancestor.parent_pid; depth += 1;
+            let Some(&ancestor_index) = by_pid.get(&parent) else { break; };
+            parent = processes[ancestor_index].parent_pid; depth += 1;
         }
         if belongs && !process.zombie { observed.insert(process.pid, process.started_at.clone()); }
     }
@@ -201,9 +224,13 @@ fn observe(processes: &[macos_processes::Process], pid: i32, observed: &mut BTre
 
 /// Whether any observed generation or member of the child's group still runs.
 fn remains(processes: &[macos_processes::Process], pid: i32, observed: &BTreeMap<i32, String>) -> bool {
-    observed.iter().any(|(pid, birth)| processes.iter().any(|process|
-        process.pid == *pid && process.started_at == *birth && !process.zombie))
-        || processes.iter().any(|process| process.group == pid && !process.zombie)
+    processes.iter().any(|process| {
+        !process.zombie
+            && (process.group == pid
+                || observed
+                    .get(&process.pid)
+                    .is_some_and(|birth| birth == &process.started_at))
+    })
 }
 
 fn drop_journal(directory: &Path, journal: &Path, socket_name: &str) -> Result<(), NativeError> {
