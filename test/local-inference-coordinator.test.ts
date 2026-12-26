@@ -1,6 +1,6 @@
 import { verifyInferenceTestState } from './fixtures/local-inference-security.js'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -87,6 +87,59 @@ test('uncertain termination remains occupied until explicit confirmation and ack
     assert.deepEqual(termination, { ...identity, confirmed: true })
   })
   assert.ok(await executor.acquire())
+})
+
+const bound = () => ({
+  admissionId: randomUUID(), attemptId: randomUUID(), fence: randomUUID(), resourceId: randomUUID(),
+})
+
+test('a CLI engine turn that was cancelled frees its slot, because its process has exited', async (t) => {
+  const { directory, security } = await fixture(t)
+  const pool = await LocalInferenceCoordinator.open({ directory, security, childProcesses: true })
+  const lease = await pool.acquire()
+  assert.ok(lease)
+  const identity = bound()
+  await lease.bind(identity)
+  await lease.finish(false)
+  assert.equal(await pool.healthReason(), null)
+  await pool.flushTerminations(async (termination) => {
+    assert.deepEqual(termination, { ...identity, confirmed: true })
+  })
+  assert.ok(await pool.acquire(), 'The next turn starts without anybody confirming the last one.')
+})
+
+test('a CLI engine pool closed by an earlier cancelled turn opens again with the daemon', async (t) => {
+  const { desktop, directory, security } = await fixture(t)
+  const lease = await desktop.acquire()
+  assert.ok(lease)
+  const identity = bound()
+  await lease.bind(identity)
+  await lease.finish(false)
+  assert.equal(await desktop.healthReason(), 'termination_uncertain')
+  const restarted = await LocalInferenceCoordinator.open({ directory, security, childProcesses: true })
+  assert.equal(await restarted.healthReason(), null)
+  await restarted.flushTerminations(async (termination) => {
+    assert.deepEqual(termination, { ...identity, confirmed: true })
+  })
+  assert.ok(await restarted.acquire())
+})
+
+test('a CLI engine turn is over once its daemon died, and still runs while it lives', async (t) => {
+  const { desktop, directory, security } = await fixture(t)
+  const lease = await desktop.acquire()
+  assert.ok(lease)
+  await lease.bind(bound())
+  const sent: boolean[] = []
+  const flush = async () => (await LocalInferenceCoordinator.open({ directory, security, childProcesses: true }))
+    .flushTerminations(async (termination) => { sent.push(termination.confirmed) })
+  await flush()
+  assert.deepEqual(sent, [], 'A reconnect of the same daemon leaves its running turn alone.')
+  const gone = await promisify(execFile)(process.execPath, ['-p', 'process.pid'])
+  const slot = join(directory, 'slot-0.json')
+  const stored = JSON.parse(await readFile(slot, 'utf8')) as Record<string, unknown>
+  await writeFile(slot, JSON.stringify({ ...stored, pid: Number(gone.stdout) }), { mode: 0o600 })
+  await flush()
+  assert.deepEqual(sent, [true])
 })
 
 test('confirmed completion can be acknowledged by another transport without another model call', async (t) => {
