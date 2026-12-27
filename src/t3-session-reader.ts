@@ -271,7 +271,8 @@ read()
 
 export const readT3SessionDatabase = async (file: string, capacityOnly = false,
   threadId?: string, writers?: string[]): Promise<T3SessionRead> => {
-  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly, threadId, writers } })
+  const worker = new Worker(program, { eval: true, execArgv: [],
+    workerData: { file, capacityOnly, threadId, writers } })
   const result = await new Promise<T3SessionRead>(resolve => {
     const done = (sample: T3SessionRead) => { clearTimeout(timeout); resolve(sample) }
     const timeout = setTimeout(() => done('busy'), 5000)
