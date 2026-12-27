@@ -111,7 +111,7 @@ export function createTicketWatch(wake: () => void, source: Source = verifiedT3R
   }
   const heartbeat = (connectionEpoch: string | undefined, paused: boolean, apps: LocalMcpPolicy,
     rules: LocalCommandPolicy, named: readonly string[] = [], live = () => true): TicketWatchHeartbeat | undefined => {
-    if (connectionEpoch !== epoch || Date.now() >= until && scope) {
+    if (connectionEpoch !== epoch || scope && (!granted() || Date.now() >= until)) {
       stop()
       epoch = connectionEpoch
     }
@@ -121,11 +121,15 @@ export function createTicketWatch(wake: () => void, source: Source = verifiedT3R
       stop()
       return undefined
     }
-    granted = live
     const cycle = generation
     const report = ready
     return {
-      ...(report ? { report } : {}),
+      // Compatibility retries re-read this before signing. A newer connection
+      // cannot lend its grant to an old observation, even under the same epoch.
+      get report() {
+        if (!report || !live() || !current(cycle)) return undefined
+        return report
+      },
       accepted(raw) {
         if (cycle !== generation) return
         if (!live()) { stop(); return }
@@ -137,6 +141,7 @@ export function createTicketWatch(wake: () => void, source: Source = verifiedT3R
           stop()
           scope = next
         }
+        granted = live
         clearTimeout(expiry)
         until = Date.now() + 45_000
         expiry = setTimeout(stop, 45_000)

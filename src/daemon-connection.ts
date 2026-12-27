@@ -216,6 +216,7 @@ const sendHeartbeat = async (
   // Each optional field joins the signed payload exactly when it is present.
   // Canonical JSON distinguishes an absent key from a present one, so a daemon
   // that reports nothing still signs and verifies the payload it always did.
+  const attention = !ownerPaused ? ticketWatch?.report : undefined
   const signed = {
     connectionEpoch: state.connectionEpoch,
     executorId: state.executorId,
@@ -229,7 +230,7 @@ const sendHeartbeat = async (
     ...(onMonitorRequest ? { monitorVersion: 1 as const } : {}),
     ...(builderella?.report && !ownerPaused ? { builderella: builderella.report } : {}),
     ...(t3LocalBridge?.report && !ownerPaused ? { t3LocalBridge: t3LocalBridge.report } : {}),
-    ...(ticketWatch?.report && !ownerPaused ? { t3TicketAttention: ticketWatch.report } : {}),
+    ...(attention ? { t3TicketAttention: attention } : {}),
     ...(t3ThreadUsage?.report && !ownerPaused ? { t3ThreadUsage: t3ThreadUsage.report } : {}),
     ...(t3?.serviceOnly ? { t3SessionsServiceOnly: true as const } : {}),
     ...(t3?.sessions && !ownerPaused ? { t3Sessions: t3.sessions } : {}),

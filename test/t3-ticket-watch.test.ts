@@ -19,7 +19,8 @@ test('a local commit wakes the signed heartbeat once per new request and reports
   const db = new DatabaseSync(file)
   let wakes = 0
   const watch = createTicketWatch(() => { wakes++ }, async () => ({ file, environmentId }))
-  const heartbeat = () => watch.heartbeat('1', false, apps, rules)
+  let grant = true
+  const heartbeat = () => watch.heartbeat('1', false, apps, rules, [], () => grant)
   try {
     db.exec(`PRAGMA journal_mode=WAL;
       CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
@@ -56,6 +57,12 @@ test('a local commit wakes the signed heartbeat once per new request and reports
     first?.accepted(request)
     assert.deepEqual(heartbeat()?.report, request, 'the reply to A cannot acknowledge B')
     const old = heartbeat()
+    grant = false
+    assert.equal(old?.report, undefined, 'compatibility retries cannot report a revoked observation')
+    const next = watch.heartbeat('1', false, apps, rules, [], () => true)
+    assert.equal(next?.report, undefined, 'a new connection cannot revive a withdrawn watch')
+    await delay(750)
+    assert.equal(wakes, 4, 'a new connection waits for a fresh watch')
     assert.equal(watch.heartbeat('1', true, apps, rules), undefined)
     old?.accepted(request)
     assert.equal(watch.heartbeat('2', false, { ...apps, disabled: ['t3-code'] }, rules), undefined)
