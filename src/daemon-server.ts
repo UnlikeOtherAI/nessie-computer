@@ -238,14 +238,16 @@ export const serveExecutor = async (
             localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers)),
           t3ThreadUsage(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
             localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers)),
-          ticketWatch.heartbeat(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
-            localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers)),
+          ticketWatch.heartbeat(attempt.state.connectionEpoch, pause.paused(),
+            localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers),
+            () => !shuttingDown && !pause.paused() && attempt.current()),
         )
         if (!attempt.current()) return
         await reportConnecting(false)
         void attempt.close(close).catch(() => undefined)
         await liveApply.retry().catch(() => undefined)
       } catch (error) {
+        ticketWatch.stop()
         if (!await attempt.failed('heartbeat_failed', error, async () => {
           monitor.connected(false)
           await reportConnecting(true)
@@ -347,10 +349,14 @@ export const serveExecutor = async (
     localAppsInterval.unref()
     // The owner's saves on this computer, applied where the daemon stands.
     const applySaved = createNonOverlappingExecutorTask(async () => {
-      if (await liveApply.reload()) cadence.wake(['commands', 'heartbeat'])
+      if (await liveApply.reload()) {
+        ticketWatch.stop()
+        cadence.wake(['commands', 'heartbeat'])
+      }
     })
     const applyPause = createNonOverlappingExecutorTask(async () => {
       if (!await pause.load()) return
+      if (pause.paused()) ticketWatch.stop()
       await settleLocalInference()
       // Resumed, the messages that arrived meanwhile go to Nessie now.
       imessage.bridge?.kick()

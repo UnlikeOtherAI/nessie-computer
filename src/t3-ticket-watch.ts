@@ -22,6 +22,7 @@ const readPending: Read = async (file, writers) => {
 export function createTicketWatch(wake: () => void, source: Source = verifiedT3Runtime, read: Read = readPending) {
   let epoch: string | undefined
   let generation = 0
+  let granted = () => false
   let scope: T3TicketWatch | undefined
   let feed: FSWatcher | undefined
   let file: string | undefined
@@ -47,7 +48,12 @@ export function createTicketWatch(wake: () => void, source: Source = verifiedT3R
     again = false
     seen.clear()
   }
-  const current = (cycle: number) => cycle === generation && Date.now() < until
+  const current = (cycle: number) => {
+    if (cycle !== generation) return false
+    if (Date.now() < until && granted()) return true
+    stop()
+    return false
+  }
   const schedule = (cycle: number) => {
     if (!current(cycle) || timer) return
     if (reading) { again = true; return }
@@ -78,7 +84,7 @@ export function createTicketWatch(wake: () => void, source: Source = verifiedT3R
       const pending = await read(runtime.file, request.threadIds)
       if (!current(cycle) || !pending) return
       const next = new Set<string>()
-      const changed = new Set(ready?.threadIds)
+      const changed = new Set<string>()
       for (const [parent, digest] of pending) {
         if (!request.threadIds.includes(parent)) continue
         const key = parent + '/' + digest
@@ -86,7 +92,10 @@ export function createTicketWatch(wake: () => void, source: Source = verifiedT3R
         if (!seen.has(key)) changed.add(parent)
       }
       seen = next
-      if (changed.size && changed.size !== ready?.threadIds.length) {
+      if (changed.size) {
+        // A second arrival for the same parent still needs a new receipt object.
+        // An in-flight heartbeat acknowledges only the object it captured.
+        for (const parent of ready?.threadIds ?? []) changed.add(parent)
         ready = { environmentId: request.environmentId, threadIds: [...changed] }
         wake()
       }
@@ -101,23 +110,25 @@ export function createTicketWatch(wake: () => void, source: Source = verifiedT3R
     }
   }
   const heartbeat = (connectionEpoch: string | undefined, paused: boolean, apps: LocalMcpPolicy,
-    rules: LocalCommandPolicy, named: readonly string[] = []): TicketWatchHeartbeat | undefined => {
+    rules: LocalCommandPolicy, named: readonly string[] = [], live = () => true): TicketWatchHeartbeat | undefined => {
     if (connectionEpoch !== epoch || Date.now() >= until && scope) {
       stop()
       epoch = connectionEpoch
     }
-    if (!epoch || paused || !t3AppAllowed(apps, named)
+    if (!epoch || paused || !live() || !t3AppAllowed(apps, named)
       || process.platform === 'win32' && process.env.NESSIE_EXECUTOR_SUPERVISOR === 'service'
       || localTerminalCommandRefusal(rules, ['t3', 'thread', 'list', '--json'])) {
       stop()
       return undefined
     }
+    granted = live
     const cycle = generation
     const report = ready
     return {
       ...(report ? { report } : {}),
       accepted(raw) {
         if (cycle !== generation) return
+        if (!live()) { stop(); return }
         if (ready === report) ready = undefined
         const parsed = T3TicketWatchSchema.safeParse(raw)
         if (!parsed.success) { stop(); return }

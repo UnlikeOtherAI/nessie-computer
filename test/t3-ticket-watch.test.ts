@@ -45,6 +45,16 @@ test('a local commit wakes the signed heartbeat once per new request and reports
       await delay(850)
       assert.equal(wakes, n + 1, 'unchanged requests do not ring again')
     }
+    const insert = db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('parent','pending',?,?)")
+    insert.run('A', 3)
+    for (let i = 0; i < 60 && wakes === 2; i++) await delay(100)
+    const first = heartbeat()
+    assert.deepEqual(first?.report, request)
+    insert.run('B', 4)
+    for (let i = 0; i < 60 && wakes === 3; i++) await delay(100)
+    assert.equal(wakes, 4)
+    first?.accepted(request)
+    assert.deepEqual(heartbeat()?.report, request, 'the reply to A cannot acknowledge B')
     const old = heartbeat()
     assert.equal(watch.heartbeat('1', true, apps, rules), undefined)
     old?.accepted(request)
@@ -69,5 +79,24 @@ test('do not read a watch on the wrong T3 environment or after changing the conn
     await delay(800)
     assert.equal(reads, 0)
     assert.equal(watch.heartbeat('2', false, apps, rules)?.report, undefined)
+  } finally { watch.stop() }
+})
+
+test('withdrawing a live grant fences a delayed response and a scheduled read', async () => {
+  let allowed = true
+  let probes = 0
+  const watch = createTicketWatch(() => {}, async () => { probes++; return undefined })
+  const beat = () => watch.heartbeat('1', false, apps, rules, [], () => allowed)
+  try {
+    const old = beat()
+    allowed = false
+    old?.accepted(request)
+    allowed = true
+    await delay(700)
+    assert.equal(probes, 0)
+    beat()?.accepted(request)
+    allowed = false
+    await delay(700)
+    assert.equal(probes, 0)
   } finally { watch.stop() }
 })
