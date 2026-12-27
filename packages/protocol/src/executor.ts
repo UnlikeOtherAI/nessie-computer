@@ -2,6 +2,7 @@ import { BuilderellaReportSchema, BuilderellaRequestSchema } from './builderella
 import { T3LocalBridgeReportSchema, T3LocalBridgeRequestSchema } from './t3-local-bridge.js'
 import { z } from 'zod'
 import { T3SessionsReportSchema, T3SessionsRequestSchema } from './t3-local-sessions.js'
+import { T3TicketWatchSchema } from './t3-ticket-watch.js'
 import { T3ThreadUsageReportSchema, T3ThreadUsageRequestSchema } from './t3-thread-usage.js'
 import { ExecutorSoftwareStatusSchema, ExecutorSoftwareUpdateRequestSchema } from './executor-updates.js'
 import {
@@ -739,6 +740,7 @@ export const ExecutorDaemonHeartbeatRequestSchema = z.object({
   t3LocalBridge: T3LocalBridgeReportSchema.optional(),
   /** What requested ticket threads used; sent only in answer to `t3ThreadUsageRequest`. */
   t3ThreadUsage: T3ThreadUsageReportSchema.optional(),
+  t3TicketAttention: T3TicketWatchSchema.optional(),
   t3Sessions: T3SessionsReportSchema.optional(),
   t3SessionsServiceOnly: z.literal(true).optional(),
   t3ConnectHost: T3ConnectHostSchema.optional(),
@@ -837,6 +839,7 @@ export const ExecutorDaemonHeartbeatResponseSchema = ExecutorDaemonConnectionRes
   t3LocalBridgeSupported: z.literal(true).optional(),
   t3LocalBridgeRequests: z.array(T3LocalBridgeRequestSchema).max(8).optional(),
   t3ThreadUsageRequest: T3ThreadUsageRequestSchema.optional(),
+  t3TicketWatch: T3TicketWatchSchema.optional(),
   t3SessionsRequest: T3SessionsRequestSchema.optional(),
   t3SessionsSupported: z.literal(true).optional(),
   t3ThreadOrganizeSupported: z.literal(true).optional(),

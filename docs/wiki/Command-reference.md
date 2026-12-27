@@ -132,6 +132,12 @@ The `t3-code` app covers this computer and reads from computers linked in
 T3 Code. Use `nessie-computer access local-apps off t3-code --team <team>`
 to turn off the app for that team. T3 Code keeps its links.
 
+When a ticket session or its reviewer needs input, Nessie Computer can alert
+the ticket agent without opening the Dev page. The signed alert names only
+the ticket session Nessie asked it to watch. Commands, answers and reviewer
+identities stay on the computer. The alert grants no permissions. Pausing the
+computer or disabling T3 Code under Local apps stops these alerts.
+
 ```sh
 nessie-computer access local-apps [list]   [--team <team>]
 nessie-computer access local-apps on|off <name> [--team <team>]

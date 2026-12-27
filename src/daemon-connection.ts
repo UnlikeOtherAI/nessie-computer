@@ -102,6 +102,7 @@ export const heartbeatExecutor = async (
   builderella?: BuilderellaHeartbeat,
   t3LocalBridge?: T3LocalBridgeHeartbeat,
   t3ThreadUsage?: T3ThreadUsageHeartbeat,
+  ticketWatch?: import('./t3-ticket-watch.js').TicketWatchHeartbeat,
 ): Promise<unknown> => {
   let report = ownerPause?.paused === true
   let sample = monitor
@@ -110,7 +111,7 @@ export const heartbeatExecutor = async (
   for (;;) {
     try {
       return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, sample,
-        onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage)
+        onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, ticketWatch)
     } catch (error) {
       // During a rolling update the next heartbeat may hit an older replica.
       // Only a strict unknown-field refusal is safe to retry with that field omitted.
@@ -126,6 +127,13 @@ export const heartbeatExecutor = async (
       const omitT3Usage = t3ThreadUsage?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         && JSON.stringify(error.details ?? error.message).includes('t3ThreadUsage')
+      if (ticketWatch?.report && error instanceof ExecutorApiError
+        && error.status === 400 && error.code === 'VALIDATION_ERROR'
+        && JSON.stringify(error.details ?? error.message).includes('t3TicketAttention')) {
+        ticketWatch.accepted()
+        ticketWatch = undefined
+        continue
+      }
       if (!omitPause && !omitDev && !omitT3 && !omitDashboard && !omitT3Bridge && !omitT3Usage) throw error
       if (omitT3Usage) t3ThreadUsage = undefined
       if (omitDashboard) builderella = undefined
@@ -199,6 +207,7 @@ const sendHeartbeat = async (
   builderella?: BuilderellaHeartbeat,
   t3LocalBridge?: T3LocalBridgeHeartbeat,
   t3ThreadUsage?: T3ThreadUsageHeartbeat,
+  ticketWatch?: import('./t3-ticket-watch.js').TicketWatchHeartbeat,
 ): Promise<unknown> => {
   if (!state.connectionEpoch) {
     throw new Error('This team is not connected from this computer right now.')
@@ -220,6 +229,7 @@ const sendHeartbeat = async (
     ...(onMonitorRequest ? { monitorVersion: 1 as const } : {}),
     ...(builderella?.report && !ownerPaused ? { builderella: builderella.report } : {}),
     ...(t3LocalBridge?.report && !ownerPaused ? { t3LocalBridge: t3LocalBridge.report } : {}),
+    ...(ticketWatch?.report && !ownerPaused ? { t3TicketAttention: ticketWatch.report } : {}),
     ...(t3ThreadUsage?.report && !ownerPaused ? { t3ThreadUsage: t3ThreadUsage.report } : {}),
     ...(t3?.serviceOnly ? { t3SessionsServiceOnly: true as const } : {}),
     ...(t3?.sessions && !ownerPaused ? { t3Sessions: t3.sessions } : {}),
@@ -236,6 +246,7 @@ const sendHeartbeat = async (
     response.t3LocalBridgeSupported === true && response.status === 'online',
     response.t3LocalBridgeRequests,
   )
+  ticketWatch?.accepted(!ownerPaused && response.status === 'online' ? response.t3TicketWatch : undefined)
   t3ThreadUsage?.accepted(response.status === 'online' ? response.t3ThreadUsageRequest : undefined)
   t3?.accepted(response.t3Discovery === true && response.status === 'online', response.t3SessionsRequest,
     response.t3SessionsSupported, response.t3ThreadOrganizeSupported)

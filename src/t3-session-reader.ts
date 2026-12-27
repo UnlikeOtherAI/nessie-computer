@@ -1,7 +1,9 @@
 import { Worker } from 'node:worker_threads'
 import type { T3LocalSnapshot } from '@nessie/executor-protocol'
 
-type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'> & { activeT3Sessions?: number; activeT3ThreadIds?: string[] }
+type Sample = Pick<T3LocalSnapshot, 'rows' | 'more'> & {
+  activeT3Sessions?: number; activeT3ThreadIds?: string[]; attention?: Array<[string, string]>
+}
 export type T3SessionRead = Sample | 'busy' | undefined
 
 // Keep synchronous SQLite off the daemon's event loop. The program is embedded
@@ -82,6 +84,24 @@ try {
     const tableCols = name => {
       if (!hasTable(name)) return new Set()
       return new Set(db.prepare("PRAGMA table_info(" + name + ")").all().map(c => String(c.name)))
+    }
+    if (workerData.writers) {
+      // A pending child's parent is just a hint. The server must prove the originating turn
+      // against its own grants before it can notify anyone. Read no request bodies.
+      const pending = db.prepare(
+        "WITH watched AS (SELECT value AS id FROM json_each(?)) " +
+        "SELECT CASE WHEN q.thread_id IN watched THEN q.thread_id ELSE " +
+        "json_extract(t.payload_json, '$.lineage.parentThreadId') END AS writer, q.runtime_request_id AS id " +
+        "FROM orchestration_v2_projection_runtime_requests q JOIN orchestration_v2_projection_threads t " +
+        "ON t.thread_id=q.thread_id WHERE q.status='pending' AND t.archived_at IS NULL AND t.deleted_at IS NULL " +
+        "AND (q.thread_id IN watched OR (json_extract(t.payload_json, '$.lineage.relationshipToParent')='subagent' " +
+        "AND json_extract(t.payload_json, '$.lineage.parentThreadId') IN watched)) " +
+        "ORDER BY q.created_at DESC, q.runtime_request_id LIMIT 256"
+      ).all(JSON.stringify(workerData.writers))
+      const { createHash } = require('node:crypto')
+      const attention = pending.map(row => [row.writer, createHash('sha256').update(row.id).digest('hex')])
+      parentPort.postMessage({ rows: [], more: false, attention })
+      return
     }
     if (workerData.capacityOnly) {
       const result = db.prepare(
@@ -250,8 +270,8 @@ read()
 `
 
 export const readT3SessionDatabase = async (file: string, capacityOnly = false,
-  threadId?: string): Promise<T3SessionRead> => {
-  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly, threadId } })
+  threadId?: string, writers?: string[]): Promise<T3SessionRead> => {
+  const worker = new Worker(program, { eval: true, execArgv: [], workerData: { file, capacityOnly, threadId, writers } })
   const result = await new Promise<T3SessionRead>(resolve => {
     const done = (sample: T3SessionRead) => { clearTimeout(timeout); resolve(sample) }
     const timeout = setTimeout(() => done('busy'), 5000)
