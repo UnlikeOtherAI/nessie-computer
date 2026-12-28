@@ -3,7 +3,7 @@ import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { z } from 'zod'
-import type { T3LocalBridgeOperation, T3LocalBridgeReply, T3LocalBridgeRequest, T3RunUsage } from '@nessie/executor-protocol'
+import type { T3LocalBridgeReply, T3LocalBridgeRequest, T3RunUsage } from '@nessie/executor-protocol'
 import { locateT3Cli } from './local-app-discovery.js'
 import { resolveT3CliLaunch, runT3Launch } from './t3-code-cli.js'
 import { t3DataDir } from './t3-connect-discovery.js'
@@ -114,13 +114,13 @@ function localHttpRequest(
           }
           chunks.push(chunk)
         })
-        res.on('error', error => reject(signal.aborted ? signal.reason : error))
+        res.on('error', reject)
         res.on('end', () => {
           resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') })
         })
       },
     )
-    req.on('error', error => reject(signal.aborted ? signal.reason : error))
+    req.on('error', reject)
     req.end()
   })
 }
@@ -329,7 +329,10 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
       const res = await localHttpRequest(runtime.port, 'GET', path, {
         authorization: `Bearer ${token.token}`,
         'x-t3-orchestration-protocol': '2',
-      }, snapshotSignal ?? AbortSignal.timeout(HTTP_TIMEOUT_MS))
+      }, snapshotSignal ?? AbortSignal.timeout(HTTP_TIMEOUT_MS)).catch(error => {
+        snapshotSignal?.throwIfAborted()
+        throw error
+      })
       if (res.status === 401 && attempt === 0) continue
       if (res.status < 200 || res.status >= 300) {
         throw new LocalBridgeHttpError(res.status >= 400 ? res.status : 502, 'T3 Code could not load this session.')

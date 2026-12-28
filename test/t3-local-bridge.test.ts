@@ -21,7 +21,7 @@ const apps = { mode: 'installed' as const, disabled: [] }
 const rules = { mode: 'all' as const, allowlist: [], denylist: [] }
 
 test('only the first snapshot gets 30 seconds and its deadline closes the T3 HTTP request',
-  { skip: process.platform === 'win32' ? 'Uses a POSIX executable fixture' : false }, async t => {
+  { timeout: 5_000, skip: process.platform === 'win32' ? 'Uses a POSIX executable fixture' : false }, async t => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 't3-bridge-deadline-')))
     const directory = join(root, 'userdata')
     const cli = join(root, 't3')
