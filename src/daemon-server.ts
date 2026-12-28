@@ -238,9 +238,11 @@ export const serveExecutor = async (
             localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers)),
           t3ThreadUsage(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
             localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers)),
-          ticketWatch.heartbeat(attempt.state.connectionEpoch, pause.paused(),
-            localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers),
-            () => !shuttingDown && !pause.paused() && attempt.current()),
+          ticketWatch.heartbeat(attempt.state.connectionEpoch, () => {
+            if (shuttingDown || pause.paused() || !attempt.current()) return undefined
+            return { apps: localMcpPolicyOf(live.current), rules: live.commandRules,
+              named: ownerNamedApps(live.current.mcpServers) }
+          }),
         )
         if (!attempt.current()) return
         await reportConnecting(false)

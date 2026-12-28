@@ -94,8 +94,9 @@ try {
         "json_extract(t.payload_json, '$.lineage.parentThreadId') END AS writer, q.runtime_request_id AS id " +
         "FROM orchestration_v2_projection_runtime_requests q JOIN orchestration_v2_projection_threads t " +
         "ON t.thread_id=q.thread_id WHERE q.status='pending' AND t.archived_at IS NULL AND t.deleted_at IS NULL " +
-        "AND (q.thread_id IN watched OR (json_extract(t.payload_json, '$.lineage.relationshipToParent')='subagent' " +
-        "AND json_extract(t.payload_json, '$.lineage.parentThreadId') IN watched)) " +
+        "AND CASE WHEN q.thread_id IN watched THEN 1 WHEN json_valid(t.payload_json) THEN " +
+        "json_extract(t.payload_json, '$.lineage.relationshipToParent')='subagent' " +
+        "AND json_extract(t.payload_json, '$.lineage.parentThreadId') IN watched ELSE 0 END " +
         "ORDER BY q.created_at DESC, q.runtime_request_id LIMIT 256"
       ).all(JSON.stringify(workerData.writers))
       const { createHash } = require('node:crypto')

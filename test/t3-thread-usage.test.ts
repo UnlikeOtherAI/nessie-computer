@@ -153,7 +153,7 @@ test('a heartbeat drops the usage report when an older Nessie refuses the field'
   assert.deepEqual(requests, [])
 })
 
-test('a heartbeat drops the ticket signal when an older Nessie refuses the field', async () => {
+test('a heartbeat retries a refused ticket field even if the watch expires while awaiting the reply', async () => {
   const keys = generateKeyPairSync('ed25519')
   const state = {
     executorId: randomUUID(), apiBaseUrl: 'http://fixture.test', connectionEpoch: '1',
@@ -172,7 +172,32 @@ test('a heartbeat drops the ticket signal when an older Nessie refuses the field
       return { connectionEpoch: '1', status: 'online', t3TicketWatch: { environmentId, threadIds: ['next'] } }
     },
   }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-  undefined, { report, accepted: request => { requests.push(request) } })
+  undefined, {
+    get report() { return sent.length === 0 ? report : undefined },
+    accepted: request => { requests.push(request) },
+  })
   assert.deepEqual(sent, [true, false])
   assert.deepEqual(requests, [undefined])
+})
+
+test('a compatibility retry rechecks the watch after the server rejects an unrelated field', async () => {
+  const keys = generateKeyPairSync('ed25519')
+  const state = {
+    executorId: randomUUID(), apiBaseUrl: 'http://fixture.test', connectionEpoch: '1',
+    machinePrivateKey: keys.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url'),
+  } as ExecutorLocalState
+  const sent: boolean[] = []
+  await heartbeatExecutor(state, undefined, undefined, undefined, {
+    heartbeat: async (_url, input) => {
+      sent.push('t3TicketAttention' in input)
+      if (sent.length === 1) {
+        throw new ExecutorApiError('Unrecognized key in heartbeat.', { status: 400, code: 'VALIDATION_ERROR',
+          details: { formErrors: ["Unrecognized key(s) in object: 't3ThreadUsage'"] } })
+      }
+      return { connectionEpoch: '1', status: 'online' }
+    },
+  }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+  { report: { environmentId, threads: [{ threadId: 't', runs: [] }] }, accepted: () => {} },
+  { get report() { return sent.length === 0 ? { environmentId, threadIds: ['t'] } : undefined }, accepted: () => {} })
+  assert.deepEqual(sent, [true, false])
 })

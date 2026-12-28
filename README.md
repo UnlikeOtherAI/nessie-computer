@@ -57,8 +57,9 @@ the connection in T3 Code.
 When a ticket session or its reviewer needs input, Nessie Computer can alert
 the ticket agent without opening the Dev page. The signed alert names only
 the ticket session Nessie asked it to watch. Commands, answers and reviewer
-identities stay on the computer. The alert grants no permissions. Pausing the
-computer or disabling T3 Code under Local apps stops these alerts.
+identities stay on the computer. The alert grants no permissions. If you pause
+the computer, disable T3 Code in Local apps or deny T3 in Programs, alerts stop
+as soon as the computer applies your change, even while Nessie is reconnecting.
 
 If you allow **t3-code** in **Local apps**, an agent can also list sessions
 and read recent messages on computers linked in T3 Code. Ask the agent to

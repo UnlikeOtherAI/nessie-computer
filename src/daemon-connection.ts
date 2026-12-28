@@ -109,9 +109,15 @@ export const heartbeatExecutor = async (
   let t3Report = t3
   let legacyT3 = false
   for (;;) {
+    // Evaluate the live gate exactly once per attempt. A pause or expiry during
+    // the HTTP exchange must not change which fields the older server rejected.
+    const attemptedWatch = ticketWatch && {
+      report: report ? undefined : ticketWatch.report,
+      accepted: ticketWatch.accepted,
+    }
     try {
       return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, sample,
-        onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, ticketWatch)
+        onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, attemptedWatch)
     } catch (error) {
       // During a rolling update the next heartbeat may hit an older replica.
       // Only a strict unknown-field refusal is safe to retry with that field omitted.
@@ -127,10 +133,10 @@ export const heartbeatExecutor = async (
       const omitT3Usage = t3ThreadUsage?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         && JSON.stringify(error.details ?? error.message).includes('t3ThreadUsage')
-      if (ticketWatch?.report && error instanceof ExecutorApiError
+      if (attemptedWatch?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         && JSON.stringify(error.details ?? error.message).includes('t3TicketAttention')) {
-        ticketWatch.accepted()
+        attemptedWatch.accepted()
         ticketWatch = undefined
         continue
       }
