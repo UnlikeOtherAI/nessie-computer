@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
-import { canonicalExecutorPayload, EXECUTOR_MONITOR_VIEW_TTL_MS,
+import { canonicalExecutorPayload, EXECUTOR_MONITOR_VIEW_TTL_MS, ExecutorDaemonHeartbeatResponseSchema,
   type ExecutorMonitorSnapshot } from '@nessie/executor-protocol'
 import { startComputerMonitor } from '../src/computer-monitor.js'
 import { createPlacementMonitor, placementAllowances } from '../src/t3-placement-allowances.js'
@@ -230,6 +230,8 @@ test('T3 compares idle plan windows across equivalent seats without counting ext
   assert.deepEqual(rows.map(r => r.comparableGroup), [0, 0, 1, null, null, null])
   assert.equal(rows[0]?.providerKey, createHash('sha256').update('["codex","env:idle"]').digest('hex'))
   assert.equal(rows[0]?.expiresAt, new Date(now + 300_000).toISOString())
+  const anonymous = { ...account('seat', [weekly], 'codex', ' Unknown '), sourceLabel: undefined }
+  assert.equal(placementAllowances({ accounts: [anonymous] }, 'env', now)[0]?.comparableGroup, null)
   const one = account('one', [weekly])
   assert.deepEqual(placementAllowances({ accounts: [one, { id: one.id }] }, 'env', now), [])
   assert.deepEqual(placementAllowances({
@@ -405,6 +407,23 @@ test('signed heartbeat retries only the unsupported T3 allowance field on a mixe
   assert.equal(stopped, true)
 })
 
+test('allowance negotiation requires the private online session grant and both monitor fields', async () => {
+  const keys = generateKeyPairSync('ed25519')
+  const state = { executorId: randomUUID(), apiBaseUrl: 'http://fixture.test', connectionEpoch: '1',
+    machinePrivateKey: keys.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url'),
+  } as ExecutorLocalState
+  const response = { connectionEpoch: '1', status: 'online', existingSessionsAllowed: true, monitorRequest: null,
+    t3AllowancesSupported: true, devMonitorSupported: true }
+  for (const [i, fields] of [{}, { existingSessionsAllowed: false }, { existingSessionsAllowed: undefined },
+    { status: 'draining' }, { devMonitorSupported: undefined }, { t3AllowancesSupported: undefined }].entries()) {
+    const reply = ExecutorDaemonHeartbeatResponseSchema.parse({ ...response, ...fields })
+    let supported: boolean | undefined
+    await heartbeatExecutor(state, undefined, undefined, undefined, { heartbeat: async () => reply },
+      undefined, undefined, (_request, _dev, flag) => { supported = flag })
+    assert.equal(supported, i === 0)
+  }
+})
+
 test('a legacy pause retry cannot advertise or renew T3 allowances', async () => {
   const { ExecutorApiError } = await import('../src/api-client.js')
   const keys = generateKeyPairSync('ed25519')
@@ -423,7 +442,8 @@ test('a legacy pause retry cannot advertise or renew T3 allowances', async () =>
       if (++calls === 1) throw new ExecutorApiError('Unrecognized ownerPaused', {
         status: 400, code: 'VALIDATION_ERROR' })
       assert.equal('ownerPaused' in input, false)
-      return { connectionEpoch: '1', status: 'online', devMonitorSupported: true, t3AllowancesSupported: true }
+      return { connectionEpoch: '1', status: 'online', existingSessionsAllowed: true,
+        devMonitorSupported: true, t3AllowancesSupported: true }
     },
   }, undefined, { ...sampleAt(now), subscriptions: [],
     dev: { capturedAt: new Date(now).toISOString(), activeT3Sessions: 2, toolchain: {}, t3Allowances: rows } },

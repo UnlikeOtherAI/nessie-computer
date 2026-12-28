@@ -16,7 +16,7 @@ const timestamp = z.string().datetime({ offset: true })
 const account = z.object({
   id: z.string().min(1).max(512),
   driver: z.enum(['codex', 'claudeAgent']),
-  sourceLabel: z.null(),
+  sourceLabel: z.null().optional(),
   plan: z.string().max(160).nullish(),
   limits: z.object({
     checkedAt: timestamp,
@@ -64,10 +64,11 @@ export function placementAllowances(value: unknown, environmentId: string, now: 
     const until = Math.min(at + 300_000, ...general.flatMap(w => w.resetsAt ? [Date.parse(w.resetsAt)] : []))
     if (!(at <= now && now < until)) continue
     let comparableGroup: number | null = null
-    if (plan?.trim() && general.every(w => w.windowDurationMins)) {
+    const planKey = plan?.trim().toLowerCase()
+    if (planKey && planKey !== 'unknown' && general.every(w => w.windowDurationMins)) {
       const shape = general.map(w => [w.id, w.kind, w.windowDurationMins]).sort(([a], [b]) =>
         String(a).localeCompare(String(b)))
-      const group = JSON.stringify([driver, plan.trim().toLowerCase(), shape])
+      const group = JSON.stringify([driver, planKey, shape])
       comparableGroup = groups.get(group) ?? groups.size
       groups.set(group, comparableGroup)
     }

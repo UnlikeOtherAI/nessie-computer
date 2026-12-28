@@ -844,6 +844,8 @@ export const ExecutorDaemonHeartbeatResponseSchema = ExecutorDaemonConnectionRes
   t3SessionsSupported: z.literal(true).optional(),
   t3ThreadOrganizeSupported: z.literal(true).optional(),
   t3Discovery: z.literal(true).optional(),
+  devMonitorSupported: z.literal(true).optional(),
+  t3AllowancesSupported: z.literal(true).optional(),
   monitorRequest: ExecutorMonitorRequestSchema.nullable().optional(),
   codingSessionClose: ExecutorCodingSessionCloseListSchema.optional(),
   existingSessionsAllowed: z.boolean().optional(),

@@ -279,7 +279,7 @@ const sendHeartbeat = async (
   if (onMonitorRequest) {
     const request = ExecutorMonitorRequestSchema.safeParse(response.monitorRequest)
     onMonitorRequest(request.success ? request.data : null, response.devMonitorSupported === true,
-      !ownerPaused && response.devMonitorSupported === true
+      !ownerPaused && response.existingSessionsAllowed === true && response.devMonitorSupported === true
       && response.t3AllowancesSupported === true && response.status === 'online')
   }
   if (response.softwareUpdateRequest && updates) {
