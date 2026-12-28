@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { z } from 'zod'
 import { once } from 'node:events'
-import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -88,6 +88,22 @@ test('only current top-level sessions of a live local server are listed', async 
   await writeFile(join(directory, 'settings.json'), JSON.stringify({ threadGroupsEnabled: true }), { mode: 0o600 })
   const groupsEnabled = await readLocalT3Sessions(directory)
   assert.ok(groupsEnabled && groupsEnabled !== 'busy' && groupsEnabled.supportsGroups)
+  if (process.getuid) {
+    // T3 creates environment-id with the account's umask, which is 0002 on Ubuntu.
+    const identity = join(directory, 'environment-id')
+    await chmod(identity, 0o664)
+    assert.ok(await readLocalT3Sessions(directory), 'a group-writable file inside a closed folder is still the person\'s')
+    await chmod(directory, 0o755)
+    assert.equal(await readLocalT3Sessions(directory), undefined, 'others can reach the file through an open folder')
+    await chmod(directory, 0o700)
+    const other = await realpath(await mkdtemp(join(tmpdir(), 't3-other-')))
+    t.after(() => rm(other, { recursive: true, force: true }))
+    await link(identity, join(other, 'environment-id'))
+    assert.equal(await readLocalT3Sessions(directory), undefined, 'a second name can sit in an open folder')
+    await rm(join(other, 'environment-id'))
+    await chmod(identity, 0o600)
+    assert.ok(await readLocalT3Sessions(directory))
+  }
   server.close()
   await once(server, 'close')
   assert.equal(await readLocalT3Sessions(directory), undefined)

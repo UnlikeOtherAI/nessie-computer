@@ -144,6 +144,12 @@ person's process. The computer then requires three things instead:
 
 Otherwise the server is skipped.
 
+On macOS and Linux, T3's `userdata` folder and files must belong to the owner,
+and nobody else may write to that folder. A file that the owner's group or
+others may write to is accepted only when the folder is closed to them (`0700`)
+and the file has no second name. Ubuntu needs this: its default umask of `0002`
+makes T3's `environment-id` group-writable.
+
 Remote (`url`, `http`, `sse`) servers are
 not local apps. A name is fitted to the server grammar (`node_repl` becomes
 `node-repl`) or the server is left out; the first source to claim a name keeps
