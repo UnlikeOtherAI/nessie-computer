@@ -3,7 +3,7 @@ import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { z } from 'zod'
-import type { T3LocalBridgeOperation, T3LocalBridgeReply, T3LocalBridgeRequest, T3RunUsage } from '@nessie/executor-protocol'
+import type { T3LocalBridgeReply, T3LocalBridgeRequest, T3RunUsage } from '@nessie/executor-protocol'
 import { locateT3Cli } from './local-app-discovery.js'
 import { resolveT3CliLaunch, runT3Launch } from './t3-code-cli.js'
 import { t3DataDir } from './t3-connect-discovery.js'
@@ -16,6 +16,7 @@ import { mayOrganizeT3, t3OwnerRevokeArgs } from './t3-code-owner-client.js'
 
 const compress = promisify(gzip)
 const HTTP_TIMEOUT_MS = 15_000
+const SNAPSHOT_TIMEOUT_MS = 30_000
 const CLI_TIMEOUT_MS = 10_000
 const MAX_HTTP_BYTES = 8 * 1024 * 1024
 const MAX_WS_BYTES = 4 * 1024 * 1024
@@ -97,10 +98,11 @@ function localHttpRequest(
   method: 'GET' | 'POST',
   path: string,
   headers: Record<string, string>,
+  signal: AbortSignal,
 ): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
-      { hostname: '127.0.0.1', port, path, method, agent: false, headers, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) },
+      { hostname: '127.0.0.1', port, path, method, agent: false, headers, signal },
       res => {
         const chunks: Buffer[] = []
         let bytes = 0
@@ -310,13 +312,26 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
     return issuingToken
   }
 
-  const authedGetJson = async (runtime: VerifiedRuntime, path: string): Promise<unknown> => {
+  const authedGetJson = async (
+    runtime: VerifiedRuntime, path: string, snapshotExpiresAt?: number,
+  ): Promise<unknown> => {
+    let snapshotSignal: AbortSignal | undefined
     for (let attempt = 0; attempt < 2; attempt++) {
+      snapshotSignal?.throwIfAborted()
       const token = await getToken(runtime, attempt > 0)
       await ensureCurrent(runtime)
+      if (snapshotExpiresAt !== undefined && !snapshotSignal) {
+        const remainingMs = snapshotExpiresAt - Date.now()
+        if (remainingMs <= 0) throw new DOMException('The snapshot request expired.', 'TimeoutError')
+        snapshotSignal = AbortSignal.timeout(Math.min(SNAPSHOT_TIMEOUT_MS, remainingMs))
+      }
+      snapshotSignal?.throwIfAborted()
       const res = await localHttpRequest(runtime.port, 'GET', path, {
         authorization: `Bearer ${token.token}`,
         'x-t3-orchestration-protocol': '2',
+      }, snapshotSignal ?? AbortSignal.timeout(HTTP_TIMEOUT_MS)).catch(error => {
+        snapshotSignal?.throwIfAborted()
+        throw error
       })
       if (res.status === 401 && attempt === 0) continue
       if (res.status < 200 || res.status >= 300) {
@@ -365,12 +380,13 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
   }
 
   const runOperation = async (
-    runtime: VerifiedRuntime, operation: T3LocalBridgeOperation, current: () => boolean,
+    runtime: VerifiedRuntime, request: T3LocalBridgeRequest, current: () => boolean,
   ): Promise<unknown> => {
+    const { operation } = request
     const threadId = operation.kind === 'dispatch' ? operation.command.threadId : operation.threadId
     const path = '/api/orchestration/threads/' + encodeURIComponent(threadId)
-    const snapshot = async () => projectBridgeSnapshot(await authedGetJson(runtime,
-      path + '/bounded?compactTurnItems=1&dedupeBodies=1&deferWork=1'), threadId)
+    const snapshot = async (expiresAt?: number) => projectBridgeSnapshot(await authedGetJson(runtime,
+      path + '/bounded?compactTurnItems=1&dedupeBodies=1&deferWork=1', expiresAt), threadId)
     const rpc = async (method: string, payload: unknown) => {
       const result = await authedRpc(runtime, method, payload, current)
       if (!result.ok) throw new Error(result.error)
@@ -379,7 +395,7 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
     switch (operation.kind) {
       case 'bounded_snapshot': {
         const [data, providers] = await Promise.all([
-          snapshot(), operation.includeConfig === false ? undefined : loadProviders(runtime),
+          snapshot(request.expiresAt), operation.includeConfig === false ? undefined : loadProviders(runtime),
         ])
         return { environmentId: runtime.environmentId, snapshot: data, providers }
       }
@@ -422,10 +438,15 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
         if (!await mayIssue(runtime, rules)) {
           return { id: request.id, ok: false, status: 403, code: 'disabled', error: 'T3 Code is unavailable.' }
         }
-        const value = await runOperation(runtime, request.operation, current)
+        const value = await runOperation(runtime, request, current)
         const payloadGzip = await compressPayload(value)
         return { id: request.id, ok: true, status: 200, payloadGzip }
       } catch (error) {
+        if (request.operation.kind === 'bounded_snapshot'
+          && error instanceof DOMException && error.name === 'TimeoutError') {
+          return { id: request.id, ok: false, status: 504, code: 'bridge_timeout',
+            error: 'Timed out waiting for T3 Code on this computer.' }
+        }
         if (error instanceof LocalBridgeHttpError) {
           return {
             id: request.id,

@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { T3LocalBridgeReportSchema } from '@nessie/executor-protocol'
@@ -8,12 +13,86 @@ import { heartbeatExecutor } from '../src/daemon-connection.js'
 import type { ExecutorLocalState } from '../src/state-store.js'
 import { createT3LocalBridgeHeartbeat } from '../src/t3-local-bridge-heartbeat.js'
 import { projectBridgeSnapshot } from '../src/t3-bridge-projection.js'
-import type { LocalT3BridgeClient } from '../src/t3-local-bridge.js'
+import { createLocalT3BridgeClient, type LocalT3BridgeClient } from '../src/t3-local-bridge.js'
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 const envId = '84c37ca7-90fe-4d15-b59c-32f9bad72e88'
 const apps = { mode: 'installed' as const, disabled: [] }
 const rules = { mode: 'all' as const, allowlist: [], denylist: [] }
+
+test('only the first snapshot gets 30 seconds and its deadline closes the T3 HTTP request',
+  { timeout: 5_000, skip: process.platform === 'win32' ? 'Uses a POSIX executable fixture' : false }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 't3-bridge-deadline-')))
+    const directory = join(root, 'userdata')
+    const cli = join(root, 't3')
+    const previousCli = process.env.T3_CLI_PATH
+    const previousTitle = process.title
+    process.env.T3_CLI_PATH = cli
+    if (process.platform === 'linux') process.title = 'node'
+    const client = createLocalT3BridgeClient(() => directory)
+    let hold = false
+    let closeRead: (() => void) | undefined
+    const server = createServer((req, res) => {
+      if (req.url === '/.well-known/t3/environment') {
+        res.end(JSON.stringify({ environmentId: envId }))
+      } else if (req.url?.includes('/bounded?') && !hold) {
+        res.end(JSON.stringify({ snapshotSequence: 1, hasMoreHistory: false, projection: {
+          thread: { id: 'test-thread', title: 'Fixture' }, runs: [], runtimeRequests: [],
+          visibleTurnItems: [], turnItems: [], messages: [], checkpoints: [],
+        } }))
+      } else if (req.url?.includes('/history?') && !hold) {
+        res.end(JSON.stringify({ items: [] }))
+      } else {
+        res.once('close', () => closeRead?.())
+      }
+    })
+    t.after(async () => {
+      server.closeAllConnections()
+      server.close()
+      await client.dispose()
+      if (previousCli === undefined) delete process.env.T3_CLI_PATH
+      else process.env.T3_CLI_PATH = previousCli
+      if (process.platform === 'linux') process.title = previousTitle
+      await rm(root, { recursive: true, force: true })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    await mkdir(directory, { mode: 0o700 })
+    await writeFile(join(directory, 'environment-id'), envId, { mode: 0o600 })
+    await writeFile(join(directory, 'statev2.sqlite'), '', { mode: 0o600 })
+    await writeFile(join(directory, 'server-runtime.json'), JSON.stringify({
+      version: 1, pid: process.pid, port: address.port, origin: `http://127.0.0.1:${address.port}`,
+    }), { mode: 0o600 })
+    const grant = JSON.stringify({ subject: 'nessie-computer-t3-bridge', method: 'bearer-access-token',
+      token: 'fixture', sessionId: 'fixture',
+      scopes: ['orchestration:read', 'orchestration:operate', 'filesystem:read'],
+    })
+    await writeFile(cli, `#!/bin/sh\n[ "$3" = issue ] && printf '%s\\n' '${grant}'\nexit 0\n`, { mode: 0o700 })
+
+    const timeout = AbortSignal.timeout
+    const deadlines: number[] = []
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+      deadlines.push(ms)
+      return timeout(hold && ms === 30_000 ? 75 : ms)
+    })
+    const request = { id: randomUUID(), environmentId: envId, expiresAt: Date.now() + 50_000 }
+    const operation = { kind: 'bounded_snapshot', threadId: 'test-thread', includeConfig: false } as const
+    const execute = (op: Parameters<typeof client.execute>[0]['operation']) =>
+      client.execute({ ...request, operation: op }, () => true, rules)
+    assert.equal((await execute(operation)).ok, true)
+    assert.equal(deadlines.at(-1), 30_000)
+    assert.equal((await execute({ kind: 'history_page', threadId: 'test-thread', cursor: 'earlier' })).ok, true)
+    assert.equal(deadlines.at(-1), 15_000)
+
+    hold = true
+    const closed = new Promise<void>(resolve => { closeRead = resolve })
+    const failure = await execute(operation)
+    assert.deepEqual(failure, { id: request.id, ok: false, status: 504, code: 'bridge_timeout',
+      error: 'Timed out waiting for T3 Code on this computer.' })
+    await closed
+  })
 
 test('local T3 bridge probes after server negotiation, executes requests and resets on pause or disable', async () => {
   let wakes = 0
