@@ -246,8 +246,14 @@ test('a placement probe requires a current lease and local approval even after t
   enabled = false
   assert.equal(await current.read(), undefined)
   enabled = true
+  assert.equal(await current.read(), undefined, 'a withdrawn report cannot return when settings are restored')
+  const fresh = monitor.heartbeat('b', access)!
+  fresh.accepted(lease())
+  await setImmediate()
+  await setImmediate()
+  assert.deepEqual(await fresh.read(), result.rows)
   now += 15_001
-  assert.equal(await current.read(), undefined)
+  assert.equal(await fresh.read(), undefined)
   monitor.stop()
 })
 

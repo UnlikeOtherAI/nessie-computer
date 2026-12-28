@@ -115,8 +115,12 @@ export function createPlacementMonitor(stateDir: string, dependencies = {
     if (dependencies.service || !epoch || !permitted(access)) { stop(); return }
     if (lease && (lease.epoch !== epoch || !live())) stop()
     const cycle = generation
-    const allowed = async (launch: Launch) => await dependencies.enabled(stateDir)
-      && cycle === generation && !!live(launch) && permitted(access, launch)
+    const allowed = async (launch: Launch) => {
+      const enabled = await dependencies.enabled(stateDir)
+      if (cycle !== generation) return false
+      if (!enabled || !live(launch) || !permitted(access, launch)) { stop(); return false }
+      return true
+    }
     return {
       async read() {
         const result = cached

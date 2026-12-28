@@ -215,7 +215,8 @@ const sendHeartbeat = async (
   updates: { status: ExecutorSoftwareStatus | undefined;
     onRequest: (request: ExecutorSoftwareUpdateRequest) => Promise<void> | void } | undefined,
   monitor: ExecutorMonitorSnapshot | undefined,
-  onMonitorRequest: ((request: ExecutorMonitorRequest | null, devSupported: boolean, allowances: boolean) => void) | undefined,
+  onMonitorRequest: ((request: ExecutorMonitorRequest | null, devSupported: boolean,
+    allowances: boolean) => void) | undefined,
   imessage: IMessageHeartbeat | undefined,
   t3: T3ConnectHeartbeat | undefined,
   builderella?: BuilderellaHeartbeat,
