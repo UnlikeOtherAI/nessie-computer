@@ -3,13 +3,17 @@ import { T3LocalThreadIdSchema as threadId } from './t3-local-sessions.js'
 
 const id = z.string().min(1).max(1024)
 const commandId = z.string().min(1).max(160)
+const modelSelection = z.object({
+  instanceId: id, model: id,
+  options: z.array(z.object({ id, value: z.union([z.string().max(1024), z.boolean()]) }).strict()).max(40).optional(),
+}).strict()
 const operation = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('message.dispatch'), commandId, threadId, messageId: commandId,
     createdBy: z.literal('user'), creationSource: z.literal('web'),
     text: z.string().min(1).max(32_000), attachments: z.array(z.never()).max(0),
     deliveryIntent: z.enum(['auto', 'steer']),
-    modelSelection: z.object({ instanceId: id, model: id }).strict().optional(),
+    modelSelection: modelSelection.optional(),
     dispatchMode: z.union([
       z.object({ type: z.enum(['queue_after_active', 'start_immediately']) }).strict(),
       z.object({ type: z.literal('steer_active'), targetRunId: id }).strict(),
@@ -24,6 +28,11 @@ const operation = z.discriminatedUnion('type', [
     feedback: z.string().max(4000).optional(),
     answers: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(),
   }).strict(),
+  z.object({ type: z.literal('thread.model-selection.set'), commandId, threadId, modelSelection }).strict(),
+  z.object({
+    type: z.literal('thread.runtime-mode.set'), commandId, threadId,
+    runtimeMode: z.enum(['approval-required', 'auto-accept-edits', 'auto', 'full-access']),
+  }).strict(),
   z.object({ type: z.literal('thread.user-input.dismiss'), commandId, threadId, requestId: id }).strict(),
 ])
 
@@ -37,6 +46,10 @@ export const T3LocalBridgeOperationSchema = z.discriminatedUnion('kind', [
   }).strict(),
   z.object({ kind: z.literal('turn_item'), threadId, itemId: id }).strict(),
   z.object({ kind: z.literal('dispatch'), command: operation }).strict(),
+  z.object({
+    kind: z.literal('favorites'), threadId,
+    changes: z.array(z.object({ provider: id, model: id, favorite: z.boolean() }).strict()).min(1).max(20),
+  }).strict(),
   z.object({ kind: z.literal('force_stop'), threadId }).strict(),
   z.object({ kind: z.literal('diff'), threadId }).strict(),
   z.object({ kind: z.literal('workspace'), threadId }).strict(),

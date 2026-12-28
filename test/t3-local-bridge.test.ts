@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { gzipSync } from 'node:zlib'
-import { T3LocalBridgeReportSchema } from '@nessie/executor-protocol'
+import { T3LocalBridgeOperationSchema, T3LocalBridgeReportSchema } from '@nessie/executor-protocol'
 import { ExecutorApiError } from '../src/api-client.js'
 import { heartbeatExecutor } from '../src/daemon-connection.js'
 import type { ExecutorLocalState } from '../src/state-store.js'
 import { createT3LocalBridgeHeartbeat } from '../src/t3-local-bridge-heartbeat.js'
+import { projectBridgeCatalogue } from '../src/t3-bridge-catalogue.js'
 import { projectBridgeSnapshot } from '../src/t3-bridge-projection.js'
 import type { LocalT3BridgeClient } from '../src/t3-local-bridge.js'
 
@@ -120,6 +121,62 @@ test('bounded snapshots restore shared text and pending requests without exposin
   assert.equal(result.projection.visibleTurnItems[0]?.item.text, 'message body')
   assert.equal(result.projection.visibleTurnItems[0]?.item.textOmitted, undefined)
   assert.throws(() => projectBridgeSnapshot(raw, 'other'), /different session/u)
+})
+
+test('runs say when they started and what they ran on', () => {
+  const modelSelection = { instanceId: 'claude', model: 'opus', options: [{ id: 'effort', value: 'xhigh' }] }
+  const run = { id: 'r', ordinal: 1, status: 'running', startedAt: '2026-12-28T10:00:00Z', modelSelection }
+  const raw = { snapshotSequence: 1, hasMoreHistory: false, projection: {
+    thread: { id: 't', title: 'Work', modelSelection }, runs: [{ ...run, nativeId: 'private' }], runtimeRequests: [],
+    messages: [], turnItems: [], visibleTurnItems: [], checkpoints: [],
+  } }
+  const { projection } = projectBridgeSnapshot(raw, 't')
+  assert.deepEqual(projection.runs, [run])
+  assert.deepEqual(projection.thread.modelSelection, modelSelection)
+})
+
+test('the model catalogue carries what a picker shows and nothing of the accounts behind it', () => {
+  const effort = { id: 'effort', label: 'Reasoning', type: 'select', currentValue: 'high',
+    options: [{ id: 'high', label: 'High', isDefault: true }] }
+  const config = {
+    homeDirectory: '/Users/person',
+    providers: [{
+      instanceId: 'work', driver: 'claudeAgent', displayName: 'Work', enabled: true, installed: true,
+      auth: { status: 'authenticated', email: 'person@example.test' }, version: '1.0', skills: [{ path: '/private' }],
+      continuation: { groupKey: 'claude:home:/Users/person/.claude' },
+      models: [{ slug: 'opus', name: 'Opus', isDefault: true, capabilities: { optionDescriptors: [effort] } }, {}],
+    }, { instanceId: 'off', driver: 'codex', enabled: false, models: [] }, 'unreadable'],
+    settings: {
+      favorites: [{ provider: 'work', model: 'opus' }], providerModelPreferences: { work: { hiddenModels: ['old'] } },
+      providerInstances: { work: { environment: { API_KEY: 'secret' } } },
+      projectSettingsOverrides: { p: { providerInstances: { off: { enabled: false, config: 'secret' } } }, q: {} },
+    },
+  }
+  const { catalog, catalogKey, providers } = projectBridgeCatalogue(config)!
+  assert.doesNotMatch(JSON.stringify(catalog), /secret|person|private|API_KEY/u)
+  assert.deepEqual(catalog.providers.map(row => row.instanceId), ['work', 'off'])
+  assert.deepEqual(catalog.providers[0]?.auth, { status: 'authenticated' })
+  assert.deepEqual(catalog.providers[0]?.models[0]?.capabilities?.optionDescriptors, [effort])
+  assert.deepEqual(catalog.settings.favorites, [{ provider: 'work', model: 'opus' }])
+  assert.deepEqual(catalog.settings.projectSettingsOverrides, { p: { providerInstances: { off: { enabled: false } } } })
+  assert.deepEqual(providers, [{ provider: 'work', label: 'Work', models: ['opus'], enabled: true }])
+  assert.equal(projectBridgeCatalogue(config)?.catalogKey, catalogKey)
+  config.settings.favorites = []
+  assert.notEqual(projectBridgeCatalogue(config)?.catalogKey, catalogKey)
+  assert.equal(projectBridgeCatalogue('nothing'), undefined)
+})
+
+test('a phone may set a model, a runtime mode and favourites, and no other setting', () => {
+  const thread = { commandId: 'c', threadId: 't' }
+  const allowed = [
+    { kind: 'dispatch', command: { type: 'thread.model-selection.set', ...thread,
+      modelSelection: { instanceId: 'work', model: 'opus', options: [{ id: 'fast', value: true }] } } },
+    { kind: 'dispatch', command: { type: 'thread.runtime-mode.set', ...thread, runtimeMode: 'full-access' } },
+    { kind: 'favorites', threadId: 't', changes: [{ provider: 'work', model: 'opus', favorite: true }] },
+  ]
+  for (const operation of allowed) assert.ok(T3LocalBridgeOperationSchema.safeParse(operation).success)
+  assert.ok(!T3LocalBridgeOperationSchema.safeParse({ ...allowed[2], patch: { providers: {} } }).success)
+  assert.ok(!T3LocalBridgeOperationSchema.safeParse({ kind: 'favorites', threadId: 't', changes: [] }).success)
 })
 
 test('thread diff uses the last completed run and skips failed and unfinished checkpoints', () => {
