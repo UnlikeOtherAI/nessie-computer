@@ -29,6 +29,7 @@ import { createBuilderellaHeartbeat } from './builderella-heartbeat.js'
 import { createT3LocalBridgeHeartbeat } from './t3-local-bridge-heartbeat.js'
 import { createTicketWatch } from './t3-ticket-watch.js'
 import { createPlacementMonitor } from './t3-placement-allowances.js'
+import { existingSessionsPath } from './existing-session/settings.js'
 import { createT3ThreadUsageHeartbeat } from './t3-thread-usage-heartbeat.js'
 import { createT3ConnectHeartbeat, ownerNamedApps } from './t3-connect-heartbeat.js'
 import { createDaemonIMessage } from './imessage/imessage-daemon.js'
@@ -375,9 +376,15 @@ export const serveExecutor = async (
     // The owner's Stop of a session (`session stop`), applied to its held commands at once.
     const applyStops = createNonOverlappingExecutorTask(() => commands.applyStops())
     const saved = watchLocalFiles({
-      paths: [executorStatePath(stateDir), ownerPausePath(stateDir), sessionStopsPath(stateDir)],
+      paths: [executorStatePath(stateDir), ownerPausePath(stateDir), sessionStopsPath(stateDir),
+        existingSessionsPath(stateDir)],
       onChange: (path) => {
         if (shuttingDown) return
+        if (path === existingSessionsPath(stateDir)) {
+          placement.stop()
+          cadence.wake(['heartbeat'])
+          return
+        }
         const task = path === ownerPausePath(stateDir) ? applyPause
           : path === sessionStopsPath(stateDir) ? applyStops : applySaved
         void task.run().catch(() => undefined)

@@ -196,7 +196,11 @@ a comparison group valid for that sample, the lowest remaining percentage
 across its general windows and the observation and expiry times. Names, email
 addresses, plan labels, remote accounts and reset credits stay on the Computer.
 The reading expires at the first reset or after five minutes, whichever comes
-first. An older Nessie server continues to receive the ordinary monitor sample.
+first. A window without a reset still expires after five minutes. When a plan
+has rolling windows, extra credits and model-specific limits do not count
+towards its general allowance. Nessie compares only matching plans with the
+same known window durations. An older Nessie server continues to receive the
+ordinary monitor sample.
 
 ### Token usage of ticket sessions
 

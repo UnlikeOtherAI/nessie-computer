@@ -22,10 +22,13 @@ const account = z.object({
     checkedAt: timestamp,
     windows: z.array(z.object({
       id: z.string().max(80),
-      kind: z.string().max(30),
+      kind: z.enum(['session', 'weekly', 'monthly', 'other']),
       remainingPercent: z.number().finite().min(0).max(100),
-      resetsAt: timestamp,
-      windowDurationMins: z.number().int().positive().nullish(),
+      resetsAt: timestamp.nullish(),
+      windowDurationMins: z.number().int().nonnegative().nullish(),
+      overageAllowed: z.boolean().optional(),
+      modelIds: z.array(z.string()).optional(),
+      providerIds: z.array(z.string()).optional(),
     })).min(1).max(16),
   }),
 })
@@ -40,26 +43,38 @@ export function placementAllowances(value: unknown, environmentId: string, now: 
   const groups = new Map<string, number>()
   const result: T3PlacementAllowance[] = []
   for (const raw of input.data.accounts) {
+    if (!raw || typeof raw !== 'object' || !('id' in raw) || typeof raw.id !== 'string'
+      || !raw.id.startsWith(prefix) || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(raw.id.slice(prefix.length))) continue
+    if (seen.has(raw.id) || seen.size >= 64) return []
+    seen.add(raw.id)
     const parsed = account.safeParse(raw)
     if (!parsed.success) continue
     const { id, driver, plan, limits: { checkedAt, windows } } = parsed.data
-    if (!id.startsWith(prefix) || id.length === prefix.length) continue
-    if (seen.has(id) || seen.size >= 64) return []
-    seen.add(id)
-    const accepted = driver === 'codex' ? ['primary', 'secondary'] : ['five_hour', 'seven_day']
-    if (windows.some(w => !accepted.includes(w.id))
+    // T3 spends additional credits only after rolling allowances. A model's
+    // own weekly limit is not the general allowance of the whole account.
+    const rolling = driver === 'codex' ? ['primary', 'secondary'] : ['five_hour', 'seven_day']
+    const extra = driver === 'codex' ? 'individual' : 'monthly_spend'
+    if (windows.some(w => !rolling.includes(w.id) && w.id !== extra
+      && !(driver === 'claudeAgent' && w.id.startsWith('seven_day_')))
       || new Set(windows.map(w => w.id)).size !== windows.length) continue
+    const hasRolling = windows.some(w => rolling.includes(w.id))
+    const general = windows.filter(w => hasRolling ? rolling.includes(w.id) : w.id === extra)
+    if (!general.length || general.some(w => w.overageAllowed || w.modelIds || w.providerIds)) continue
     const at = Date.parse(checkedAt)
-    const until = Math.min(at + 300_000, ...windows.map(w => Date.parse(w.resetsAt)))
+    const until = Math.min(at + 300_000, ...general.flatMap(w => w.resetsAt ? [Date.parse(w.resetsAt)] : []))
     if (!(at <= now && now < until)) continue
-    const shape = windows.map(w => [w.id, w.kind, w.windowDurationMins]).sort(([a], [b]) =>
-      String(a).localeCompare(String(b)))
-    const group = JSON.stringify([driver, plan, shape])
-    if (!groups.has(group)) groups.set(group, groups.size)
+    let comparableGroup: number | null = null
+    if (plan?.trim() && general.every(w => w.windowDurationMins)) {
+      const shape = general.map(w => [w.id, w.kind, w.windowDurationMins]).sort(([a], [b]) =>
+        String(a).localeCompare(String(b)))
+      const group = JSON.stringify([driver, plan.trim().toLowerCase(), shape])
+      comparableGroup = groups.get(group) ?? groups.size
+      groups.set(group, comparableGroup)
+    }
     result.push({
       providerKey: createHash('sha256').update(JSON.stringify([driver, id])).digest('hex'),
-      comparableGroup: plan?.trim() && windows.every(w => w.windowDurationMins) ? groups.get(group)! : null,
-      remainingPercent: Math.min(...windows.map(w => w.remainingPercent)),
+      comparableGroup,
+      remainingPercent: Math.min(...general.map(w => w.remainingPercent)),
       checkedAt: new Date(at).toISOString(), expiresAt: new Date(until).toISOString(),
     })
   }
@@ -80,17 +95,22 @@ function permitted(access: Access, launch?: Launch) {
       [launch.program, ...launch.prefix, ...args()]))
 }
 
-async function sample(allowed: (launch: Launch) => Promise<boolean>): Promise<Sample | undefined> {
-  const before = await verifiedT3Runtime()
-  if (!before) return
+async function sample(
+  allowed: (launch?: Launch) => Promise<boolean>, signal: AbortSignal, now: () => number,
+): Promise<Sample | undefined> {
+  const budget = { until: now() + 10_000, signal }
+  const before = await verifiedT3Runtime(undefined, false, budget)
+  if (!before || !await allowed()) return
   const cli = await locateT3Cli()
-  if (!cli) return
+  if (!cli || signal.aborted) return
   const launch = resolveT3CliLaunch(cli)
   if (!await allowed(launch)) return
-  const value = await runT3Launch(launch, args(), 5_000)
-  const after = await verifiedT3Runtime()
-  if (after?.environmentId !== before.environmentId || after.file !== before.file) return
-  return { launch, rows: placementAllowances(value, before.environmentId, Date.now()) }
+  const value = await runT3Launch(launch, args(), 5_000, signal)
+  if (!limits.safeParse(value).success || !await allowed(launch)) return
+  const after = await verifiedT3Runtime(undefined, false, budget)
+  if (after?.environmentId !== before.environmentId || after.file !== before.file
+    || after.pid !== before.pid || after.port !== before.port) return
+  return { launch, rows: placementAllowances(value, before.environmentId, now()) }
 }
 
 export type PlacementHeartbeat = {
@@ -104,41 +124,76 @@ export function createPlacementMonitor(stateDir: string, dependencies = {
   sample, enabled: existingSessionsEnabled, now: Date.now,
   service: process.platform === 'win32' && process.env.NESSIE_EXECUTOR_SUPERVISOR === 'service',
 }) {
-  let generation = 0
+  let issued = 0
   let lease: { epoch: string; until: number; access: Access } | undefined
   let cached: Sample | undefined
   let next = 0
-  let probing = false
-  const stop = () => { generation++; cached = undefined; lease = undefined; next = 0 }
+  let probe: AbortController | undefined
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined
+  const clearLease = () => {
+    clearTimeout(expiryTimer)
+    probe?.abort()
+    probe = undefined
+    cached = undefined
+    lease = undefined
+    next = 0
+  }
+  const stop = () => { issued++; clearLease() }
   const live = (launch?: Launch) => lease && lease.until > dependencies.now() && permitted(lease.access, launch)
-  const heartbeat = (epoch: string | undefined, access: Access): PlacementHeartbeat | undefined => {
-    if (dependencies.service || !epoch || !permitted(access)) { stop(); return }
-    if (lease && (lease.epoch !== epoch || !live())) stop()
-    const cycle = generation
-    const allowed = async (launch: Launch) => {
+  const start = (now: number) => {
+    if (probe || now < next) return
+    const controller = new AbortController()
+    probe = controller
+    next = now + 30_000
+    const allowed = async (launch?: Launch) => {
+      if (controller.signal.aborted) return false
       const enabled = await dependencies.enabled(stateDir)
-      if (cycle !== generation) return false
-      if (!enabled || !live(launch) || !permitted(access, launch)) { stop(); return false }
+      if (controller.signal.aborted) return false
+      if (!enabled || !live(launch)) { clearLease(); return false }
       return true
     }
+    const refresh = async () => {
+      if (!await allowed()) return
+      const value = await dependencies.sample(allowed, controller.signal, dependencies.now)
+      if (controller.signal.aborted || (value && !await allowed(value.launch))) return
+      if (probe !== controller) return
+      cached = value
+      if (value) next = Math.max(now + 5_000,
+        Math.min(next, ...value.rows.map(row => Date.parse(row.expiresAt))))
+    }
+    void refresh().catch(() => {
+      if (probe === controller) cached = undefined
+    }).finally(() => {
+      if (probe === controller) probe = undefined
+    })
+  }
+  const heartbeat = (epoch: string | undefined, access: Access): PlacementHeartbeat | undefined => {
+    if (dependencies.service || !epoch || !permitted(access)) { stop(); return }
+    if (lease && (lease.epoch !== epoch || !live(cached?.launch))) clearLease()
+    const attempt = ++issued
+    let accepted = false
     return {
       async read() {
         const result = cached
-        if (result && await allowed(result.launch) && result === cached) return result.rows
-        return undefined
+        if (attempt !== issued || !result) return
+        const enabled = await dependencies.enabled(stateDir)
+        if (attempt !== issued || result !== cached) return
+        if (!enabled || !live(result.launch) || !permitted(access, result.launch)) { clearLease(); return }
+        const now = dependencies.now()
+        return result.rows.filter(row => Date.parse(row.checkedAt) <= now && now < Date.parse(row.expiresAt))
       },
       accepted(expiry) {
-        if (generation !== cycle) return
+        if (attempt !== issued || accepted) return
+        accepted = true
         const now = dependencies.now()
         const until = Math.min(Date.parse(expiry ?? ''), now + EXECUTOR_MONITOR_VIEW_TTL_MS)
-        if (!(until > now) || !permitted(access) || lease && !live()) { stop(); return }
+        if (!(until > now) || !permitted(access)) { stop(); return }
+        if (lease && (!live(cached?.launch) || !permitted(access, cached?.launch))) clearLease()
         lease = { epoch, until, access }
-        if (probing || now < next) return
-        next = now + 30_000
-        probing = true
-        void dependencies.sample(allowed).then(value => {
-          if (cycle === generation && live() && permitted(access)) cached = value
-        }, () => { if (cycle === generation) cached = undefined }).finally(() => { probing = false })
+        clearTimeout(expiryTimer)
+        expiryTimer = setTimeout(clearLease, until - now)
+        expiryTimer.unref()
+        start(now)
       },
     }
   }

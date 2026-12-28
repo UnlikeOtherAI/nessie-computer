@@ -105,22 +105,28 @@ export const heartbeatExecutor = async (
   ticketWatch?: import('./t3-ticket-watch.js').TicketWatchHeartbeat,
   placement?: import('./t3-placement-allowances.js').PlacementHeartbeat,
 ): Promise<unknown> => {
-  let report = ownerPause?.paused === true
+  const paused = ownerPause?.paused === true
+  let report = paused
   let sample = monitor
+  if (sample?.dev?.t3Allowances) {
+    const dev = { ...sample.dev }
+    delete dev.t3Allowances
+    sample = { ...sample, dev }
+  }
   let t3Report = t3
   let legacyT3 = false
   for (;;) {
-    const rows = sample?.dev && !report ? await placement?.read() : undefined
+    const rows = sample?.dev && !paused ? await placement?.read() : undefined
     const sending = sample?.dev && rows ? { ...sample, dev: { ...sample.dev, t3Allowances: rows } } : sample
     // Evaluate the live gate exactly once per attempt. A pause or expiry during
     // the HTTP exchange must not change which fields the older server rejected.
     const attemptedWatch = ticketWatch && {
-      report: report ? undefined : ticketWatch.report,
+      report: paused ? undefined : ticketWatch.report,
       accepted: ticketWatch.accepted,
     }
     try {
-      return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, sending,
-        onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, attemptedWatch)
+      return await sendHeartbeat(state, paused, report, localMcp, onExistingSessionAccess, folderSync, api, updates,
+        sending, onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, attemptedWatch)
     } catch (error) {
       // During a rolling update the next heartbeat may hit an older replica.
       // Only a strict unknown-field refusal is safe to retry with that field omitted.
@@ -208,6 +214,7 @@ export function t3OrganizeFieldsRefused(error: unknown): boolean {
 const sendHeartbeat = async (
   state: ExecutorLocalState,
   ownerPaused: boolean,
+  reportPause: boolean,
   localMcp: ExecutorLocalMcpReport | undefined,
   onExistingSessionAccess: ((allowed: boolean) => void | Promise<void>) | undefined,
   folderSync: FolderSyncHeartbeatSummary | undefined,
@@ -250,7 +257,7 @@ const sendHeartbeat = async (
     ...(t3?.serviceOnly ? { t3SessionsServiceOnly: true as const } : {}),
     ...(t3?.sessions && !ownerPaused ? { t3Sessions: t3.sessions } : {}),
     ...(t3?.host && !ownerPaused ? { t3ConnectHost: t3.host } : {}),
-    ...(ownerPaused ? { ownerPaused: true as const } : {}),
+    ...(reportPause ? { ownerPaused: true as const } : {}),
   }
   const signature = signExecutorDaemonPayload(state.machinePrivateKey, 'heartbeat', signed)
   type HeartbeatBody = Omit<ExecutorDaemonHeartbeatWithFolderSyncRequest, 'executorId'> & { executorId: string }
@@ -272,7 +279,8 @@ const sendHeartbeat = async (
   if (onMonitorRequest) {
     const request = ExecutorMonitorRequestSchema.safeParse(response.monitorRequest)
     onMonitorRequest(request.success ? request.data : null, response.devMonitorSupported === true,
-      response.t3AllowancesSupported === true && response.status === 'online')
+      !ownerPaused && response.devMonitorSupported === true
+      && response.t3AllowancesSupported === true && response.status === 'online')
   }
   if (response.softwareUpdateRequest && updates) {
     const request = ExecutorSoftwareUpdateRequestSchema.safeParse(response.softwareUpdateRequest)
