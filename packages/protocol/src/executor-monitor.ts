@@ -52,8 +52,20 @@ export const ExecutorMonitorCiSchema = z.object({
   }).strict()).max(30),
 }).strict()
 
+// Only meaningful within one Computer's sample. No provider IDs, account
+// names, subscriptions, plans or model prompts travel with these readings.
+export const T3PlacementAllowanceSchema = z.object({
+  providerKey: z.string().regex(/^[a-f0-9]{64}$/u),
+  comparableGroup: z.number().int().min(0).max(63).nullable(),
+  checkedAt: time,
+  expiresAt: time,
+  remainingPercent: percent,
+}).strict()
+export type T3PlacementAllowance = z.infer<typeof T3PlacementAllowanceSchema>
+
 export const ExecutorDevTelemetrySchema = z.object({
   capturedAt: time,
+  t3Allowances: z.array(T3PlacementAllowanceSchema).max(64).optional(),
   activeT3Sessions: z.number().int().nonnegative().nullable(),
   activeT3ThreadIds: z.array(z.string().min(1).max(200)).max(256).optional(),
   toolchain: z.record(z.string().regex(/^[a-z][a-z0-9.-]{0,39}$/u),

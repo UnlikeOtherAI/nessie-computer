@@ -5,6 +5,7 @@ import test from 'node:test'
 import { canonicalExecutorPayload, EXECUTOR_MONITOR_VIEW_TTL_MS,
   type ExecutorMonitorSnapshot } from '@nessie/executor-protocol'
 import { startComputerMonitor } from '../src/computer-monitor.js'
+import { createPlacementMonitor, placementAllowances } from '../src/t3-placement-allowances.js'
 import { appendMonitorHistory } from '../src/system-monitor.js'
 import { createDaemonCadence, type CadenceTask } from '../src/daemon-cadence.js'
 import { heartbeatExecutor } from '../src/daemon-connection.js'
@@ -175,4 +176,110 @@ test('an older replica can refuse Dev telemetry without losing the ordinary sign
   assert.equal(sent.length, 2)
   assert.ok(sent[0])
   assert.equal(sent[1], undefined)
+})
+
+const accountAt = (now: number, name: string, remainingPercent: number) => ({
+  id: 'env:' + name, driver: 'codex', sourceLabel: null,
+  displayName: 'do not emit', email: 'private@example.test', plan: 'private-plan',
+  limits: { checkedAt: new Date(now).toISOString(), windows: [
+    { id: 'primary', kind: 'weekly', remainingPercent, resetsAt: new Date(now + 86_400_000).toISOString(),
+      windowDurationMins: 10_080 },
+  ] },
+})
+
+test('T3 placement compares only native local accounts and reports the most constrained live window', () => {
+  const now = Date.now()
+  const one = accountAt(now, 'default', 95)
+  one.limits.windows.push({ ...one.limits.windows[0]!, id: 'secondary', remainingPercent: 17 })
+  const two = accountAt(now, 'other', 80)
+  const three = accountAt(now, 'third', 1)
+  three.limits.windows.push({ ...one.limits.windows[1]!, remainingPercent: 0 })
+  const rows = placementAllowances({ accounts: [one, two, three, { ...two, id: 'elsewhere:other' },
+    { ...two, id: 'env:hub', sourceLabel: 'external' }, accountAt(now - 300_000, 'old', 40),
+    accountAt(now + 10, 'future', 80), { broken: true }] }, 'env', now)
+  assert.deepEqual(rows.map(r => r.remainingPercent), [17, 80, 0])
+  assert.deepEqual(rows.map(r => r.comparableGroup), [0, 1, 0])
+  assert.notEqual(rows[0]!.providerKey, rows[1]!.providerKey)
+  assert.equal(rows[0]!.expiresAt, new Date(now + 300_000).toISOString())
+  assert.doesNotMatch(JSON.stringify(rows), /private|default|other|third|env:|example|do not emit/)
+  assert.deepEqual(placementAllowances({ accounts: [one, one] }, 'env', now), [])
+  two.limits.windows[0]!.resetsAt = new Date(now).toISOString()
+  assert.deepEqual(placementAllowances({ accounts: [two] }, 'env', now), [])
+})
+
+test('a placement probe requires a current lease and local approval even after the probe has started', async () => {
+  let now = Date.now()
+  let enabled = true
+  let permitted = true
+  const access = () => permitted ? { rules: { mode: 'all' as const, allowlist: [], denylist: [] },
+    apps: { mode: 'installed' as const, disabled: [] }, named: [] } : undefined
+  const result = { launch: { program: 't3', prefix: [] },
+    rows: placementAllowances({ accounts: [accountAt(now, 'one', 42)] }, 'env', now) }
+  let attempts = 0
+  const monitor = createPlacementMonitor('fixture', {
+    now: () => now, enabled: async () => enabled, service: false,
+    sample: async allowed => {
+      if (!await allowed(result.launch)) return
+      attempts++
+      await setImmediate()
+      return result
+    },
+  })
+  const lease = () => new Date(now + 15_000).toISOString()
+  const old = monitor.heartbeat('a', access)!
+  assert.equal(await old.read(), undefined)
+  assert.equal(attempts, 0)
+  old.accepted(lease())
+  await setImmediate()
+  permitted = false
+  assert.equal(monitor.heartbeat('a', access), undefined)
+  await setImmediate()
+  permitted = true
+  old.accepted(lease())
+  const current = monitor.heartbeat('b', access)!
+  assert.equal(await current.read(), undefined)
+  current.accepted(lease())
+  await setImmediate()
+  await setImmediate()
+  assert.equal(attempts, 2)
+  assert.deepEqual(await current.read(), result.rows)
+  enabled = false
+  assert.equal(await current.read(), undefined)
+  enabled = true
+  now += 15_001
+  assert.equal(await current.read(), undefined)
+  monitor.stop()
+})
+
+test('signed heartbeat retries only the unsupported T3 allowance field on a mixed-version deployment', async () => {
+  const { ExecutorApiError } = await import('../src/api-client.js')
+  const keys = generateKeyPairSync('ed25519')
+  const state = { executorId: randomUUID(), apiBaseUrl: 'http://fixture.test', connectionEpoch: '1',
+    machinePrivateKey: keys.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url'),
+  } as ExecutorLocalState
+  const now = Date.now()
+  let attempts = 0
+  let stopped = false
+  const rows = placementAllowances({ accounts: [accountAt(now, 'primary', 33)] }, 'env', now)
+  await heartbeatExecutor(state, undefined, undefined, undefined, {
+    heartbeat: async (_url, input) => {
+      const { signature, ...payload } = input
+      assert.ok(verify(null, Buffer.from(canonicalExecutorPayload('nessie.executor.daemon.heartbeat.v1', payload)),
+        keys.publicKey, Buffer.from(signature, 'base64url')))
+      const sample = (input as { monitor?: ExecutorMonitorSnapshot }).monitor
+      assert.equal(sample?.dev?.activeT3Sessions, 2)
+      if (++attempts === 1) {
+        assert.deepEqual(sample?.dev?.t3Allowances, rows)
+        throw new ExecutorApiError('Unrecognized key', { status: 400, code: 'VALIDATION_ERROR',
+          details: { fieldErrors: { monitor: ["Unrecognized key(s) in object: 't3Allowances'"] } } })
+      }
+      assert.equal(sample?.dev?.t3Allowances, undefined)
+      return { connectionEpoch: '1', status: 'online' }
+    },
+  }, undefined, { ...sampleAt(now), subscriptions: [],
+    dev: { capturedAt: new Date(now).toISOString(), activeT3Sessions: 2, toolchain: {} } },
+  undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+  { read: async () => rows, accepted: () => { stopped = true } })
+  assert.equal(attempts, 2)
+  assert.equal(stopped, true)
 })
