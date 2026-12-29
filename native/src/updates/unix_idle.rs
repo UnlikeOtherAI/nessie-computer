@@ -1,3 +1,4 @@
+//! Idle scheduling for the Unix (Linux and macOS) update service and worker.
 //! These observations schedule work only. Every launch, replacement and status
 //! request still uses the native installer's independent verification.
 use nessie_executor_updater::{catalog::UpdateResult, storage::Store};
@@ -9,6 +10,10 @@ use std::{
 };
 
 const RECHECK: Duration = Duration::from_secs(300);
+
+#[cfg(target_os = "linux")]
+const CURRENT: &str = "/usr/lib/nessie-executor/current";
+#[cfg(target_os = "macos")]
 const CURRENT: &str = "/Library/Application Support/Nessie Executor/current";
 
 #[derive(Debug, PartialEq, Eq)]

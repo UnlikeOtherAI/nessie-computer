@@ -2,12 +2,13 @@
 use crate::{managed_release, managed_runtime_context, macos_processes, protocol::NativeError};
 use crate::managed_macos_closure::{reconcile, unresolved_host};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, ffi::CString, fs::{self, File, OpenOptions}, io::{Read, Write},
+use std::{collections::{BTreeMap, HashMap}, ffi::CString, fs::{self, File, OpenOptions}, io::{Read, Write},
     os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{OpenOptionsExt, PermissionsExt}, net::UnixStream}},
-    path::Path, sync::atomic::{AtomicI32, Ordering}, time::Duration};
+    path::Path, sync::atomic::{AtomicI32, Ordering}, time::{Duration, Instant}};
 
 fn refused() -> NativeError { NativeError::new("EXECUTOR_MANAGED_LAUNCH_REJECTED") }
 static CHILD: AtomicI32 = AtomicI32::new(0);
+const TREE_POLL: Duration = Duration::from_millis(250);
 extern "C" fn forward(signal: i32) {
     let pid = CHILD.load(Ordering::Relaxed);
     if pid > 0 { unsafe { libc::kill(-pid, signal); } }
@@ -136,6 +137,7 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
     let mut draining = false;
     let mut exited = None;
     let mut settling = Settling::default();
+    let mut last_tree: Option<Instant> = None;
     loop {
         // A snapshot this account cannot verify proves nothing either way, so
         // it never ends supervision: the next one is taken as usual. Ending
@@ -148,39 +150,45 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
             CHILD.store(0, Ordering::Relaxed);
             draining = true;
         }
-        let snapshot = macos_processes::all();
-        settling.looked(snapshot.is_ok());
-        let tree_live = snapshot.as_ref().is_ok_and(|processes| tree.observe(processes));
-        if draining {
-            let ended: Result<Drain, NativeError> = (|| {
-                let processes = snapshot?;
-                if !tree.group_ended && processes.iter().any(|p| !p.zombie && p.group == pid) {
-                    return Ok(Drain::Waiting);
+        if draining || last_tree.is_none_or(|at| at.elapsed() >= TREE_POLL) {
+            last_tree = Some(Instant::now());
+            let snapshot = macos_processes::tree();
+            settling.looked(snapshot.is_ok());
+            let tree_live = snapshot.as_ref().is_ok_and(|processes| tree.observe(processes));
+            if draining {
+                let ended: Result<Drain, NativeError> = (|| {
+                    let processes = snapshot?;
+                    if !tree.group_ended && processes.iter().any(|p| !p.zombie && p.group == pid) {
+                        return Ok(Drain::Waiting);
+                    }
+                    if exited.is_some() && tree_live { return Ok(Drain::Waiting); }
+                    // A member invisible to this account may still occupy the
+                    // group. Only a complete all-account look can release the pin.
+                    let groups = macos_processes::live_groups()?;
+                    if exited.is_none() {
+                        if groups.contains(&pid) { return Ok(Drain::Waiting); }
+                        exited = Some(reap(pid)?);
+                        tree.end_group();
+                    }
+                    if tree_live { return Ok(Drain::Waiting); }
+                    let root = directory.parent().ok_or_else(refused)?;
+                    // An unresolved host admission keeps its journal. A gap in
+                    // ancestry likewise leaves clearance to ended_creation.
+                    if unresolved_host(root, &record, &groups)? { return Ok(Drain::Refused); }
+                    if settling.followed() { drop_journal(&directory, &journal, &socket_name)?; }
+                    Ok(Drain::Finished(exited.ok_or_else(refused)?))
+                })();
+                match ended {
+                    Ok(Drain::Finished(exit)) => return Ok(exit),
+                    Ok(Drain::Refused) => return Err(refused()),
+                    Ok(Drain::Waiting) => settling.progressed(),
+                    Err(error) => if settling.exhausted(Instant::now()) { return Err(error); },
                 }
-                if exited.is_some() && tree_live { return Ok(Drain::Waiting); }
-                // A member invisible to this account may still occupy the
-                // group. Only a complete all-account look can release the pin.
-                let groups = macos_processes::live_groups()?;
-                if exited.is_none() {
-                    if groups.contains(&pid) { return Ok(Drain::Waiting); }
-                    exited = Some(reap(pid)?);
-                    tree.end_group();
-                }
-                if tree_live { return Ok(Drain::Waiting); }
-                let root = directory.parent().ok_or_else(refused)?;
-                // An unresolved host admission keeps its journal. A gap in
-                // ancestry likewise leaves clearance to ended_creation.
-                if unresolved_host(root, &record, &groups)? { return Ok(Drain::Refused); }
-                if settling.followed() { drop_journal(&directory, &journal, &socket_name)?; }
-                Ok(Drain::Finished(exited.ok_or_else(refused)?))
-            })();
-            match ended {
-                Ok(Drain::Finished(exit)) => return Ok(exit),
-                Ok(Drain::Refused) => return Err(refused()),
-                Ok(Drain::Waiting) => settling.progressed(),
-                Err(error) => if settling.exhausted(std::time::Instant::now()) { return Err(error); },
             }
-        } else if let Ok((stream, _)) = listener.accept() { let _ = probe(stream, &record); }
+        }
+        if !draining {
+            if let Ok((stream, _)) = listener.accept() { let _ = probe(stream, &record); }
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -227,7 +235,7 @@ impl<'a> RuntimeTree<'a> {
 
     /// Returns whether any live member remains in this successful snapshot.
     fn observe(&mut self, processes: &[macos_processes::Process]) -> bool {
-        let by_pid: BTreeMap<_, _> = processes.iter().map(|p| (p.pid, p)).collect();
+        let by_pid: HashMap<_, _> = processes.iter().map(|p| (p.pid, p)).collect();
         // As in process_group_ended, XNU cannot reuse the leader's PID
         // until its original group has ended. A replacement group can
         // survive its own leader too, so remember this across snapshots.

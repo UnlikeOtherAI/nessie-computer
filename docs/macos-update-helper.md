@@ -212,8 +212,10 @@ helpers many times a second; the team's daemon ended seconds after every start
 with `EXECUTOR_MACOS_PROCESS_UNVERIFIED`, and one-shot commands with
 `EXECUTOR_KERNEL_CONTEXT_UNAVAILABLE`.
 
-A runtime's supervisor no longer ends on a snapshot it cannot verify. It goes
-on supervising and takes the next snapshot 25 ms later. Ending left the runtime
+A runtime's supervisor keeps running when it cannot verify a process-tree
+snapshot. While the managed child is alive, it retries the tree scan on the
+250 ms cadence. The child exit and probe checks still run every 25 ms, and child
+exit triggers a fresh tree scan. Ending supervision left the runtime
 unsupervised and its journal held, and the app then started a second daemon
 beside the first, which Nessie refused as a concurrent command poll. A
 descendant that left the child's group while a snapshot failed was never
