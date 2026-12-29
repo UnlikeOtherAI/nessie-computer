@@ -80,10 +80,12 @@ export function resolveT3CliLaunch(cliPath: string, platform: NodeJS.Platform = 
 export const resolveDirectT3Executable = (cliPath: string, platform: NodeJS.Platform = process.platform) =>
   resolveT3CliLaunch(cliPath, platform).program
 
-export async function runT3Launch(launch: T3CliLaunch, args: string[], timeout = 60_000): Promise<unknown> {
+export async function runT3Launch(
+  launch: T3CliLaunch, args: string[], timeout = 60_000, signal?: AbortSignal,
+): Promise<unknown> {
   try {
     const { stdout } = await exec(launch.program, [...launch.prefix, ...args], {
-      env: launch.env, shell: false, windowsHide: true, timeout, maxBuffer: 256 * 1024, encoding: 'utf8',
+      env: launch.env, shell: false, windowsHide: true, timeout, signal, maxBuffer: 256 * 1024, encoding: 'utf8',
     })
     const trimmed = stdout.trim()
     if (!trimmed) return { ok: true }

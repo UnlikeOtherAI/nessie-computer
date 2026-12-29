@@ -7,14 +7,19 @@ const row = z.object({
   position: z.number(), item: z.record(z.string(), z.unknown()),
 })
 const maybeText = z.string().nullish()
+const modelSelection = z.object({
+  instanceId: maybeText, model: z.string(),
+  options: z.array(z.object({ id: z.string(), value: z.union([z.string(), z.boolean()]) })).optional().catch(undefined),
+}).nullish()
 const projection = z.object({
   thread: z.object({
     id: z.string(), title: z.string(), projectId: maybeText, branch: maybeText, worktreePath: maybeText,
-    providerInstanceId: maybeText, modelSelection: z.object({ instanceId: maybeText, model: z.string() }).nullish(),
+    providerInstanceId: maybeText, modelSelection,
     runtimeMode: maybeText, interactionMode: maybeText,
   }),
   runs: z.array(z.object({
-    id: z.string(), ordinal: z.number(), status: z.string(), requestedAt: maybeText, completedAt: maybeText,
+    id: z.string(), ordinal: z.number(), status: z.string(), requestedAt: maybeText, startedAt: maybeText,
+    completedAt: maybeText, providerInstanceId: maybeText, modelSelection,
   })),
   runtimeRequests: z.array(z.object({ id: z.string(), kind: z.string(), status: z.string() })),
   visibleTurnItems: z.array(row),
