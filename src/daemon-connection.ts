@@ -95,7 +95,7 @@ export const heartbeatExecutor = async (
   updates?: { status: ExecutorSoftwareStatus | undefined;
     onRequest: (request: ExecutorSoftwareUpdateRequest) => Promise<void> | void },
   monitor?: ExecutorMonitorSnapshot,
-  onMonitorRequest?: (request: ExecutorMonitorRequest | null, devSupported: boolean) => void,
+  onMonitorRequest?: (request: ExecutorMonitorRequest | null, devSupported: boolean, allowances: boolean) => void,
   ownerPause?: OwnerPauseReport,
   imessage?: IMessageHeartbeat,
   t3?: T3ConnectHeartbeat,
@@ -103,26 +103,40 @@ export const heartbeatExecutor = async (
   t3LocalBridge?: T3LocalBridgeHeartbeat,
   t3ThreadUsage?: T3ThreadUsageHeartbeat,
   ticketWatch?: import('./t3-ticket-watch.js').TicketWatchHeartbeat,
+  placement?: import('./t3-placement-allowances.js').PlacementHeartbeat,
 ): Promise<unknown> => {
-  let report = ownerPause?.paused === true
+  const paused = ownerPause?.paused === true
+  let report = paused
   let sample = monitor
+  if (sample?.dev?.t3Allowances) {
+    const dev = { ...sample.dev }
+    delete dev.t3Allowances
+    sample = { ...sample, dev }
+  }
   let t3Report = t3
   let legacyT3 = false
   for (;;) {
+    const rows = sample?.dev && !paused ? await placement?.read() : undefined
+    const sending = sample?.dev && rows ? { ...sample, dev: { ...sample.dev, t3Allowances: rows } } : sample
     // Evaluate the live gate exactly once per attempt. A pause or expiry during
     // the HTTP exchange must not change which fields the older server rejected.
     const attemptedWatch = ticketWatch && {
-      report: report ? undefined : ticketWatch.report,
+      report: paused ? undefined : ticketWatch.report,
       accepted: ticketWatch.accepted,
     }
     try {
-      return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, sample,
-        onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, attemptedWatch)
+      return await sendHeartbeat(state, paused, report, localMcp, onExistingSessionAccess, folderSync, api, updates,
+        sending, onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, attemptedWatch)
     } catch (error) {
       // During a rolling update the next heartbeat may hit an older replica.
       // Only a strict unknown-field refusal is safe to retry with that field omitted.
       const omitPause = report && ownerPausedFieldRefused(error)
       const omitDev = Boolean(sample?.dev && devMonitorFieldRefused(error))
+      if (rows && devMonitorFieldRefused(error, 't3Allowances')) {
+        placement?.accepted(undefined)
+        placement = undefined
+        continue
+      }
       const omitT3 = !legacyT3 && Boolean(t3Report?.sessions && t3OrganizeFieldsRefused(error))
       const omitDashboard = builderella?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
@@ -182,12 +196,12 @@ export const ownerPausedFieldRefused = (error: unknown): boolean => error instan
   && error.status === 400 && error.code === 'VALIDATION_ERROR'
   && `${error.message} ${JSON.stringify(error.details ?? null)}`.includes('ownerPaused')
 
-const devMonitorFieldRefused = (error: unknown): boolean => {
+const devMonitorFieldRefused = (error: unknown, key = 'dev'): boolean => {
   if (!(error instanceof ExecutorApiError) || error.code !== 'VALIDATION_ERROR' || error.status !== 400) return false
   const details = error.details as { fieldErrors?: { monitor?: unknown } } | undefined
   const issues = details?.fieldErrors?.monitor
   return Array.isArray(issues) && issues.some(message => typeof message === 'string'
-    && message.startsWith('Unrecognized key') && (message.includes("'dev'") || message.includes('"dev"')))
+    && message.startsWith('Unrecognized key') && (message.includes("'" + key + "'") || message.includes('"' + key + '"')))
 }
 
 export function t3OrganizeFieldsRefused(error: unknown): boolean {
@@ -200,6 +214,7 @@ export function t3OrganizeFieldsRefused(error: unknown): boolean {
 const sendHeartbeat = async (
   state: ExecutorLocalState,
   ownerPaused: boolean,
+  reportPause: boolean,
   localMcp: ExecutorLocalMcpReport | undefined,
   onExistingSessionAccess: ((allowed: boolean) => void | Promise<void>) | undefined,
   folderSync: FolderSyncHeartbeatSummary | undefined,
@@ -207,7 +222,8 @@ const sendHeartbeat = async (
   updates: { status: ExecutorSoftwareStatus | undefined;
     onRequest: (request: ExecutorSoftwareUpdateRequest) => Promise<void> | void } | undefined,
   monitor: ExecutorMonitorSnapshot | undefined,
-  onMonitorRequest: ((request: ExecutorMonitorRequest | null, devSupported: boolean) => void) | undefined,
+  onMonitorRequest: ((request: ExecutorMonitorRequest | null, devSupported: boolean,
+    allowances: boolean) => void) | undefined,
   imessage: IMessageHeartbeat | undefined,
   t3: T3ConnectHeartbeat | undefined,
   builderella?: BuilderellaHeartbeat,
@@ -241,7 +257,7 @@ const sendHeartbeat = async (
     ...(t3?.serviceOnly ? { t3SessionsServiceOnly: true as const } : {}),
     ...(t3?.sessions && !ownerPaused ? { t3Sessions: t3.sessions } : {}),
     ...(t3?.host && !ownerPaused ? { t3ConnectHost: t3.host } : {}),
-    ...(ownerPaused ? { ownerPaused: true as const } : {}),
+    ...(reportPause ? { ownerPaused: true as const } : {}),
   }
   const signature = signExecutorDaemonPayload(state.machinePrivateKey, 'heartbeat', signed)
   type HeartbeatBody = Omit<ExecutorDaemonHeartbeatWithFolderSyncRequest, 'executorId'> & { executorId: string }
@@ -262,7 +278,9 @@ const sendHeartbeat = async (
   imessage?.onOutbox(response.imessageOutbox)
   if (onMonitorRequest) {
     const request = ExecutorMonitorRequestSchema.safeParse(response.monitorRequest)
-    onMonitorRequest(request.success ? request.data : null, response.devMonitorSupported === true)
+    onMonitorRequest(request.success ? request.data : null, response.devMonitorSupported === true,
+      !ownerPaused && response.existingSessionsAllowed === true && response.devMonitorSupported === true
+      && response.t3AllowancesSupported === true && response.status === 'online')
   }
   if (response.softwareUpdateRequest && updates) {
     const request = ExecutorSoftwareUpdateRequestSchema.safeParse(response.softwareUpdateRequest)
