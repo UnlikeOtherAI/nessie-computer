@@ -36,7 +36,12 @@ export function allowedDashboardPath(method: string, path: string): boolean {
 }
 
 const compress = promisify(gzip)
-export async function answerDashboard(local: LocalController, key: ECDH, request: BuilderellaRequest) {
+export async function answerDashboard(
+  local: LocalController,
+  key: ECDH,
+  request: BuilderellaRequest,
+  sendLocal: typeof localRequest = localRequest,
+) {
   const secret = key.computeSecret(Buffer.from(request.clientKey, 'base64url'))
   const context = [request.id, request.expiresAt, request.fleetId, request.publicKey].join('|')
   const bytes = Buffer.from(request.payload, 'base64url')
@@ -56,11 +61,11 @@ export async function answerDashboard(local: LocalController, key: ECDH, request
     const { method, path, token, body } = http.parse(JSON.parse(clear.toString('utf8')))
     if (!allowedDashboardPath(method, path)) return await send(403, '')
     // The dashboard user must authenticate independently, including for reads.
-    const who = await localRequest(local, 'GET', '/whoami', token)
+    const who = await sendLocal(local, 'GET', '/whoami', token)
     if (who.status !== 200) return await send(who.status, '')
     if (JSON.parse(who.text).fleet_id !== local.fleetId || request.expiresAt <= Date.now()) return await send(409, '')
     const response = path === '/whoami' ? who
-      : await localRequest(local, method, path, token, body && JSON.stringify(body))
+      : await sendLocal(local, method, path, token, body && JSON.stringify(body))
     return await send(response.status, response.text)
   } catch {
     return send(502, '')

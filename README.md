@@ -178,6 +178,11 @@ mDNS. If the port or certificate changes, sign in again. Allow Builderella
 under **All installed apps** or name `bella` or `builderella` in the team's local
 apps. Windows service-only connections do not inspect a person's login.
 
+From **Dev → Builderella**, you can inspect fleet capacity and manage external
+machine reservations (list, create, renew and release whole-machine or partial
+capacity reservations). Each request authenticates directly with your own
+Builderella token and permissions. [Builderella guide](docs/wiki/Builderella.md)
+
 Only the owner of a private connection can open this dashboard. Choose the
 Computer and sign in to that fleet with your own Builderella token. Changing
 Computers closes the previous dashboard. The Computer checks its own login
