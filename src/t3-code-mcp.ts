@@ -387,7 +387,8 @@ export async function callScopedT3Tool(name: string, args: Record<string, unknow
         start.project, start.title ?? null, start.message, configured.provider, configured.model,
         Object.entries(selected).sort(), [...new Set(start.requires)].sort()])
       const title = t3StartTitle(start.title, start.message)
-      const receipt = await launchT3Once({ key, intent, projectId: project, title, call, directory: deps.receiptDirectory,
+      const receipt = await launchT3Once({ key, intent, projectId: project, title, call,
+        directory: deps.receiptDirectory,
         observe: receipt => t3LaunchObservation(receipt, call), keepRead,
         reconcileOnly: authority.reconcileOnly,
         launch: async branch => {
