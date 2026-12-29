@@ -8,6 +8,7 @@ import { locateT3Cli } from './local-app-discovery.js'
 import { resolveT3CliLaunch, runT3Launch } from './t3-code-cli.js'
 import { t3DataDir } from './t3-connect-discovery.js'
 import { verifiedT3Runtime } from './t3-local-sessions.js'
+import { projectBridgeCatalogue, type T3BridgeCatalogue } from './t3-bridge-catalogue.js'
 import { projectBridgeSnapshot } from './t3-bridge-projection.js'
 import { projectThreadUsage } from './t3-thread-usage.js'
 import { localT3Json, LocalT3HttpError, readT3Descriptor } from './t3-code-loopback.js'
@@ -31,20 +32,23 @@ const BRIDGE_SCOPES = [
   'filesystem:read',
 ] as const
 
-const issueArgs = (directory: string) => [
+// Favourites live in T3's settings. The key for them opens nothing else, and only while one is saved.
+const FAVORITE_SCOPES = ['settings:write'] as const
+
+const issueArgs = (directory: string, scopes: readonly string[] = BRIDGE_SCOPES, ttl = '5m') => [
   'auth', 'session', 'issue',
   '--base-dir', dirname(directory),
   '--subject', BRIDGE_SUBJECT,
-  ...BRIDGE_SCOPES.flatMap(scope => ['--scope', scope]),
-  '--ttl', '5m',
+  ...scopes.flatMap(scope => ['--scope', scope]),
+  '--ttl', ttl,
   '--label', 'Nessie Computer local T3 session',
   '--json',
 ]
 
-const GrantSchema = z.object({
+const grantFor = (scopes: readonly string[]) => z.object({
   subject: z.literal(BRIDGE_SUBJECT),
   method: z.literal('bearer-access-token'),
-  scopes: z.array(z.enum(BRIDGE_SCOPES)).length(BRIDGE_SCOPES.length),
+  scopes: z.array(z.string()).length(scopes.length).refine(granted => scopes.every(scope => granted.includes(scope))),
   token: z.string().min(1).max(4096),
   sessionId: z.string().min(1).max(200),
 })
@@ -70,12 +74,7 @@ type CachedToken = {
   sessionId: string
   expiresAt: number
 }
-type CachedProviders = {
-  pid: number
-  port: number
-  expiresAt: number
-  providers: Array<{ provider: string; label?: string; models: string[]; enabled?: boolean }>
-}
+type CachedCatalogue = { pid: number; port: number; expiresAt: number; value: T3BridgeCatalogue }
 
 export type LocalT3BridgeClient = {
   probe: () => Promise<{ environmentId: string } | undefined>
@@ -186,37 +185,6 @@ function wsRpcCall(url: URL, method: string, payload: unknown, current: () => bo
   })
 }
 
-function extractProvidersFromConfig(config: unknown): CachedProviders['providers'] {
-  if (!config || typeof config !== 'object') return []
-  const raw = (config as { providers?: unknown }).providers
-  if (!Array.isArray(raw)) return []
-  const out: CachedProviders['providers'] = []
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object') continue
-    const rec = entry as Record<string, unknown>
-    if (rec.enabled === false) continue
-    const id = typeof rec.instanceId === 'string' && rec.instanceId.trim()
-      ? rec.instanceId.trim()
-      : typeof rec.id === 'string' && rec.id.trim()
-        ? rec.id.trim()
-        : typeof rec.provider === 'string' && rec.provider.trim() ? rec.provider.trim() : ''
-    if (!id) continue
-    const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : undefined
-    const rawModels = Array.isArray(rec.models) ? rec.models : []
-    const models: string[] = []
-    for (const model of rawModels) {
-      if (typeof model === 'string' && model.trim()) models.push(model.trim())
-      else if (model && typeof model === 'object') {
-        const m = model as Record<string, unknown>
-        const slug = typeof m.slug === 'string' ? m.slug : typeof m.id === 'string' ? m.id : ''
-        if (slug.trim()) models.push(slug.trim())
-      }
-    }
-    out.push({ provider: id, ...(label ? { label } : {}), models, enabled: true })
-  }
-  return out
-}
-
 async function compressPayload(value: unknown): Promise<string> {
   const raw = Buffer.from(JSON.stringify(value), 'utf8')
   const zipped = await compress(raw)
@@ -230,9 +198,9 @@ async function compressPayload(value: unknown): Promise<string> {
 export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir): LocalT3BridgeClient {
   let cachedToken: CachedToken | undefined
   let issuingToken: Promise<CachedToken> | undefined
-  let cachedProviders: CachedProviders | undefined
+  let cachedCatalogue: CachedCatalogue | undefined
 
-  const revokeToken = async (entry: CachedToken | undefined) => {
+  const revokeToken = async (entry: Pick<CachedToken, 'directory' | 'sessionId'> | undefined) => {
     if (!entry) return
     try {
       const cli = await locateT3Cli()
@@ -251,10 +219,11 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
     return { ...runtime, directory }
   }
 
-  const mayIssue = async (runtime: VerifiedRuntime, rules: LocalCommandPolicy) => {
+  const mayIssue = async (
+    runtime: VerifiedRuntime, rules: LocalCommandPolicy, args = issueArgs(runtime.directory),
+  ) => {
     const cli = await locateT3Cli()
-    return Boolean(cli
-      && mayOrganizeT3(rules, runtime.directory, resolveT3CliLaunch(cli), issueArgs(runtime.directory)))
+    return Boolean(cli && mayOrganizeT3(rules, runtime.directory, resolveT3CliLaunch(cli), args))
   }
 
   let generation = 0
@@ -293,7 +262,7 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
       if (!cli) throw new Error('T3 Code CLI was not found on this computer.')
       const launch = resolveT3CliLaunch(cli)
       const args = issueArgs(runtime.directory)
-      const issued = GrantSchema.parse(await runT3Launch(launch, args, CLI_TIMEOUT_MS))
+      const issued = grantFor(BRIDGE_SCOPES).parse(await runT3Launch(launch, args, CLI_TIMEOUT_MS))
       const next: CachedToken = {
         pid: runtime.pid,
         port: runtime.port,
@@ -342,6 +311,14 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
     throw new LocalBridgeHttpError(401, 'Unauthorized')
   }
 
+  const rpcUrl = async (runtime: VerifiedRuntime, token: string): Promise<URL> => {
+    const { ticket } = TicketSchema.parse(await localT3Json(runtime, '/api/auth/websocket-ticket/rpc', token))
+    const url = new URL(`ws://127.0.0.1:${runtime.port}/ws`)
+    url.searchParams.set('orchestrationProtocol', '2')
+    url.searchParams.set('wsTicket', ticket)
+    return url
+  }
+
   const authedRpc = async (
     runtime: VerifiedRuntime,
     method: string,
@@ -351,36 +328,52 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
     for (let attempt = 0; attempt < 2; attempt++) {
       const token = await getToken(runtime, attempt > 0)
       await ensureCurrent(runtime)
-      let ticket: string
+      let url: URL
       try {
-        const data = await localT3Json(runtime, '/api/auth/websocket-ticket/rpc', token.token)
-        ticket = TicketSchema.parse(data).ticket
+        url = await rpcUrl(runtime, token.token)
       } catch (error) {
         if (error instanceof LocalT3HttpError && error.status === 401 && attempt === 0) continue
         throw error
       }
-      const url = new URL(`ws://127.0.0.1:${runtime.port}/ws`)
-      url.searchParams.set('orchestrationProtocol', '2')
-      url.searchParams.set('wsTicket', ticket)
       return wsRpcCall(url, method, payload, current)
     }
     return { ok: false, error: 'Local T3 authorization failed.', code: 'unauthorized' }
   }
 
-  const loadProviders = async (runtime: VerifiedRuntime): Promise<CachedProviders['providers']> => {
-    if (cachedProviders && cachedProviders.pid === runtime.pid && cachedProviders.port === runtime.port
-      && cachedProviders.expiresAt > Date.now()) {
-      return cachedProviders.providers
+  const loadCatalogue = async (runtime: VerifiedRuntime): Promise<T3BridgeCatalogue> => {
+    if (cachedCatalogue && cachedCatalogue.pid === runtime.pid && cachedCatalogue.port === runtime.port
+      && cachedCatalogue.expiresAt > Date.now()) {
+      return cachedCatalogue.value
     }
     const res = await authedRpc(runtime, 'server.getConfig', {}).catch(() => ({ ok: false as const, error: '' }))
-    if (!res.ok) return []
-    const providers = extractProvidersFromConfig(res.value)
-    cachedProviders = { pid: runtime.pid, port: runtime.port, expiresAt: Date.now() + CONFIG_CACHE_MS, providers }
-    return providers
+    if (!res.ok) return undefined
+    const value = projectBridgeCatalogue(res.value)
+    cachedCatalogue = { pid: runtime.pid, port: runtime.port, expiresAt: Date.now() + CONFIG_CACHE_MS, value }
+    return value
+  }
+
+  const saveFavorites = async (
+    runtime: VerifiedRuntime, rules: LocalCommandPolicy, current: () => boolean,
+    changes: Extract<T3LocalBridgeOperation, { kind: 'favorites' }>['changes'],
+  ) => {
+    const args = issueArgs(runtime.directory, FAVORITE_SCOPES, '30s')
+    const cli = await locateT3Cli()
+    if (!cli || !await mayIssue(runtime, rules, args)) throw new Error('T3 Code is unavailable.')
+    const grant = grantFor(FAVORITE_SCOPES).parse(await runT3Launch(resolveT3CliLaunch(cli), args, CLI_TIMEOUT_MS))
+    try {
+      await ensureCurrent(runtime)
+      const url = await rpcUrl(runtime, grant.token)
+      const result = await wsRpcCall(url, 'server.updateSettings', { patch: { setModelFavorites: changes } }, current)
+      if (!result.ok) throw new Error(result.error)
+      cachedCatalogue = undefined
+      return { saved: true }
+    } finally {
+      await revokeToken({ directory: runtime.directory, sessionId: grant.sessionId })
+    }
   }
 
   const runOperation = async (
-    runtime: VerifiedRuntime, request: T3LocalBridgeRequest, current: () => boolean,
+    runtime: VerifiedRuntime, request: T3LocalBridgeRequest, current: () => boolean, rules: LocalCommandPolicy,
   ): Promise<unknown> => {
     const { operation } = request
     const threadId = operation.kind === 'dispatch' ? operation.command.threadId : operation.threadId
@@ -394,10 +387,10 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
     }
     switch (operation.kind) {
       case 'bounded_snapshot': {
-        const [data, providers] = await Promise.all([
-          snapshot(request.expiresAt), operation.includeConfig === false ? undefined : loadProviders(runtime),
+        const [data, catalogue] = await Promise.all([
+          snapshot(request.expiresAt), operation.includeConfig === false ? undefined : loadCatalogue(runtime),
         ])
-        return { environmentId: runtime.environmentId, snapshot: data, providers }
+        return { environmentId: runtime.environmentId, snapshot: data, ...catalogue }
       }
       case 'history_page': {
         const params = new URLSearchParams({ cursor: operation.cursor })
@@ -410,6 +403,8 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
         return rpc('orchestration.getTurnItem', { threadId, itemId: operation.itemId })
       case 'dispatch':
         return rpc('orchestration.dispatchCommand', operation.command)
+      case 'favorites':
+        return saveFavorites(runtime, rules, current, operation.changes)
       case 'force_stop':
         return rpc('orchestration.forceStopThread', { threadId })
       case 'workspace': {
@@ -438,7 +433,7 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
         if (!await mayIssue(runtime, rules)) {
           return { id: request.id, ok: false, status: 403, code: 'disabled', error: 'T3 Code is unavailable.' }
         }
-        const value = await runOperation(runtime, request, current)
+        const value = await runOperation(runtime, request, current, rules)
         const payloadGzip = await compressPayload(value)
         return { id: request.id, ok: true, status: 200, payloadGzip }
       } catch (error) {
@@ -475,7 +470,7 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
     },
     async dispose() {
       generation++
-      cachedProviders = undefined
+      cachedCatalogue = undefined
       const current = cachedToken
       cachedToken = undefined
       await revokeToken(current)

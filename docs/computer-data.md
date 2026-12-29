@@ -182,6 +182,26 @@ arguments or credentials in these fields. A stopped, inaccessible or unfamiliar
 local T3 projection leaves the count unknown. Each reading has its own capture
 time.
 
+### Account choice for ticket work
+
+During a Dev capacity check a signed-in Computer can read cached T3 limits
+with `t3 usage limits`. This runs only on a current connection that supports
+the field, with T3 and the command allowed locally and existing sessions
+enabled. It does not spend reset credits or change the active sign-in.
+Pausing the connection, disabling T3 or ending the monitoring lease stops
+reporting. A Windows service without the signed-in user's desktop skips it.
+
+The signed Dev sample contains a lookup key for the local provider instance,
+a comparison group valid for that sample, the lowest remaining percentage
+across its general windows and the observation and expiry times. Names, email
+addresses, plan labels, remote accounts and reset credits stay on the Computer.
+The reading expires at the first reset or after five minutes, whichever comes
+first. A window without a reset still expires after five minutes. When a plan
+has rolling windows, extra credits and model-specific limits do not count
+towards its general allowance. Nessie compares only matching plans with the
+same known window durations. An older Nessie server continues to receive the
+ordinary monitor sample.
+
 ### Token usage of ticket sessions
 
 Nessie can ask a paired computer what the T3 threads linked to its tickets have

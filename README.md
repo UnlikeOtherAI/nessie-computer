@@ -54,6 +54,18 @@ you connect T3 Code. It shares only the public hostname with your private
 pairing. Pausing the computer or blocking T3 stops discovery. You still approve
 the connection in T3 Code.
 
+When a ticket session or its reviewer needs input, Nessie Computer can alert
+the ticket agent without opening the Dev page. The signed alert names only
+the ticket session Nessie asked it to watch. Commands, answers and reviewer
+identities stay on the computer. The alert grants no permissions. If you pause
+the computer, disable T3 Code in Local apps or deny T3 in Programs, alerts stop
+as soon as the computer applies your change, even while Nessie is reconnecting.
+
+For a T3 session you can control from Nessie on your phone, the model picker
+shows the models and options available on the computer. You can change the
+session's model, options such as reasoning effort, and access mode. Starring or
+unstarring a model saves the change in T3 Code's settings on the computer.
+
 If you allow **t3-code** in **Local apps**, an agent can also list sessions
 and read recent messages on computers linked in T3 Code. Ask the agent to
 include linked computers. It can tell you which ones it couldn't check.

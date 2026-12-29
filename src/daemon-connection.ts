@@ -95,27 +95,48 @@ export const heartbeatExecutor = async (
   updates?: { status: ExecutorSoftwareStatus | undefined;
     onRequest: (request: ExecutorSoftwareUpdateRequest) => Promise<void> | void },
   monitor?: ExecutorMonitorSnapshot,
-  onMonitorRequest?: (request: ExecutorMonitorRequest | null, devSupported: boolean) => void,
+  onMonitorRequest?: (request: ExecutorMonitorRequest | null, devSupported: boolean, allowances: boolean) => void,
   ownerPause?: OwnerPauseReport,
   imessage?: IMessageHeartbeat,
   t3?: T3ConnectHeartbeat,
   builderella?: BuilderellaHeartbeat,
   t3LocalBridge?: T3LocalBridgeHeartbeat,
   t3ThreadUsage?: T3ThreadUsageHeartbeat,
+  ticketWatch?: import('./t3-ticket-watch.js').TicketWatchHeartbeat,
+  placement?: import('./t3-placement-allowances.js').PlacementHeartbeat,
 ): Promise<unknown> => {
-  let report = ownerPause?.paused === true
+  const paused = ownerPause?.paused === true
+  let report = paused
   let sample = monitor
+  if (sample?.dev?.t3Allowances) {
+    const dev = { ...sample.dev }
+    delete dev.t3Allowances
+    sample = { ...sample, dev }
+  }
   let t3Report = t3
   let legacyT3 = false
   for (;;) {
+    const rows = sample?.dev && !paused ? await placement?.read() : undefined
+    const sending = sample?.dev && rows ? { ...sample, dev: { ...sample.dev, t3Allowances: rows } } : sample
+    // Evaluate the live gate exactly once per attempt. A pause or expiry during
+    // the HTTP exchange must not change which fields the older server rejected.
+    const attemptedWatch = ticketWatch && {
+      report: paused ? undefined : ticketWatch.report,
+      accepted: ticketWatch.accepted,
+    }
     try {
-      return await sendHeartbeat(state, report, localMcp, onExistingSessionAccess, folderSync, api, updates, sample,
-        onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage)
+      return await sendHeartbeat(state, paused, report, localMcp, onExistingSessionAccess, folderSync, api, updates,
+        sending, onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, attemptedWatch)
     } catch (error) {
       // During a rolling update the next heartbeat may hit an older replica.
       // Only a strict unknown-field refusal is safe to retry with that field omitted.
       const omitPause = report && ownerPausedFieldRefused(error)
       const omitDev = Boolean(sample?.dev && devMonitorFieldRefused(error))
+      if (rows && devMonitorFieldRefused(error, 't3Allowances')) {
+        placement?.accepted(undefined)
+        placement = undefined
+        continue
+      }
       const omitT3 = !legacyT3 && Boolean(t3Report?.sessions && t3OrganizeFieldsRefused(error))
       const omitDashboard = builderella?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
@@ -126,6 +147,13 @@ export const heartbeatExecutor = async (
       const omitT3Usage = t3ThreadUsage?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         && JSON.stringify(error.details ?? error.message).includes('t3ThreadUsage')
+      if (attemptedWatch?.report && error instanceof ExecutorApiError
+        && error.status === 400 && error.code === 'VALIDATION_ERROR'
+        && JSON.stringify(error.details ?? error.message).includes('t3TicketAttention')) {
+        attemptedWatch.accepted()
+        ticketWatch = undefined
+        continue
+      }
       if (!omitPause && !omitDev && !omitT3 && !omitDashboard && !omitT3Bridge && !omitT3Usage) throw error
       if (omitT3Usage) t3ThreadUsage = undefined
       if (omitDashboard) builderella = undefined
@@ -168,12 +196,12 @@ export const ownerPausedFieldRefused = (error: unknown): boolean => error instan
   && error.status === 400 && error.code === 'VALIDATION_ERROR'
   && `${error.message} ${JSON.stringify(error.details ?? null)}`.includes('ownerPaused')
 
-const devMonitorFieldRefused = (error: unknown): boolean => {
+const devMonitorFieldRefused = (error: unknown, key = 'dev'): boolean => {
   if (!(error instanceof ExecutorApiError) || error.code !== 'VALIDATION_ERROR' || error.status !== 400) return false
   const details = error.details as { fieldErrors?: { monitor?: unknown } } | undefined
   const issues = details?.fieldErrors?.monitor
   return Array.isArray(issues) && issues.some(message => typeof message === 'string'
-    && message.startsWith('Unrecognized key') && (message.includes("'dev'") || message.includes('"dev"')))
+    && message.startsWith('Unrecognized key') && (message.includes("'" + key + "'") || message.includes('"' + key + '"')))
 }
 
 export function t3OrganizeFieldsRefused(error: unknown): boolean {
@@ -186,6 +214,7 @@ export function t3OrganizeFieldsRefused(error: unknown): boolean {
 const sendHeartbeat = async (
   state: ExecutorLocalState,
   ownerPaused: boolean,
+  reportPause: boolean,
   localMcp: ExecutorLocalMcpReport | undefined,
   onExistingSessionAccess: ((allowed: boolean) => void | Promise<void>) | undefined,
   folderSync: FolderSyncHeartbeatSummary | undefined,
@@ -193,12 +222,14 @@ const sendHeartbeat = async (
   updates: { status: ExecutorSoftwareStatus | undefined;
     onRequest: (request: ExecutorSoftwareUpdateRequest) => Promise<void> | void } | undefined,
   monitor: ExecutorMonitorSnapshot | undefined,
-  onMonitorRequest: ((request: ExecutorMonitorRequest | null, devSupported: boolean) => void) | undefined,
+  onMonitorRequest: ((request: ExecutorMonitorRequest | null, devSupported: boolean,
+    allowances: boolean) => void) | undefined,
   imessage: IMessageHeartbeat | undefined,
   t3: T3ConnectHeartbeat | undefined,
   builderella?: BuilderellaHeartbeat,
   t3LocalBridge?: T3LocalBridgeHeartbeat,
   t3ThreadUsage?: T3ThreadUsageHeartbeat,
+  ticketWatch?: import('./t3-ticket-watch.js').TicketWatchHeartbeat,
 ): Promise<unknown> => {
   if (!state.connectionEpoch) {
     throw new Error('This team is not connected from this computer right now.')
@@ -207,6 +238,7 @@ const sendHeartbeat = async (
   // Each optional field joins the signed payload exactly when it is present.
   // Canonical JSON distinguishes an absent key from a present one, so a daemon
   // that reports nothing still signs and verifies the payload it always did.
+  const attention = !ownerPaused ? ticketWatch?.report : undefined
   const signed = {
     connectionEpoch: state.connectionEpoch,
     executorId: state.executorId,
@@ -220,11 +252,12 @@ const sendHeartbeat = async (
     ...(onMonitorRequest ? { monitorVersion: 1 as const } : {}),
     ...(builderella?.report && !ownerPaused ? { builderella: builderella.report } : {}),
     ...(t3LocalBridge?.report && !ownerPaused ? { t3LocalBridge: t3LocalBridge.report } : {}),
+    ...(attention ? { t3TicketAttention: attention } : {}),
     ...(t3ThreadUsage?.report && !ownerPaused ? { t3ThreadUsage: t3ThreadUsage.report } : {}),
     ...(t3?.serviceOnly ? { t3SessionsServiceOnly: true as const } : {}),
     ...(t3?.sessions && !ownerPaused ? { t3Sessions: t3.sessions } : {}),
     ...(t3?.host && !ownerPaused ? { t3ConnectHost: t3.host } : {}),
-    ...(ownerPaused ? { ownerPaused: true as const } : {}),
+    ...(reportPause ? { ownerPaused: true as const } : {}),
   }
   const signature = signExecutorDaemonPayload(state.machinePrivateKey, 'heartbeat', signed)
   type HeartbeatBody = Omit<ExecutorDaemonHeartbeatWithFolderSyncRequest, 'executorId'> & { executorId: string }
@@ -236,6 +269,7 @@ const sendHeartbeat = async (
     response.t3LocalBridgeSupported === true && response.status === 'online',
     response.t3LocalBridgeRequests,
   )
+  ticketWatch?.accepted(!ownerPaused && response.status === 'online' ? response.t3TicketWatch : undefined)
   t3ThreadUsage?.accepted(response.status === 'online' ? response.t3ThreadUsageRequest : undefined)
   t3?.accepted(response.t3Discovery === true && response.status === 'online', response.t3SessionsRequest,
     response.t3SessionsSupported, response.t3ThreadOrganizeSupported)
@@ -244,7 +278,9 @@ const sendHeartbeat = async (
   imessage?.onOutbox(response.imessageOutbox)
   if (onMonitorRequest) {
     const request = ExecutorMonitorRequestSchema.safeParse(response.monitorRequest)
-    onMonitorRequest(request.success ? request.data : null, response.devMonitorSupported === true)
+    onMonitorRequest(request.success ? request.data : null, response.devMonitorSupported === true,
+      !ownerPaused && response.existingSessionsAllowed === true && response.devMonitorSupported === true
+      && response.t3AllowancesSupported === true && response.status === 'online')
   }
   if (response.softwareUpdateRequest && updates) {
     const request = ExecutorSoftwareUpdateRequestSchema.safeParse(response.softwareUpdateRequest)

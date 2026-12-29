@@ -27,6 +27,9 @@ import { watchLocalFiles } from './daemon-local-watch.js'
 import { createDaemonOwnerPause } from './daemon-owner-pause.js'
 import { createBuilderellaHeartbeat } from './builderella-heartbeat.js'
 import { createT3LocalBridgeHeartbeat } from './t3-local-bridge-heartbeat.js'
+import { createTicketWatch } from './t3-ticket-watch.js'
+import { createPlacementMonitor } from './t3-placement-allowances.js'
+import { existingSessionsPath } from './existing-session/settings.js'
 import { createT3ThreadUsageHeartbeat } from './t3-thread-usage-heartbeat.js'
 import { createT3ConnectHeartbeat, ownerNamedApps } from './t3-connect-heartbeat.js'
 import { createDaemonIMessage } from './imessage/imessage-daemon.js'
@@ -194,6 +197,8 @@ export const serveExecutor = async (
     let softwareIdle = false
     const builderella = createBuilderellaHeartbeat(() => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const t3LocalBridge = createT3LocalBridgeHeartbeat(() => { if (!shuttingDown) cadence.wake(['heartbeat']) })
+    const ticketWatch = createTicketWatch(() => { if (!shuttingDown) cadence.wake(['heartbeat']) })
+    const placement = createPlacementMonitor(stateDir)
     const t3ThreadUsage = createT3ThreadUsageHeartbeat(() => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const t3Connect = createT3ConnectHeartbeat(undefined, () => { if (!shuttingDown) cadence.wake(['heartbeat']) })
     const heartbeat = createNonOverlappingExecutorTask(async () => {
@@ -215,6 +220,12 @@ export const serveExecutor = async (
         attempt = beginCodingSessionExchange(toolbox, live)
         const report = attempt.current()
           ? reportForServer(tools().localMcp.current(), ownerRequestsGate.understood()) : undefined
+        const access = () => {
+          if (shuttingDown || pause.paused() || !attempt.current()) return undefined
+          return { apps: localMcpPolicyOf(live.current), rules: live.commandRules,
+            named: ownerNamedApps(live.current.mcpServers) }
+        }
+        const quota = placement.heartbeat(attempt.state.connectionEpoch, access)
         const close = await heartbeatExecutor(
           attempt.state, report, async (allowed) => {
             await attempt.accepted(allowed)
@@ -223,7 +234,8 @@ export const serveExecutor = async (
             lastSoftwareAt = 0
             softwareIdle = false
             await requestSoftwareUpdate(request)
-          } }, monitor.current(), (request, devSupported) => {
+          } }, monitor.current(), (request, devSupported, allowances) => {
+            quota?.accepted(devSupported && allowances ? request?.expiresAt : undefined)
             // The first upload carries the already sampled minute, without waiting for a new one.
             if (monitor.request(request, devSupported)) cadence.wake(['heartbeat'])
           }, pause.report(live.current.connectionEpoch), imessage.heartbeat(),
@@ -236,12 +248,15 @@ export const serveExecutor = async (
             localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers)),
           t3ThreadUsage(attempt.state.connectionEpoch, pause.paused() || !attempt.current(),
             localMcpPolicyOf(live.current), live.commandRules, ownerNamedApps(live.current.mcpServers)),
+          ticketWatch.heartbeat(attempt.state.connectionEpoch, access), quota,
         )
         if (!attempt.current()) return
         await reportConnecting(false)
         void attempt.close(close).catch(() => undefined)
         await liveApply.retry().catch(() => undefined)
       } catch (error) {
+        ticketWatch.stop()
+        placement.stop()
         if (!await attempt.failed('heartbeat_failed', error, async () => {
           monitor.connected(false)
           await reportConnecting(true)
@@ -343,10 +358,15 @@ export const serveExecutor = async (
     localAppsInterval.unref()
     // The owner's saves on this computer, applied where the daemon stands.
     const applySaved = createNonOverlappingExecutorTask(async () => {
-      if (await liveApply.reload()) cadence.wake(['commands', 'heartbeat'])
+      if (await liveApply.reload()) {
+        ticketWatch.stop()
+        placement.stop()
+        cadence.wake(['commands', 'heartbeat'])
+      }
     })
     const applyPause = createNonOverlappingExecutorTask(async () => {
       if (!await pause.load()) return
+      if (pause.paused()) { ticketWatch.stop(); placement.stop() }
       await settleLocalInference()
       // Resumed, the messages that arrived meanwhile go to Nessie now.
       imessage.bridge?.kick()
@@ -356,9 +376,15 @@ export const serveExecutor = async (
     // The owner's Stop of a session (`session stop`), applied to its held commands at once.
     const applyStops = createNonOverlappingExecutorTask(() => commands.applyStops())
     const saved = watchLocalFiles({
-      paths: [executorStatePath(stateDir), ownerPausePath(stateDir), sessionStopsPath(stateDir)],
+      paths: [executorStatePath(stateDir), ownerPausePath(stateDir), sessionStopsPath(stateDir),
+        existingSessionsPath(stateDir)],
       onChange: (path) => {
         if (shuttingDown) return
+        if (path === existingSessionsPath(stateDir)) {
+          placement.stop()
+          cadence.wake(['heartbeat'])
+          return
+        }
         const task = path === ownerPausePath(stateDir) ? applyPause
           : path === sessionStopsPath(stateDir) ? applyStops : applySaved
         void task.run().catch(() => undefined)
@@ -387,6 +413,8 @@ export const serveExecutor = async (
       saved.stop()
       doorbell.stop()
       await t3Lane?.close()
+      ticketWatch.stop()
+      placement.stop()
       await t3LocalBridge.dispose()
       // Capture, publication, read demand and native/server withdrawal join
       // before global API cancellation and physical source owner release.
