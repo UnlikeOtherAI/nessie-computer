@@ -206,13 +206,17 @@ ordinary monitor sample.
 
 Nessie can ask a paired computer what the T3 threads linked to its tickets have
 used. The heartbeat response names at most four threads of one T3 environment.
-The computer reads those threads from the local T3 app and answers in its next
-signed heartbeat. It never offers a thread Nessie did not name, and it does not
-answer while paused, or when T3 Code or its thread commands are switched off.
+The computer reads only those threads from the local T3 app and answers in its
+next signed heartbeat. For each named thread it may also list up to 50 newest
+app-owned delegated child thread references (and linked remote environment IDs)
+discovered inside that thread so Nessie can authorize and request them on later
+heartbeats. It does not answer while paused, or when T3 Code or its thread
+commands are switched off.
 
-Each finished run carries T3's own counters for input, cache reads, cache writes
-and output, with subagents and compaction counted apart. Input includes the cache
-counters. A counter the provider did not report is null, never zero, and a run
-whose work is only partly reported says so. No text, title, path, account or
+Each finished run carries the canonical T3 provider driver slug (never a user
+instance label) and T3's own counters for input, cache reads, cache writes and
+output, with native subagents and compaction counted apart. Input includes the
+cache counters. A counter the provider did not report is null, never zero, and a
+run whose work is only partly reported says so. No text, title, path, account or
 balance is sent. T3 returns the latest runs of a thread, so older runs can be
 missing; run ordinals show the gap.

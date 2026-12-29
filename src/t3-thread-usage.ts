@@ -5,6 +5,7 @@ import {
 } from '@nessie/executor-protocol'
 
 const FINISHED = ['completed', 'interrupted', 'failed', 'cancelled', 'rolled_back'] as const
+const PROVIDER_DRIVER = /^[a-zA-Z][a-zA-Z0-9_-]*$/u
 const count = z.number().int().nonnegative().safe()
 const at = z.string().datetime().nullish()
 
@@ -19,30 +20,39 @@ const turnUsage = z.object({
 })
 type TurnUsage = z.infer<typeof turnUsage>
 
+const providerThreadRow = z.object({
+  id: z.string(), driver: z.string().nullish(),
+})
+
+const subagentRow = z.object({
+  origin: z.string().nullish(),
+  childThreadId: z.string().nullish(),
+  remoteChild: z.object({ environmentId: z.string(), threadId: z.string() }).nullish(),
+  workflow: z.object({
+    agents: z.array(z.unknown()).optional(),
+  }).nullish(),
+})
+
+const workflowAgentRow = z.object({ childThreadId: z.string().nullish() })
+
 const snapshot = z.object({ projection: z.object({
   thread: z.object({ id: z.string() }),
-  providerThreads: z.array(z.object({
-    id: z.string(), driver: z.string().nullish(),
-  })).optional(),
+  // Parse new sections row-by-row so one unfamiliar record never drops existing usage.
+  providerThreads: z.array(z.unknown()).optional().catch(undefined),
   runs: z.array(z.object({
     id: z.string(), ordinal: z.number().int().positive(), status: z.string(), startedAt: at, completedAt: at,
-    providerThreadId: z.string().nullish(),
-    modelSelection: z.object({ provider: z.string().nullish(), options: z.unknown() }).nullish(),
+    providerThreadId: z.string().nullish().catch(undefined),
+    modelSelection: z.object({ options: z.unknown() }).nullish(),
   })),
   attempts: z.array(z.object({ id: z.string(), runId: z.string(), attemptOrdinal: z.number().int().positive() })),
   providerTurns: z.array(z.object({
-    id: z.string(), runAttemptId: z.string().nullish(), providerThreadId: z.string().nullish(),
+    id: z.string(), runAttemptId: z.string().nullish(),
+    providerThreadId: z.string().nullish().catch(undefined),
     model: z.string().nullish(),
     // An unfamiliar shape is unknown usage, not a failed read.
     turnTokenUsage: turnUsage.optional().catch(undefined),
   })),
-  subagents: z.array(z.object({
-    childThreadId: z.string().nullish(),
-    remoteChild: z.object({ environmentId: z.string(), threadId: z.string() }).nullish(),
-    workflow: z.object({
-      agents: z.array(z.object({ childThreadId: z.string().nullish() })).optional(),
-    }).nullish(),
-  })).optional(),
+  subagents: z.array(z.unknown()).optional().catch(undefined),
 }) })
 
 export type ProjectedThreadUsage = {
@@ -51,6 +61,11 @@ export type ProjectedThreadUsage = {
 }
 
 const named = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : null
+
+const driverSlug = (value: unknown) => {
+  const slug = typeof value === 'string' ? value.trim() : ''
+  return slug && slug.length <= 64 && PROVIDER_DRIVER.test(slug) ? slug : null
+}
 
 /** T3 saves options as a list of id and value, or as a map on older threads. */
 function effortOf(options: unknown): string | null {
@@ -65,47 +80,58 @@ const total = (turns: readonly TurnUsage[], read: (turn: TurnUsage) => number | 
   turns.length && turns.every(turn => read(turn) !== undefined)
     ? turns.reduce((sum, turn) => sum + read(turn)!, 0) : null
 
-function extractChildThreads(
-  subagents: NonNullable<z.infer<typeof snapshot>['projection']['subagents']>,
-  selfThreadId: string,
-): T3ThreadUsageChild[] {
-  const seen = new Set<string>()
-  const children: T3ThreadUsageChild[] = []
+/**
+ * Extracts only `app_owned` delegated child threads (separate T3 sessions whose
+ * tokens are not counted in the parent's `otherUsage`), keeping the newest 50.
+ */
+function extractChildThreads(rawSubagents: readonly unknown[], selfThreadId: string): T3ThreadUsageChild[] {
+  const ordered: T3ThreadUsageChild[] = []
   const add = (candidate: unknown) => {
     const parsed = T3ThreadUsageChildSchema.safeParse(candidate)
     if (!parsed.success) return
     if (!parsed.data.environmentId && parsed.data.threadId === selfThreadId) return
-    const key = `${parsed.data.environmentId ?? ''}\0${parsed.data.threadId}`
-    if (seen.has(key)) return
+    ordered.push(parsed.data)
+  }
+  for (const rawRow of rawSubagents) {
+    const parsed = subagentRow.safeParse(rawRow)
+    if (!parsed.success || parsed.data.origin !== 'app_owned') continue
+    if (parsed.data.childThreadId) add({ threadId: parsed.data.childThreadId })
+    if (parsed.data.remoteChild) {
+      add({ environmentId: parsed.data.remoteChild.environmentId, threadId: parsed.data.remoteChild.threadId })
+    }
+    for (const rawAgent of parsed.data.workflow?.agents ?? []) {
+      const agent = workflowAgentRow.safeParse(rawAgent)
+      if (agent.success && agent.data.childThreadId) add({ threadId: agent.data.childThreadId })
+    }
+  }
+  // Walk newest-first so duplicates keep the latest position and the cap retains the newest children.
+  const seen = new Set<string>()
+  const newest: T3ThreadUsageChild[] = []
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const child = ordered[i]!
+    const key = `${child.environmentId ?? ''}\0${child.threadId}`
+    if (seen.has(key)) continue
     seen.add(key)
-    children.push(parsed.data)
+    newest.push(child)
+    if (newest.length >= T3_THREAD_USAGE_CHILDREN_MAX) break
   }
-  for (const subagent of subagents) {
-    if (subagent.childThreadId) add({ threadId: subagent.childThreadId })
-    if (subagent.remoteChild) {
-      add({ environmentId: subagent.remoteChild.environmentId, threadId: subagent.remoteChild.threadId })
-    }
-    for (const agent of subagent.workflow?.agents ?? []) {
-      if (agent.childThreadId) add({ threadId: agent.childThreadId })
-    }
-  }
-  return children.slice(0, T3_THREAD_USAGE_CHILDREN_MAX)
+  return newest.reverse()
 }
 
 /**
- * The usage of a thread's finished runs and any delegated child threads from
- * T3's own thread snapshot. T3 returns every provider turn of the runs it
- * includes, so a run here is whole.
+ * The usage of a thread's finished runs and any app-owned delegated child
+ * threads from T3's own thread snapshot. T3 returns every provider turn of the
+ * runs it includes, so a run here is whole.
  */
 export function projectThreadUsageDetail(raw: unknown, threadId: string): ProjectedThreadUsage {
   const { projection } = snapshot.parse(raw)
   if (projection.thread.id !== threadId) throw new Error('T3 returned a different session.')
-  const providerByThread = new Map(
-    (projection.providerThreads ?? []).flatMap(pt => {
-      const driver = named(pt.driver)
-      return driver ? [[pt.id, driver] as const] : []
-    }),
-  )
+  const providerByThread = new Map<string, string>()
+  for (const rawThread of projection.providerThreads ?? []) {
+    const parsed = providerThreadRow.safeParse(rawThread)
+    const driver = parsed.success ? driverSlug(parsed.data.driver) : null
+    if (parsed.success && driver) providerByThread.set(parsed.data.id, driver)
+  }
   const turns = [...new Map(projection.providerTurns.map(turn => [turn.id, turn])).values()]
   const runs = projection.runs.flatMap(run => {
     const status = FINISHED.find(value => value === run.status)
@@ -126,7 +152,7 @@ export function projectThreadUsageDetail(raw: unknown, threadId: string): Projec
     const turnProvider = own.map(turn => turn.providerThreadId ? providerByThread.get(turn.providerThreadId) : null)
       .find((value): value is string => Boolean(value))
     const runProvider = run.providerThreadId ? providerByThread.get(run.providerThreadId) ?? null : null
-    const provider = turnProvider ?? runProvider ?? named(run.modelSelection?.provider) ?? null
+    const provider = turnProvider ?? runProvider ?? null
     return [T3RunUsageSchema.parse({
       runId: run.id, ordinal: run.ordinal, status, attempts: starts,
       startedAt: run.startedAt ?? null, completedAt: run.completedAt ?? null,
@@ -143,9 +169,4 @@ export function projectThreadUsageDetail(raw: unknown, threadId: string): Projec
   }).sort((a, b) => a.ordinal - b.ordinal).slice(-T3_THREAD_USAGE_RUNS_MAX)
   const childThreads = extractChildThreads(projection.subagents ?? [], threadId)
   return { runs, childThreads }
-}
-
-/** Finished run usage only, for callers that do not track child threads. */
-export function projectThreadUsage(raw: unknown, threadId: string): T3RunUsage[] {
-  return projectThreadUsageDetail(raw, threadId).runs
 }

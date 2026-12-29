@@ -5,7 +5,7 @@ import { T3ThreadUsageReportSchema, type T3RunUsage } from '@nessie/executor-pro
 import { ExecutorApiError } from '../src/api-client.js'
 import { heartbeatExecutor } from '../src/daemon-connection.js'
 import type { ExecutorLocalState } from '../src/state-store.js'
-import { projectThreadUsage, projectThreadUsageDetail } from '../src/t3-thread-usage.js'
+import { projectThreadUsageDetail } from '../src/t3-thread-usage.js'
 import { createT3ThreadUsageHeartbeat } from '../src/t3-thread-usage-heartbeat.js'
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -38,14 +38,14 @@ const counts = (row: T3RunUsage | undefined) => row && [row.coverage, row.inputT
 // Counters recorded from T3 Code 0.1.16 on 25 December 2026; identifiers are replaced.
 test('finished runs keep the counters T3 recorded, and a running one waits', () => {
   const high = [{ id: 'effort', value: 'high' }]
-  const runs = projectThreadUsage(snapshot(
+  const runs = projectThreadUsageDetail(snapshot(
     run(1, 'completed', [[claude(723_942, 603_493, 120_435, 3_744)]], [{ id: 'effort', value: 'xhigh' }]),
     run(3, 'completed', [[claude(792_686, 757_377, 35_301, 3_775,
       { otherUsage: { inputTokens: 174_945, outputTokens: 20 } })]], high),
     run(4, 'failed', [[claude(0, 0, 0, 0, { usageStatus: 'partial', models: undefined,
       otherUsage: { inputTokens: 211_707, outputTokens: 19 } })]], high),
     run(6, 'running', [[undefined]], high),
-  ), 't')
+  ), 't').runs
   assert.deepEqual(runs.map(row => [row.ordinal, row.status, row.effort, row.models]), [
     [1, 'completed', 'xhigh', ['claude-opus-5-6']], [3, 'completed', 'high', ['claude-opus-5-6']],
     [4, 'failed', 'high', []],
@@ -54,12 +54,12 @@ test('finished runs keep the counters T3 recorded, and a running one waits', () 
     ['complete', 723_942, 603_493, 120_435, 3_744, 0], ['complete', 792_686, 757_377, 35_301, 3_775, 174_945],
     ['partial', 0, 0, 0, 0, 211_707],
   ])
-  assert.throws(() => projectThreadUsage(snapshot(), 'other'), /different session/u)
+  assert.throws(() => projectThreadUsageDetail(snapshot(), 'other'), /different session/u)
 })
 
 test('usage T3 did not report stays unknown and is never zero', () => {
   const codex = { ...claude(100, 80, 0, 5), otherUsage: undefined }
-  const [silent, noTurn, noCacheWrite, subagents, unfamiliar, command, queued] = projectThreadUsage(snapshot(
+  const [silent, noTurn, noCacheWrite, subagents, unfamiliar, command, queued] = projectThreadUsageDetail(snapshot(
     run(1, 'completed', [[{ usageScope: 'main_agent', usageStatus: 'unavailable', hasSubagents: false }]]),
     run(2, 'failed', [[]]),
     run(3, 'completed', [[{ ...codex, cacheCreationTokens: undefined }]]),
@@ -67,7 +67,7 @@ test('usage T3 did not report stays unknown and is never zero', () => {
     run(5, 'completed', [[{ usageStatus: 'complete', inputTokens: -1 }]]),
     run(6, 'completed', [[{ ...claude(0, 0, 0, 0), localCommand: true }]]),
     run(7, 'cancelled', []),
-  ), 't')
+  ), 't').runs
   for (const row of [silent, noTurn, unfamiliar, command]) {
     assert.deepEqual(counts(row), ['unavailable', null, null, null, null, null])
   }
@@ -82,19 +82,19 @@ test('a run adds up every turn of every attempt once', () => {
     { reasoningEffort: 'xhigh' })
   const raw = snapshot(steered)
   raw.projection.providerTurns.push(...steered.turns)
-  const [whole] = projectThreadUsage(raw, 't')
+  const [whole] = projectThreadUsageDetail(raw, 't').runs
   assert.deepEqual(counts(whole), ['complete', 350, 250, 40, 15, 0])
   assert.deepEqual([whole?.attempts, whole?.effort], [2, 'xhigh'])
   // The first attempt fell outside the snapshot, so the rest is only a lower bound.
   raw.projection.attempts.shift()
-  assert.deepEqual(counts(projectThreadUsage(raw, 't')[0]), ['partial', 50, 40, 0, 3, 0])
+  assert.deepEqual(counts(projectThreadUsageDetail(raw, 't').runs[0]), ['partial', 50, 40, 0, 3, 0])
 })
 
 test('the computer answers only what Nessie asks, once, and forgets it on a pause', async () => {
   let wakes = 0
   let disposed = 0
   const asked: string[] = []
-  const finished = projectThreadUsage(snapshot(run(1, 'completed', [[claude(10, 5, 1, 2)]])), 't')
+  const finished = projectThreadUsageDetail(snapshot(run(1, 'completed', [[claude(10, 5, 1, 2)]])), 't').runs
   const usage = createT3ThreadUsageHeartbeat(() => { wakes++ }, {
     usage: async (_environment, threadId) => {
       asked.push(threadId)
@@ -129,25 +129,30 @@ test('the computer answers only what Nessie asks, once, and forgets it on a paus
   assert.equal(usage('1', false, { mode: 'installed', disabled: ['t3-code'] }, rules), undefined)
 })
 
-test('captures provider driver per run and discovers local, workflow, and remote delegated child threads', () => {
+test('captures canonical provider driver only, ignores malformed rows, and keeps newest app-owned children', () => {
   const remoteEnv = '11111111-1111-4111-8111-111111111111'
+  const manyChildren = Array.from({ length: 55 }, (_, i) => ({
+    origin: 'app_owned', childThreadId: `child-${String(i + 1).padStart(2, '0')}`,
+  }))
   const raw = {
     projection: {
       thread: { id: 'root' },
       providerThreads: [
         { id: 'pt-codex', driver: 'codex' },
         { id: 'pt-claude', driver: 'claudeAgent' },
+        { id: 'pt-bad', driver: 'not a valid slug!' },
+        'malformed-provider-thread',
       ],
       runs: [
         {
           id: 'r1', ordinal: 1, status: 'completed', startedAt: '2026-12-25T01:00:00.000Z',
           completedAt: '2026-12-25T01:02:00.000Z', providerThreadId: 'pt-codex',
-          modelSelection: { provider: 'codex', options: [{ id: 'effort', value: 'high' }] },
+          modelSelection: { provider: 'claude_personal_slug', options: [{ id: 'effort', value: 'high' }] },
         },
         {
           id: 'r2', ordinal: 2, status: 'completed', startedAt: '2026-12-25T01:03:00.000Z',
-          completedAt: '2026-12-25T01:05:00.000Z', providerThreadId: null,
-          modelSelection: { provider: 'antigravity', options: [] },
+          completedAt: '2026-12-25T01:05:00.000Z', providerThreadId: 'pt-bad',
+          modelSelection: { provider: 'private_user_instance', options: [] },
         },
       ],
       attempts: [
@@ -156,52 +161,65 @@ test('captures provider driver per run and discovers local, workflow, and remote
       ],
       providerTurns: [
         { id: 't1', runAttemptId: 'a1', providerThreadId: 'pt-claude', turnTokenUsage: claude(100, 50, 0, 10) },
-        { id: 't2', runAttemptId: 'a2', providerThreadId: null, turnTokenUsage: claude(200, 80, 0, 20, { models: ['gemini-neon'] }) },
+        {
+          id: 't2', runAttemptId: 'a2', providerThreadId: null,
+          turnTokenUsage: claude(200, 80, 0, 20, { models: ['gemini-neon'] }),
+        },
       ],
       subagents: [
-        { childThreadId: 'child-local' },
-        { childThreadId: 'root' },
-        { childThreadId: 'child-local' },
-        { remoteChild: { environmentId: remoteEnv, threadId: 'child-remote' } },
-        { workflow: { agents: [{ childThreadId: 'child-wf' }, { childThreadId: 'child-local' }] } },
+        'malformed-subagent',
+        { origin: 'provider_native', childThreadId: 'native-child-ignored' },
+        ...manyChildren,
+        { origin: 'app_owned', childThreadId: 'root' },
+        { origin: 'app_owned', remoteChild: { environmentId: remoteEnv, threadId: 'child-remote' } },
+        { origin: 'app_owned', workflow: { agents: [{ childThreadId: 'child-wf' }, 'bad-agent'] } },
       ],
     },
   }
   const detail = projectThreadUsageDetail(raw, 'root')
   assert.deepEqual(detail.runs.map(r => [r.runId, r.provider, r.models]), [
     ['r1', 'claudeAgent', ['claude-opus-5-6']],
-    ['r2', 'antigravity', ['gemini-neon']],
+    ['r2', null, ['gemini-neon']],
   ])
-  assert.deepEqual(detail.childThreads, [
-    { threadId: 'child-local' },
+  assert.equal(detail.childThreads.length, 50)
+  assert.equal(detail.childThreads.some(c => c.threadId === 'native-child-ignored'), false)
+  assert.equal(detail.childThreads.some(c => c.threadId === 'child-01'), false)
+  assert.deepEqual(detail.childThreads.slice(-3), [
+    { threadId: 'child-55' },
     { environmentId: remoteEnv, threadId: 'child-remote' },
     { threadId: 'child-wf' },
   ])
 })
 
-test('a heartbeat strips provider and childThreads when an older Nessie refuses those fields', async () => {
+test('a heartbeat strips provider and childThreads then drops t3ThreadUsage on older Nessie errors', async () => {
   const keys = generateKeyPairSync('ed25519')
   const state = {
     executorId: randomUUID(), apiBaseUrl: 'http://fixture.test', connectionEpoch: '1',
     machinePrivateKey: keys.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url'),
   } as ExecutorLocalState
   const payloads: unknown[] = []
-  const finished = projectThreadUsage(snapshot(run(1, 'completed', [[claude(10, 5, 1, 2)]])), 't')
+  const finished = projectThreadUsageDetail(snapshot(run(1, 'completed', [[claude(10, 5, 1, 2)]])), 't').runs
   const report = { environmentId, threads: [{ threadId: 't', runs: finished, childThreads: [{ threadId: 'c1' }] }] }
   await heartbeatExecutor(state, undefined, undefined, undefined, {
     heartbeat: async (_url, input) => {
       payloads.push(input.t3ThreadUsage)
       if (payloads.length === 1) {
         throw new ExecutorApiError('Unrecognized key in heartbeat.', { status: 400, code: 'VALIDATION_ERROR',
-          details: { formErrors: ["Unrecognized key(s) in object: 'childThreads'"] } })
+          details: { fieldErrors: { t3ThreadUsage: ["Unrecognized key(s) in object: 'provider', 'childThreads'"] } } })
+      }
+      if (payloads.length === 2) {
+        throw new ExecutorApiError('Unrecognized key in heartbeat.', { status: 400, code: 'VALIDATION_ERROR',
+          details: { formErrors: ["Unrecognized key(s) in object: 't3ThreadUsage'"] } })
       }
       return { connectionEpoch: '1', status: 'online' }
     },
   }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
   { report, accepted: () => {} })
-  assert.equal(payloads.length, 2)
-  assert.equal('childThreads' in (payloads[1] as { threads: Record<string, unknown>[] }).threads[0]!, false)
-  assert.equal('provider' in (payloads[1] as { threads: { runs: Record<string, unknown>[] }[] }).threads[0]!.runs[0]!, false)
+  assert.equal(payloads.length, 3)
+  const stripped = payloads[1] as { threads: Array<{ runs: Array<Record<string, unknown>> } & Record<string, unknown>> }
+  assert.equal('childThreads' in stripped.threads[0]!, false)
+  assert.equal('provider' in stripped.threads[0]!.runs[0]!, false)
+  assert.equal(payloads[2], undefined)
 })
 
 test('a heartbeat drops the usage report when an older Nessie refuses the field', async () => {

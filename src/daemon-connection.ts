@@ -149,9 +149,9 @@ export const heartbeatExecutor = async (
       const usageErr = usageReport?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         ? JSON.stringify(error.details ?? error.message) : ''
-      const stripUsageExtras = !legacyUsage && Boolean(usageErr)
+      const stripUsageExtras = !legacyUsage && usageErr.includes('t3ThreadUsage')
         && (usageErr.includes('provider') || usageErr.includes('childThreads'))
-      const omitT3Usage = !stripUsageExtras && Boolean(usageErr) && usageErr.includes('t3ThreadUsage')
+      const omitT3Usage = !stripUsageExtras && usageErr.includes('t3ThreadUsage')
       if (attemptedWatch?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         && JSON.stringify(error.details ?? error.message).includes('t3TicketAttention')) {
