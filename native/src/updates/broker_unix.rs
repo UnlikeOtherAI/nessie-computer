@@ -100,12 +100,10 @@ pub(super) fn run() -> Result<(), String> {
 fn supervise() -> Result<(), String> {
     let store = Store::new(host::root().map_err(str::to_owned)?);
     let mut worker: Option<Child> = None;
-    #[cfg(target_os = "macos")]
-    let mut selection = super::macos_idle::Poll::default();
+    let mut selection = super::unix_idle::Poll::default();
     loop {
-        let check_image = store.journal().map_err(str::to_owned)?.pending.is_none();
-        #[cfg(target_os = "macos")]
-        let check_image = check_image && selection.due(super::macos_idle::selection());
+        let check_image = store.journal().map_err(str::to_owned)?.pending.is_none()
+            && selection.due(super::unix_idle::selection());
         if check_image {
             let image = unix_runtime::worker_image().map_err(str::to_owned)?;
             if std::env::current_exe().map_err(|_| ERROR)? != image {
@@ -140,12 +138,10 @@ pub(super) fn worker() -> Result<(), String> {
     let network = Network::default();
     let installer = Host;
     let coordinator = Coordinator { store: &store, network: &network, installer: &installer };
-    #[cfg(target_os = "macos")]
-    let mut idle = super::macos_idle::Poll::default();
+    let mut idle = super::unix_idle::Poll::default();
     loop {
         if !store.installation_enabled().map_err(str::to_owned)? { return Ok(()); }
-        #[cfg(target_os = "macos")]
-        if !super::macos_idle::worker_due(&mut idle, &store, now()).map_err(str::to_owned)? {
+        if !super::unix_idle::worker_due(&mut idle, &store, now()).map_err(str::to_owned)? {
             std::thread::sleep(Duration::from_secs(3));
             continue;
         }
@@ -157,8 +153,7 @@ pub(super) fn worker() -> Result<(), String> {
                 }).map_err(str::to_owned)?;
             },
             result => {
-                #[cfg(target_os = "macos")]
-                { idle = super::macos_idle::Poll::default(); }
+                idle = super::unix_idle::Poll::default();
                 let code = result.err().unwrap_or("update.bootstrap_required");
                 store.mutate_journal(|journal| { journal.check_code = Some(code.into()); Ok(()) }).map_err(str::to_owned)?;
                 std::thread::sleep(Duration::from_secs(3));

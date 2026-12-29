@@ -155,6 +155,32 @@ pub fn all() -> Result<Vec<Process>, NativeError> {
     Ok(found)
 }
 
+/// Tree-only snapshot for runtime descendant supervision. Omits `proc_pidpath`
+/// lookups (leaving `executable` empty) because supervision only tracks pid,
+/// parent, process group, birth generation and zombie state.
+pub fn tree() -> Result<Vec<Process>, NativeError> {
+    let own = unsafe { libc::getuid() };
+    let mut found = Vec::new();
+    for pid in pids()? {
+        let Some(info) = short(pid)? else { continue };
+        if info.pbsi_uid != own {
+            if info.pbsi_uid != 0 { continue; }
+            if !product_name(command(&info.pbsi_comm)?) { continue; }
+        }
+        let Some(full) = record(pid)? else { continue };
+        found.push(Process {
+            pid,
+            parent_pid: full.pbi_ppid as i32,
+            group: full.pbi_pgid as i32,
+            uid: full.pbi_uid,
+            started_at: kernel_context::started(&full)?,
+            executable: PathBuf::new(),
+            zombie: full.pbi_status == 5, // sys/proc.h SZOMB
+        });
+    }
+    Ok(found)
+}
+
 pub struct Observations(File);
 impl Observations {
     pub fn new() -> Result<Self, NativeError> {
@@ -207,6 +233,12 @@ mod tests {
         let table = all().unwrap();
         assert!(table.iter().any(|process| process.pid == pid && process.executable.is_absolute()));
         assert!(table.iter().all(|process| process.uid == unsafe { libc::getuid() } || process.uid == 0));
+        let light = tree().unwrap();
+        assert!(light.iter().any(|process| {
+            process.pid == pid
+                && !process.zombie
+                && process.started_at == kernel_context::birth(pid).unwrap()
+        }));
     }
 
     /// Read throughout its exit, as a snapshot reads the helpers other apps
