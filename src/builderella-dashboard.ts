@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { localRequest, type LocalController } from './builderella-local.js'
 
 const http = z.object({
-  method: z.enum(['GET', 'POST', 'PATCH', 'PUT']),
+  method: z.enum(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']),
   path: z.string().min(1).max(1024),
   token: z.string().regex(/^[!-~]{1,1024}$/),
   body: z.record(z.unknown()).optional(),
@@ -19,9 +19,10 @@ export function allowedDashboardPath(method: string, path: string): boolean {
   const [route, query] = path.split('?')
   if (!route || route.includes('..') || /%2e|%2f|%5c/i.test(route)) return false
   if (method === 'GET') {
-    if (query && !/^\/(?:jobs(?:\/job_[0-9a-f]{32}\/logs)?|events)$/.test(route)) return false
+    if (query && !/^\/(?:jobs(?:\/job_[0-9a-f]{32}\/logs)?|events|reservations)$/.test(route)) return false
     const readPaths = new RegExp(
       '^\\/(?:whoami|fleet(?:\\/compatibility)?|queue|projects|events'
+      + '|reservations(?:\\/rsv_[a-f0-9]{32})?'
       + '|environments(?:\\/env_[a-f0-9]{32})?'
       + '|jobs(?:\\/job_[a-f0-9]{32}(?:\\/(?:logs|artifacts))?)?)$',
     )
@@ -30,7 +31,8 @@ export function allowedDashboardPath(method: string, path: string): boolean {
   if (query) return false
   if (method === 'PATCH') return /^\/machines\/mch_[a-f0-9]{32}$/.test(route)
   if (method === 'PUT') return /^\/projects\/[A-Za-z0-9_%.-]+$/.test(route)
-  return method === 'POST' && /^\/(?:queue\/unpin|enroll\/pairing-codes|tokens|jobs\/job_[0-9a-f]{32}\/(?:cancel|unpin)|environments\/env_[0-9a-f]{32}\/(?:renew|finish))$/.test(route)
+  if (method === 'DELETE') return /^\/reservations\/rsv_[a-f0-9]{32}$/.test(route)
+  return method === 'POST' && /^\/(?:queue\/unpin|enroll\/pairing-codes|tokens|jobs\/job_[0-9a-f]{32}\/(?:cancel|unpin)|environments\/env_[0-9a-f]{32}\/(?:renew|finish)|machines\/mch_[a-f0-9]{32}\/reservations|reservations\/rsv_[a-f0-9]{32}\/renew)$/.test(route)
 }
 
 const compress = promisify(gzip)

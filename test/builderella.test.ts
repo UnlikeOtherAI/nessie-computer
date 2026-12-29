@@ -67,12 +67,22 @@ test('no fleet is advertised after a failed local probe', async () => {
 
 test('the Computer accepts only dashboard routes and methods', () => {
   const job = '/jobs/job_' + 'a'.repeat(32)
+  const machine = '/machines/mch_' + 'b'.repeat(32)
+  const reservation = '/reservations/rsv_' + 'c'.repeat(32)
   assert.equal(allowedDashboardPath('GET', job + '/logs?cursor=0&tail=true'), true)
   assert.equal(allowedDashboardPath('POST', job + '/cancel'), true)
   assert.equal(allowedDashboardPath('GET', '/events?after=103'), true)
-  for (const path of ['/jobs', '//elsewhere', '/jobs/../tokens', '/tokens?extra=true', '/worker', '/jobs/new']) {
+  assert.equal(allowedDashboardPath('GET', '/reservations'), true)
+  assert.equal(allowedDashboardPath('GET', '/reservations?machine=maxis'), true)
+  assert.equal(allowedDashboardPath('GET', reservation), true)
+  assert.equal(allowedDashboardPath('POST', machine + '/reservations'), true)
+  assert.equal(allowedDashboardPath('POST', reservation + '/renew'), true)
+  assert.equal(allowedDashboardPath('DELETE', reservation), true)
+  for (const path of ['/jobs', '//elsewhere', '/jobs/../tokens', '/tokens?extra=true', '/worker', '/jobs/new', '/reservations']) {
     assert.equal(allowedDashboardPath('POST', path), false)
   }
+  assert.equal(allowedDashboardPath('DELETE', '/machines/mch_' + 'b'.repeat(32)), false)
+  assert.equal(allowedDashboardPath('DELETE', '/reservations/not-an-id'), false)
   assert.equal(allowedDashboardPath('PUT', '/projects/%2e%2e'), false)
   assert.equal(allowedDashboardPath('GET', '/tokens'), false)
 })
