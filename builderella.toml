@@ -1,0 +1,77 @@
+[project]
+name = "nessie-computer"
+
+[capture]
+exclude = [
+  ".artifacts/",
+  ".turbo/",
+  "dist/",
+  "node_modules/",
+]
+
+[defaults]
+hosts = ["any"]
+requires = ["node>=24", "pnpm"]
+cpu = 2
+memory = "7GiB"
+disk = "6GiB"
+timeout = "30m"
+retry = "pure"
+lan_only = true
+
+[defaults.env]
+CI = "true"
+TURBO_TELEMETRY_DISABLED = "1"
+
+[recipes.build]
+description = "Install dependencies and build all public workspace packages via Turbo"
+hosts = ["any"]
+requires = ["node>=24", "pnpm"]
+cpu = 2
+memory = "7GiB"
+disk = "6GiB"
+timeout = "30m"
+caches = [
+  { name = "node-modules", path = "node_modules", scope = "project" },
+  { name = "turbo", path = ".turbo", scope = "project" },
+]
+steps = [
+  { name = "install", run = "pnpm install --frozen-lockfile" },
+  { name = "build", needs = ["install"], run = "pnpm exec turbo run build --root-turbo-json=scripts/turbo.public.json --concurrency=2" },
+]
+
+[recipes.check]
+description = "Install, build public workspace packages, lint, and typecheck"
+hosts = ["any"]
+requires = ["node>=24", "pnpm"]
+cpu = 2
+memory = "7GiB"
+disk = "6GiB"
+timeout = "30m"
+caches = [
+  { name = "node-modules", path = "node_modules", scope = "project" },
+  { name = "turbo", path = ".turbo", scope = "project" },
+]
+steps = [
+  { name = "install", run = "pnpm install --frozen-lockfile" },
+  { name = "build", needs = ["install"], run = "pnpm exec turbo run build --root-turbo-json=scripts/turbo.public.json --concurrency=2" },
+  { name = "lint", needs = ["build"], run = "pnpm run lint" },
+  { name = "typecheck", needs = ["build"], run = "pnpm run typecheck" },
+]
+
+[recipes.verify]
+description = "Full public workspace verification gate: build, lint, typecheck, and test"
+hosts = ["any"]
+requires = ["node>=24", "pnpm"]
+cpu = 2
+memory = "7GiB"
+disk = "8GiB"
+timeout = "45m"
+caches = [
+  { name = "node-modules", path = "node_modules", scope = "project" },
+  { name = "turbo", path = ".turbo", scope = "project" },
+]
+steps = [
+  { name = "install", run = "pnpm install --frozen-lockfile" },
+  { name = "verify", kind = "test", needs = ["install"], run = "pnpm run verify" },
+]
