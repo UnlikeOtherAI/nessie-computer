@@ -436,11 +436,16 @@ Recovery now works from both ends without weakening a fence:
   process-group check uses every account's processes (`live_groups`, from the
   short process record), not the caller's own, so a Root helper still sees a
   user's leftover descendant; a process it cannot read counts as running.
-  XNU keeps a group or session ID reserved until it ends. A new process with
-  the child's PID proves the old group ended. The supervisor remembers that
-  even after the new leader exits. It checks the kernel start time of each
-  parent before following descendants. A temporarily missing parent keeps
-  the hold. An escaped descendant of the original generation still counts.
+  The live macOS supervisor observes exit without reaping the child until
+  an all-account check finds its group empty. This reserves the child's PID
+  across delayed or failed checks. After reaping, a new group with that number
+  cannot join the old tree, even if its leader is already gone. An escaped
+  descendant still counts by its own kernel start time. A parent that vanishes
+  mid-check can connect a child to the last successful observation once.
+  A later check cannot use a vanished parent's PID as evidence.
+  Stateless journal recovery has no such history. It can recognise a reused
+  leader by its start time while that leader is visible. Otherwise it still
+  needs an empty group.
 - **A refused team stays in the window.** The console's `executor_view` lists a
   paired team whose `describe` is refused under `unreadable-<folder>`, so the
   window never opens Add another team over a team that exists. It reads as
