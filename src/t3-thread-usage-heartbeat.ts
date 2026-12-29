@@ -1,5 +1,6 @@
 import {
-  T3ThreadUsageRequestSchema, type T3RunUsage, type T3ThreadUsageReport, type T3ThreadUsageRequest,
+  T3ThreadUsageRequestSchema, type T3RunUsage, type T3ThreadUsageChild, type T3ThreadUsageReport,
+  type T3ThreadUsageRequest,
 } from '@nessie/executor-protocol'
 import { t3AppAllowed } from './t3-connect-heartbeat.js'
 import { mayOrganizeT3 } from './t3-code-owner-client.js'
@@ -35,13 +36,18 @@ export function createT3ThreadUsageHeartbeat(
   }
 
   const read = async (request: T3ThreadUsageRequest, rules: LocalCommandPolicy, current: () => boolean) => {
-    const threads: { threadId: string; runs: T3RunUsage[] }[] = []
+    const threads: { threadId: string; runs: T3RunUsage[]; childThreads?: T3ThreadUsageChild[] }[] = []
     try {
       for (const threadId of new Set(request.threadIds)) {
         if (!current()) return
         // One unreadable thread is left out and asked for again; the others still answer.
-        const runs = await client.usage(request.environmentId, threadId, rules).catch(() => undefined)
-        if (runs) threads.push({ threadId, runs })
+        const detail = await client.usage(request.environmentId, threadId, rules).catch(() => undefined)
+        if (detail) {
+          threads.push({
+            threadId, runs: detail.runs,
+            ...(detail.childThreads.length ? { childThreads: detail.childThreads } : {}),
+          })
+        }
       }
     } finally {
       // Reads are minutes apart, so the short-lived T3 sign-in does not wait for the next one.

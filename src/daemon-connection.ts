@@ -115,6 +115,8 @@ export const heartbeatExecutor = async (
   }
   let t3Report = t3
   let legacyT3 = false
+  let usageReport = t3ThreadUsage
+  let legacyUsage = false
   for (;;) {
     const rows = sample?.dev && !paused ? await placement?.read() : undefined
     const sending = sample?.dev && rows ? { ...sample, dev: { ...sample.dev, t3Allowances: rows } } : sample
@@ -126,7 +128,7 @@ export const heartbeatExecutor = async (
     }
     try {
       return await sendHeartbeat(state, paused, report, localMcp, onExistingSessionAccess, folderSync, api, updates,
-        sending, onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, t3ThreadUsage, attemptedWatch)
+        sending, onMonitorRequest, imessage, t3Report, builderella, t3LocalBridge, usageReport, attemptedWatch)
     } catch (error) {
       // During a rolling update the next heartbeat may hit an older replica.
       // Only a strict unknown-field refusal is safe to retry with that field omitted.
@@ -144,9 +146,12 @@ export const heartbeatExecutor = async (
       const omitT3Bridge = t3LocalBridge?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         && JSON.stringify(error.details ?? error.message).includes('t3LocalBridge')
-      const omitT3Usage = t3ThreadUsage?.report && error instanceof ExecutorApiError
+      const usageErr = usageReport?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
-        && JSON.stringify(error.details ?? error.message).includes('t3ThreadUsage')
+        ? JSON.stringify(error.details ?? error.message) : ''
+      const stripUsageExtras = !legacyUsage && usageErr.includes('t3ThreadUsage')
+        && (usageErr.includes('provider') || usageErr.includes('childThreads'))
+      const omitT3Usage = !stripUsageExtras && usageErr.includes('t3ThreadUsage')
       if (attemptedWatch?.report && error instanceof ExecutorApiError
         && error.status === 400 && error.code === 'VALIDATION_ERROR'
         && JSON.stringify(error.details ?? error.message).includes('t3TicketAttention')) {
@@ -154,8 +159,21 @@ export const heartbeatExecutor = async (
         ticketWatch = undefined
         continue
       }
-      if (!omitPause && !omitDev && !omitT3 && !omitDashboard && !omitT3Bridge && !omitT3Usage) throw error
-      if (omitT3Usage) t3ThreadUsage = undefined
+      if (!omitPause && !omitDev && !omitT3 && !omitDashboard && !omitT3Bridge && !stripUsageExtras && !omitT3Usage) {
+        throw error
+      }
+      if (stripUsageExtras && usageReport?.report) {
+        legacyUsage = true
+        const stripped = {
+          environmentId: usageReport.report.environmentId,
+          threads: usageReport.report.threads.map(({ threadId, runs }) => ({
+            threadId,
+            runs: runs.map(({ provider: _provider, ...rest }) => rest),
+          })),
+        }
+        usageReport = { report: stripped, accepted: usageReport.accepted }
+      }
+      if (omitT3Usage) usageReport = undefined
       if (omitDashboard) builderella = undefined
       if (omitT3Bridge) t3LocalBridge = undefined
       if (omitPause) { report = false; ownerPause?.refused() }

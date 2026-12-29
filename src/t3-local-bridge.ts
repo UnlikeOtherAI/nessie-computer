@@ -7,7 +7,6 @@ import type {
   T3LocalBridgeOperation,
   T3LocalBridgeReply,
   T3LocalBridgeRequest,
-  T3RunUsage,
 } from '@nessie/executor-protocol'
 import { locateT3Cli } from './local-app-discovery.js'
 import { resolveT3CliLaunch, runT3Launch } from './t3-code-cli.js'
@@ -15,7 +14,7 @@ import { t3DataDir } from './t3-connect-discovery.js'
 import { verifiedT3Runtime } from './t3-local-sessions.js'
 import { projectBridgeCatalogue, type T3BridgeCatalogue } from './t3-bridge-catalogue.js'
 import { projectBridgeSnapshot } from './t3-bridge-projection.js'
-import { projectThreadUsage } from './t3-thread-usage.js'
+import { projectThreadUsageDetail, type ProjectedThreadUsage } from './t3-thread-usage.js'
 import { localT3Json, LocalT3HttpError, readT3Descriptor } from './t3-code-loopback.js'
 import type { LocalCommandPolicy } from './command-policy.js'
 import { mayOrganizeT3, t3OwnerRevokeArgs } from './t3-code-owner-client.js'
@@ -86,8 +85,8 @@ export type LocalT3BridgeClient = {
   execute: (
     request: T3LocalBridgeRequest, current: () => boolean, rules: LocalCommandPolicy,
   ) => Promise<T3LocalBridgeReply>
-  /** What a thread's finished runs used; none when T3 no longer has the thread. */
-  usage: (environmentId: string, threadId: string, rules: LocalCommandPolicy) => Promise<T3RunUsage[]>
+  /** What a thread's finished runs used and its delegated children; empty when T3 no longer has the thread. */
+  usage: (environmentId: string, threadId: string, rules: LocalCommandPolicy) => Promise<ProjectedThreadUsage>
   dispose: () => Promise<void>
 }
 
@@ -466,10 +465,10 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
         throw new Error('T3 Code is unavailable.')
       }
       try {
-        return projectThreadUsage(await authedGetJson(runtime, '/api/orchestration/threads/'
+        return projectThreadUsageDetail(await authedGetJson(runtime, '/api/orchestration/threads/'
           + encodeURIComponent(threadId) + '/bounded?compactTurnItems=1&dedupeBodies=1&deferWork=1'), threadId)
       } catch (error) {
-        if (error instanceof LocalBridgeHttpError && error.status === 404) return []
+        if (error instanceof LocalBridgeHttpError && error.status === 404) return { runs: [], childThreads: [] }
         throw error
       }
     },
