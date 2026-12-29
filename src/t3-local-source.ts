@@ -77,6 +77,9 @@ const ownedPaths = async (directory: string) => {
   const directoryInfo = await lstat(directory)
   if (!directoryInfo.isDirectory() || (process.getuid
     && (directoryInfo.uid !== process.getuid() || (directoryInfo.mode & 0o022) !== 0))) return undefined
+  // Ubuntu's default umask leaves T3's environment-id writable by the person's group. Nobody
+  // else can reach a file by its only name inside a folder closed to them.
+  const closed = (directoryInfo.mode & 0o077) === 0
   const paths = [directory]
   for (const [index, filename] of files.entries()) {
     const path = join(directory, filename)
@@ -88,9 +91,8 @@ const ownedPaths = async (directory: string) => {
       if (index < 3) return undefined
       continue
     }
-    if (!info.isFile() || (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) {
-      return undefined
-    }
+    if (!info.isFile() || (process.getuid && (info.uid !== process.getuid()
+      || ((info.mode & 0o022) !== 0 && !(closed && info.nlink === 1))))) return undefined
     paths.push(path)
   }
   return paths
