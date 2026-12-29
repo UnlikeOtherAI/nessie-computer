@@ -3,7 +3,12 @@ import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { z } from 'zod'
-import type { T3LocalBridgeReply, T3LocalBridgeRequest, T3RunUsage } from '@nessie/executor-protocol'
+import type {
+  T3LocalBridgeOperation,
+  T3LocalBridgeReply,
+  T3LocalBridgeRequest,
+  T3RunUsage,
+} from '@nessie/executor-protocol'
 import { locateT3Cli } from './local-app-discovery.js'
 import { resolveT3CliLaunch, runT3Launch } from './t3-code-cli.js'
 import { t3DataDir } from './t3-connect-discovery.js'
