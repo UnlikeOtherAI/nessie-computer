@@ -1,28 +1,20 @@
 # macOS updates with the existing Developer ID identity
 
-Status: the signed manual upgrade from 1.0.40 to 1.1.0 was verified on
-12 November 2026 on dictator. Automatic catalogue-driven replacement remains a
-separate verification requirement.
-
 ## Verified 1.1.0 installation
 
-The downloaded Apple silicon DMG was Developer ID signed, notarized, stapled and
-accepted by Gatekeeper. Its source is
-`0eedf3601fc3e24f2ac12518394f5e4994c031c4`, size is 42,399,979 bytes, and SHA-256 is
-`b4c60e12c1cc5db1b8212373ea2289e431323cb9933e24f5e9ad22b01e7d121a`.
-The versioned asset and `Nessie-Computer-macOS-Apple-Silicon.dmg` downloaded from
-the draft release had identical bytes.
+On 12 November 2026 dictator upgraded manually from 1.0.40 using the signed,
+notarized, stapled Apple silicon DMG. Gatekeeper accepted it. The versioned and
+`Nessie-Computer-macOS-Apple-Silicon.dmg` assets in the draft release matched
+(42,399,979 bytes, SHA-256
+`b4c60e12c1cc5db1b8212373ea2289e431323cb9933e24f5e9ad22b01e7d121a`).
 
-The app was installed at the existing `/Applications/Nessie Executor.app` path.
-The helper held runtime adoption while the older Nessie Desktop was running.
-After Desktop was closed normally, the helper's automatic retry adopted 1.1.0
-without editing custody state or protected files. Settings showed installed
-version 1.1.0; `/usr/local/bin/nessie-computer --version` returned
-`nessie-computer 1.1.0`, and `--help` succeeded. The protected runtime manifest
-matched the source above. The older Desktop was then reopened.
-
-Existing team connection refusals predated the upgrade; this verification does
-not claim a successful team connection or an automatic catalogue update.
+After installation at `/Applications/Nessie Executor.app`, the helper waited
+for the old Desktop to quit normally. Its automatic retry selected 1.1.0
+without custody or protected file edits. Settings and
+`/usr/local/bin/nessie-computer --version` agreed, `--help` worked and the
+protected manifest matched source `0eedf3601fc3e24f2ac12518394f5e4994c031c4`.
+Desktop reopened. Pre-existing team refusals remained. Catalogue replacement
+and team connectivity require separate verification.
 
 ## Distribution identity
 
@@ -41,58 +33,47 @@ its status and the route to approval belong in the local Settings page.
 
 ## Trust and installation
 
-The helper is the existing native executable, signed inside the app. Its plist
-lives in `Contents/Library/LaunchDaemons` and uses a fixed `BundleProgram` and
-fixed command. It accepts no caller-selected path, URL, executable or command.
-Registration never grants Node or a web page Root execution.
+The signed native helper takes a fixed command and `BundleProgram` from its plist
+in `Contents/Library/LaunchDaemons`. The caller cannot select a path, executable,
+URL or command. Registration gives neither Node nor a web page Root access.
 
-On its first approved launch the helper validates its own loaded publisher,
-the enclosing app's sealed compatibility floor, and the bundled runtime's
-hashes, numeric version and compiled source revision. It copies that runtime
-into a Root-owned staging directory, verifies the readonly copied contents,
-then atomically selects the immutable release. It preserves the existing
-custody inode and journals. Initial migration still waits for legacy creators
-and work to finish naturally; it never signals a process to obtain clearance.
-The copied app is read by an unprivileged process inside a private directory,
-then frozen and verified. A verified snapshot is reused for retries rather than
-copying the same app on each restart.
+On first approved launch the helper checks its loaded publisher, the sealed app
+compatibility floor, runtime hashes, numeric version and compiled revision. An
+unprivileged process copies the app into a private directory. The helper freezes
+and verifies the snapshot for reuse, verifies the read-only runtime in Root-owned
+staging and selects it atomically. It preserves custody, journals and existing
+work. Migration waits for legacy creators to finish without signalling them.
 
-A newer app installed over an older one restarts the helper by itself while
-the installed runtime is older than its own. The helper installs the app's
-runtime only while no team process runs, and tries for about a minute after it
-starts, so the app stops its teams for that restart, and restarts the helper
-only once every team process has gone, including one the previous copy of the
-app started, which can outlive it for a minute or two. The helper answers status
-only once that attempt is over, and launchd can take minutes to start a helper
-that was just registered again, so the teams start again once the installed
-runtime is the app's version, the helper answers ninety seconds or more after
-its registration took, or ten minutes pass. macOS can refuse a registration
-made right after removing the old one, so the hold registers again on the usual
-schedule meanwhile. Every `describe` and status question is a runtime process
-too, so during the hold the teams' five-second reads pause and the helper is
-asked at most every fifteen seconds.
-The app reads the installed version from the runtime's manifest, so this holds
-even while the helper does not answer. Replacing the app unloads the helper,
-whose program lives inside it, so a newer app installed by hand makes this held
-restart at launch, before any team starts, instead of a plain registration. A
-helper waiting for the owner's approval cannot run, so the teams start then
-too. Relaunching soon after a try follows the same retry schedule.
+For a manual install keep the staging parent private. Run only the app copy
+under `(umask 022 && ditto "$source" "$destination")`. A restrictive mask can
+leave framework links at 0700. The app can pass Gatekeeper while the helper
+gets `update.bundle_copy_failed`. Before stopping teams, verify the installed
+copy with strict deep code signing and Gatekeeper checks. From a traversable
+directory confirm the helper's unprivileged account can archive the entire
+bundle with `/usr/bin/tar -cf /dev/null`. On a failed link read, check each
+link with `readlink` against the signed source. Recopy the app or correct only
+the affected internal links with `chmod -h 755`, then repeat all three checks.
+Never follow a link to change its target or relax protected runtime permissions.
 
-The registered job then executes the protected native broker image. Existing
-accepted workers, durable retry state and the socket contract remain unchanged.
-A later app launch must resume the protected installed factory; it must not
-replace that factory from an older bundled runtime or reset removal intent.
+The app checks the installed manifest even if the helper is silent. With a newer
+app and a retry due, it holds team startup before re-registering the helper.
+Every attempt waits up to four minutes for prior team processes. The helper
+needs a quiet minute to install. The app retries refused registrations, suspends
+five-second team reads and limits status reads to one every fifteen seconds.
+Teams resume when the new runtime appears, approval is required, the helper
+answers at least ninety seconds after registration, or ten minutes pass.
+Relaunch respects the same backoff.
 
-The helper installs both `nessie-computer` and the existing `nessie-executor`
-command in `/usr/local/bin` when that directory is Root-controlled. Each
-launcher is checked separately: an unrelated file or package-manager-owned
-prefix is preserved. Approving the helper is required before these commands
-can use the protected runtime.
+The registered job runs the protected broker. Launch preserves accepted work,
+durable retries, socket contracts and removal intent, and never downgrades.
+Only after approval may `nessie-computer` and `nessie-executor` use the protected
+runtime. The helper installs each launcher independently in Root-controlled
+`/usr/local/bin`, preserving unrelated files and package-manager-owned prefixes.
 
 ## Idle worker
 
 The broker and worker poll every three seconds. Between updates, they check
-for changes to the selected release and the worker’s local inputs. A catalogue
+for changes to the selected release and the worker's local inputs. A catalogue
 deadline, install retry, accepted transaction or changed input wakes the worker.
 Both processes repeat their full reconciliation after five minutes even when
 the selection appears unchanged. Each launch and replacement still verifies
@@ -438,10 +419,24 @@ Recovery now works from both ends without weakening a fence:
   process-group check uses every account's processes (`live_groups`, from the
   short process record), not the caller's own, so a Root helper still sees a
   user's leftover descendant; a process it cannot read counts as running.
-  A child pid another process now holds proves the child's group ended, since
-  XNU never hands out a pid that is still a group or session id; on dictator
-  three of 1888 journals met a live group led by such a new process and held
-  the swap until this was taken into account.
+  The live macOS supervisor observes exit without reaping the child until
+  an all-account check finds its group empty. This reserves the child's PID
+  across delayed or failed checks. After reaping, a new group with that number
+  cannot join the old tree, even if its leader is already gone. An escaped
+  descendant still counts by its own kernel start time. A parent that vanishes
+  mid-check can connect a child to the last successful observation once.
+  A later check cannot use a vanished parent's PID as evidence.
+  Before interrupting connected teams for another automatic attempt, the Mac
+  app checks whether a process running the installed factory survived the prior
+  attempt. Only a live process of the same user, now parented by launchd, with
+  matching kernel start time across the image lookup can defer the hold.
+  The responding helper must report the installed version. Each status probe
+  checks again. Departure permits the next attempt without a new backoff.
+  First attempts, manual restarts and unresponsive helpers keep their usual
+  recovery path. This observation grants no clearance and changes no journals.
+  Stateless journal recovery has no such history. It can recognise a reused
+  leader by its start time while that leader is visible. Otherwise it still
+  needs an empty group.
 - **A refused team stays in the window.** The console's `executor_view` lists a
   paired team whose `describe` is refused under `unreadable-<folder>`, so the
   window never opens Add another team over a team that exists. It reads as
