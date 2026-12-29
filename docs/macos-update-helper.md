@@ -443,6 +443,14 @@ Recovery now works from both ends without weakening a fence:
   descendant still counts by its own kernel start time. A parent that vanishes
   mid-check can connect a child to the last successful observation once.
   A later check cannot use a vanished parent's PID as evidence.
+  Before interrupting connected teams for another automatic attempt, the Mac
+  app checks whether a process running the installed factory survived the prior
+  attempt. Only a live process of the same user, now parented by launchd, with
+  matching kernel start time across the image lookup can defer the hold.
+  The responding helper must report the installed version. Each status probe
+  checks again. Departure permits the next attempt without a new backoff.
+  First attempts, manual restarts and unresponsive helpers keep their usual
+  recovery path. This observation grants no clearance and changes no journals.
   Stateless journal recovery has no such history. It can recognise a reused
   leader by its start time while that leader is visible. Otherwise it still
   needs an empty group.

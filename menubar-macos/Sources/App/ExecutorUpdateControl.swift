@@ -211,13 +211,22 @@ final class ExecutorUpdateMonitor {
         let answer = (status?["installedVersion"] as? String).flatMap { version in
             (status?["phase"] as? String).map { (installedVersion: version, phase: $0) }
         }
+        let restarts = ComputerUpdateService.restartRecord
+        let failures = ComputerUpdateHealth.shared.failures
         guard let version = ComputerUpdateService.applicationVersion, ComputerUpdateRecovery.shouldRestart(
-            enabled: ComputerUpdateService.installed, failures: ComputerUpdateHealth.shared.failures,
-            answer: answer, restarts: ComputerUpdateService.restartRecord, now: Date()
+            enabled: ComputerUpdateService.installed, failures: failures,
+            answer: answer, restarts: restarts, now: Date()
         ) else { return }
+        let installed = ComputerUpdateService.installedVersion
         if let connections, ComputerUpdateRecovery.adoptsApplicationRuntime(
-            installedVersion: ComputerUpdateService.installedVersion, phase: answer?.phase, applicationVersion: version
+            installedVersion: installed, phase: answer?.phase, applicationVersion: version
         ) {
+            let deferHold = ComputerUpdateRecovery.deferRepeatedHold(
+                installed: installed, reported: answer?.installedVersion, failures: failures, restarts: restarts
+            ) { last in
+                InstalledRuntimeProcess.survived(at: ComputerUpdateService.factory, since: last)
+            }
+            if deferHold { return }
             await connections.holdTeams(until: version) {
                 await ComputerUpdateService.restartAutomatically(for: version)
             }

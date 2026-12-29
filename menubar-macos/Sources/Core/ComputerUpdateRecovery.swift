@@ -108,6 +108,18 @@ public enum ComputerUpdateRecovery {
         return restartDue(restarts, now: now)
     }
 
+    /// Stopping teams again cannot free an independent process that survived
+    /// their previous hold. Recheck on the next probe without consuming a retry.
+    static func deferRepeatedHold(
+        installed: String?, reported: String?, failures: Int, restarts: ComputerUpdateRestartRecord?,
+        survived: (Date) -> Bool
+    ) -> Bool {
+        guard let installed, installed == reported, failures == 0,
+              let restarts, restarts.made > 0, let last = restarts.last,
+              isNewer(restarts.version, than: installed) else { return false }
+        return survived(last)
+    }
+
     /// The first automatic restart for a version is due at once; each further
     /// one after `restartDelay`.
     public static func restartDue(_ restarts: ComputerUpdateRestartRecord, now: Date) -> Bool {
