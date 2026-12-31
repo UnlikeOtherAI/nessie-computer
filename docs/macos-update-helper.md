@@ -213,9 +213,11 @@ with `EXECUTOR_MACOS_PROCESS_UNVERIFIED`, and one-shot commands with
 `EXECUTOR_KERNEL_CONTEXT_UNAVAILABLE`.
 
 A runtime's supervisor keeps running when it cannot verify a process-tree
-snapshot. While the managed child is alive, it retries the tree scan on the
-250 ms cadence. The child exit and probe checks still run every 25 ms, and child
-exit triggers a fresh tree scan. Ending supervision left the runtime
+snapshot. While the managed child is alive, it blocks in `kqueue` for child
+exit and probe socket readiness and scans the child's process tree on a 1 s
+cadence (reading full kernel records only for processes related to the child).
+Child exit wakes the supervisor immediately and switches to the 25 ms drain
+cadence. Ending supervision left the runtime
 unsupervised and its journal held, and the app then started a second daemon
 beside the first, which Nessie refused as a concurrent command poll. A
 descendant that left the child's group while a snapshot failed was never

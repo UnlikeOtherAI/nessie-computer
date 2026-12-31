@@ -39,7 +39,7 @@ export const watchSessionChanges = (input: {
       checking = false
     }
   }
-  const timer = setInterval(() => { void check() }, input.intervalMs ?? 125)
+  const timer = setInterval(() => { void check() }, input.intervalMs ?? 1_000)
   timer.unref()
   void check()
   return {

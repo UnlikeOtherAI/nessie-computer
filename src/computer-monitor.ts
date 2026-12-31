@@ -38,7 +38,7 @@ export const startComputerMonitor = (stateDir: string, dependencies: {
     if (stopped) return
     if (!sampling && (lastSample === 0 || now() - lastSample >= 3_000)) {
       lastSample = now()
-      sampling = sample().then((value) => { if (!stopped) snapshot = value }, () => undefined)
+      sampling = sample(watching()).then((value) => { if (!stopped) snapshot = value }, () => undefined)
         .finally(() => { sampling = undefined })
     }
     if (!samplingDev && watching() && devSupported && (lastDev === 0 || now() - lastDev >= 10_000)) {

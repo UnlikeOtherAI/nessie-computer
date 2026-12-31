@@ -1,8 +1,8 @@
 //! Root-only socket broker and a detached native installation worker.
 use super::{channel::SOCKET, host::{self, Host}, unix_runtime};
 use nessie_executor_updater::{coordinator::{Coordinator, Installer}, network::Network, protocol::Request, storage::Store};
-use std::{fs, io::{BufRead, BufReader, Read, Write}, os::unix::{fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    net::{UnixListener, UnixStream}, process::CommandExt}, process::{Child, Command, Stdio},
+use std::{fs, io::{BufRead, BufReader, Read, Write}, os::{fd::AsRawFd, unix::{fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    net::{UnixListener, UnixStream}, process::CommandExt}}, process::{Child, Command, Stdio},
     sync::{atomic::{AtomicUsize, Ordering}, Arc}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 const ERROR: &str = "update.coordinator_unavailable";
@@ -91,7 +91,10 @@ pub(super) fn run() -> Result<(), String> {
                 let count = Arc::clone(&active);
                 std::thread::spawn(move || { let _ = connection(stream); count.fetch_sub(1, Ordering::AcqRel); });
             },
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let mut fds = [libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+                let _ = unsafe { libc::poll(fds.as_mut_ptr(), 1, 1000) };
+            },
             Err(_) => return Err(ERROR.into()),
         }
     }

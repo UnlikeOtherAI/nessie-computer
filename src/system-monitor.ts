@@ -97,9 +97,13 @@ export const rc6Utilization = (previous: IdleReading | undefined, next: IdleRead
   previous && next.at > previous.at && next.ms >= previous.ms
     ? Math.max(0, Math.min(100, 100 * (1 - (next.ms - previous.ms) / (next.at - previous.at)))) : null
 
-const gpu = async (idle: Map<string, IdleReading>): Promise<GpuReading> => {
-  const nvidia = await run('nvidia-smi', ['--query-gpu=utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'])
-  const reading = nvidia !== null ? nvidiaGpuReading(nvidia) : { utilization: null, used: null, total: null }
+const gpu = async (idle: Map<string, IdleReading>, nvidiaState: { missing: boolean }): Promise<GpuReading> => {
+  let reading: GpuReading = { utilization: null, used: null, total: null }
+  if (platform() !== 'darwin' && !nvidiaState.missing) {
+    const nvidia = await run('nvidia-smi', ['--query-gpu=utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'])
+    if (nvidia !== null) reading = nvidiaGpuReading(nvidia)
+    else nvidiaState.missing = true
+  }
   if (reading.utilization !== null) return reading
   // VRAM availability is independent of utilization. Preserve it through OS counter fallback.
   const simple = (utilization: number | null): GpuReading => ({ ...reading, utilization })
@@ -146,8 +150,11 @@ export const createSystemMonitor = () => {
   let previous = cpuTimes()
   let history: ExecutorMonitorSnapshot['history'] = []
   const idle = new Map<string, IdleReading>()
-  return async (): Promise<Omit<ExecutorMonitorSnapshot, 'subscriptions'>> => {
-    const [memory, storage, top, graphics] = await Promise.all([availableMemory(), disk(), processes(), gpu(idle)])
+  const nvidiaState = { missing: false }
+  return async (full = true): Promise<Omit<ExecutorMonitorSnapshot, 'subscriptions'>> => {
+    const [memory, storage, top, graphics] = full
+      ? await Promise.all([availableMemory(), disk(), processes(), gpu(idle, nvidiaState)])
+      : [freemem(), null, [] as Processes, { utilization: null, used: null, total: null } as GpuReading]
     const next = cpuTimes()
     const elapsed = next.total - previous.total
     const cpu = elapsed > 0 ? percent(100 * (1 - (next.idle - previous.idle) / elapsed)) : null

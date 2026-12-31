@@ -17,6 +17,7 @@ fn refused() -> NativeError {
     NativeError::new("EXECUTOR_MANAGED_LAUNCH_REJECTED")
 }
 static CHILD: AtomicI32 = AtomicI32::new(0);
+extern "C" fn wake_sigchld(_signal: i32) {}
 extern "C" fn forward(signal: i32) {
     let pid = CHILD.load(Ordering::Relaxed);
     if pid > 0 {
@@ -237,6 +238,13 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
     };
     // Retained handles are live provenance, not reopen-and-hash claims.
     let _retained_release = (&release.node, &release.handles);
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = wake_sigchld as *const () as usize;
+        libc::sigemptyset(&mut action.sa_mask);
+        action.sa_flags = 0; // no SA_RESTART so poll() wakes immediately on child exit
+        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut());
+    }
     let mut exit = 125;
     loop {
         let mut status = 0;
@@ -250,16 +258,20 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
             } else {
                 125
             };
+            continue;
+        } else if reaped > 0 {
+            continue;
         } else if reaped < 0 {
             if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
                 break;
             }
             return Err(refused()); // Preserve the journal on uncertain tree observation.
         }
-        if let Ok((stream, _)) = listener.accept() {
+        while let Ok((stream, _)) = listener.accept() {
             let _ = probe(stream, &record);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let mut fds = [libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+        let _ = unsafe { libc::poll(fds.as_mut_ptr(), 1, 500) };
     }
     fs::remove_file(&socket).map_err(|_| refused())?;
     fs::remove_file(&journal).map_err(|_| refused())?;

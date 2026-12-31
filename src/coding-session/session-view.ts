@@ -1,6 +1,5 @@
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
-import headless from '@xterm/headless'
 
 import {
   EXECUTOR_TERMINAL_COLS, EXECUTOR_TERMINAL_ROWS,
@@ -16,6 +15,7 @@ import { deriveCodingStatus } from './status.js'
 /** A bounded text observation for the model; only the viewer receives ANSI. */
 export const sessionScreenText = async (screen: ExecutorSessionScreen | null): Promise<string> => {
   if (!screen) return 'No screen has been captured yet.'
+  const { default: headless } = await import('@xterm/headless')
   const terminal = new headless.Terminal({
     cols: screen.cols, rows: screen.rows, allowProposedApi: true, scrollback: 80,
   })

@@ -29,7 +29,7 @@ import { createBuilderellaHeartbeat } from './builderella-heartbeat.js'
 import { createT3LocalBridgeHeartbeat } from './t3-local-bridge-heartbeat.js'
 import { createTicketWatch } from './t3-ticket-watch.js'
 import { createPlacementMonitor } from './t3-placement-allowances.js'
-import { existingSessionsPath } from './existing-session/settings.js'
+import { existingSessionsEnabled, existingSessionsPath } from './existing-session/settings.js'
 import { createT3ThreadUsageHeartbeat } from './t3-thread-usage-heartbeat.js'
 import { createT3ConnectHeartbeat, ownerNamedApps } from './t3-connect-heartbeat.js'
 import { createDaemonIMessage } from './imessage/imessage-daemon.js'
@@ -40,7 +40,6 @@ import { ownerPausePath } from './owner-pause.js'
 import { createProgramRequestGate } from './program-request-gate.js'
 import { openProgramRequestStore } from './program-requests.js'
 import { sessionStopsPath } from './session-stops.js'
-import { LOCAL_MCP_REFRESH_INTERVAL_MS } from './local-mcp-report.js'
 import { refreshLocalApps } from './local-mcp-apps.js'
 import { localMcpPolicyOf } from './mcp-policy.js'
 import { executorStatePath, loadExecutorState, type ExecutorLocalState } from './state-store.js'
@@ -57,6 +56,8 @@ import { heartbeatSoftwareReader, requestSoftwareUpdate } from './updates/native
 const CODING_SESSION_SHUTDOWN_BUDGET_MS = 5_000
 // How often the Codex threads found open on this computer are asked whether they wait on their own client.
 const EXISTING_STATUS_REFRESH_MS = 5_000
+// Periodic rescan for newly installed local apps (startup and settings saves still run immediately).
+const LOCAL_APPS_REFRESH_INTERVAL_MS = 10 * 60_000
 
 const withinShutdownBudget = (work: Promise<void>): Promise<void> => Promise.race([
   work.catch(() => undefined),
@@ -212,7 +213,11 @@ export const serveExecutor = async (
             && !['checking', 'downloading', 'waiting', 'installing', 'restarting'].includes(software.phase)
         }
         if (software?.canInstall && software.draining !== undefined) {
-          drainingForUpdate = software.draining && software.installedVersion !== software.targetVersion
+          const nextDraining = software.draining && software.installedVersion !== software.targetVersion
+          if (nextDraining !== drainingForUpdate) {
+            drainingForUpdate = nextDraining
+            if (commandsReady && !shuttingDown) schedulePoll()
+          }
           await settleLocalInference()
         }
         // Closing never delays the next heartbeat: it runs beside it, serialised on its own,
@@ -315,10 +320,21 @@ export const serveExecutor = async (
     })
     // The command poll and the session exchange: once a second, or the doorbell's slower
     // pace while it is open, and at once when it rings or a session changes here.
+    let pollTimer: NodeJS.Timeout | undefined
+    const schedulePoll = (): void => {
+      if (shuttingDown) return
+      clearTimeout(pollTimer)
+      const delayMs = drainingForUpdate ? 250 : Math.max(50, Math.min(60_000, cadence.nextDueMs()))
+      pollTimer = setTimeout(() => {
+        pollTimer = undefined
+        void pollTick.run().catch(() => undefined).finally(schedulePoll)
+      }, delayMs)
+    }
     const cadence = createDaemonCadence({
       commands: commandPoll, sessions: screenPoll, heartbeat,
       sessionsHot: () => tools().relayScreens.hot() || t3Lane.hot(), monitorHot: monitor.watching,
       commandsHot: () => !commands.dispatcher.idle(),
+      onSchedule: () => { if (commandsReady && !shuttingDown) schedulePoll() },
     })
     wakeRetained = () => { if (!shuttingDown) cadence.wake(['session_views']) }
     imessage.connect(live, () => { if (!shuttingDown) cadence.wake(['heartbeat']) })
@@ -339,7 +355,9 @@ export const serveExecutor = async (
       cadence.sessionChanged()
     }
     const changes = watchSessionChanges({ path: () => tools().codingBridge.changeMarker(), onChange: sessionChanged })
+    let existingEnabled = await existingSessionsEnabled(stateDir).catch(() => false)
     const existingRefresh = createNonOverlappingExecutorTask(async () => {
+      if (!existingEnabled) return
       if (await tools().codingBridge.refreshExisting().catch(() => false)) sessionChanged()
     })
     // Under the `installed` local-apps policy, a local app installed, removed or switched
@@ -354,7 +372,7 @@ export const serveExecutor = async (
         console.error('[nessie-executor] local apps were not refreshed:', error instanceof Error ? error.message : String(error))
       })
     }
-    const localAppsInterval = setInterval(refreshApps, LOCAL_MCP_REFRESH_INTERVAL_MS)
+    const localAppsInterval = setInterval(refreshApps, LOCAL_APPS_REFRESH_INTERVAL_MS)
     localAppsInterval.unref()
     // The owner's saves on this computer, applied where the daemon stands.
     const applySaved = createNonOverlappingExecutorTask(async () => {
@@ -381,6 +399,7 @@ export const serveExecutor = async (
       onChange: (path) => {
         if (shuttingDown) return
         if (path === existingSessionsPath(stateDir)) {
+          void existingSessionsEnabled(stateDir).then(value => { existingEnabled = value }, () => undefined)
           placement.stop()
           cadence.wake(['heartbeat'])
           return
@@ -394,10 +413,12 @@ export const serveExecutor = async (
     // Before the first poll: the journal's commands resume and the owner's stops hold.
     await commands.start()
     commandsReady = true
-    const commandInterval = setInterval(() => { void pollTick.run().catch(() => undefined) }, 250)
-    const existingInterval = setInterval(() => { void existingRefresh.run() }, EXISTING_STATUS_REFRESH_MS)
+    const existingInterval = setInterval(() => {
+      if (existingEnabled) void existingRefresh.run()
+    }, EXISTING_STATUS_REFRESH_MS)
     existingInterval.unref()
     cadence.wake(['heartbeat'])
+    schedulePoll()
     doorbell.start()
     // Anything saved between the start-up reads and the watch's first look.
     void applySaved.run().catch(() => undefined)
@@ -420,7 +441,7 @@ export const serveExecutor = async (
       // before global API cancellation and physical source owner release.
       await closeRetained()
       changes.stop()
-      clearInterval(commandInterval)
+      clearTimeout(pollTimer)
       clearInterval(existingInterval)
       clearInterval(localAppsInterval)
       executorApi.cancelPending()
