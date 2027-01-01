@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { canonicalExecutorJson } from '@nessie/executor-protocol'
+
 import { codingBridgeTools } from '../src/coding-session/bridge-tools.js'
 import { loadCodingSessionsConfig } from '../src/coding-session/config.js'
 import { createLazyLocalCodingBridge } from '../src/coding-session/lazy-local-bridge.js'
@@ -74,6 +76,9 @@ test('lazy local coding bridge answers probe, report, inventory and empty teardo
         assert.equal(report[0]?.available, true)
         assert.equal(report[0]?.catalogDigest, expectedCatalog.digest)
         assert.deepEqual(report[0]?.codingSessions, [])
+        // Must serialize cleanly with strict canonical JSON (no undefined keys).
+        assert.ok(canonicalExecutorJson(report).length > 0)
+        assert.ok(canonicalExecutorJson(page).length > 0)
       } finally {
         reporter.stop()
       }

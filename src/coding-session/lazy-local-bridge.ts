@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 
 import {
   EXECUTOR_CODING_SESSION_REPORT_MAXIMUM,
+  ExecutorCodingModelCatalogSchema,
   ExecutorCodingSessionSummarySchema,
   ExecutorSessionInventoryPageSchema,
   type ExecutorCodingModelCatalog,
@@ -15,6 +16,7 @@ import { ExistingSessions } from '../existing-session/manager.js'
 import { createExistingProjection } from '../existing-session/projection.js'
 import { buildExecutorMcpCatalog } from '../mcp-session-catalog.js'
 import type { ExecutorMcpProbeOutcome } from '../mcp-session-manager.js'
+import { rewriteCodingAnswer } from './bridge-server.js'
 import { codingBridgeTools } from './bridge-tools.js'
 import { hasIsolatedRoots, loadCodingSessionsConfig, type LoadedCodingSessionsConfig } from './config.js'
 import { createCodingModelCatalog } from './model-catalog.js'
@@ -26,6 +28,11 @@ import { deriveCodingStatus } from './status.js'
 import type { CodingSessionState } from './types.js'
 
 const CODING_BRIDGE_SERVER_VERSION = '1.0.0'
+
+/** Matches `callCodingBridgeTool`'s JSON-RPC boundary: rewrites host paths and drops `undefined` keys. */
+const toWireValue = (value: unknown, rewriter: CodingRootSet['rewriter']): unknown => (
+  JSON.parse(JSON.stringify(rewriteCodingAnswer(value, rewriter))) as unknown
+)
 
 type CachedState = {
   stamp: string
@@ -125,7 +132,11 @@ export const createLazyLocalCodingBridge = (
       if (!state) return undefined
       const managed = await reportCodingSessions(state.loaded.stateDir, state.rootSet.rewriter, false)
       const native = state.existing ? state.project(await state.existing.inventory()) : []
-      const combined = state.existing ? openFirst([...managed, ...native]) : managed
+      const combined = toWireValue(
+        state.existing ? openFirst([...managed, ...native]) : managed,
+        state.rootSet.rewriter,
+      )
+      if (!Array.isArray(combined)) return undefined
       return combined.flatMap((entry) => {
         const parsed = ExecutorCodingSessionSummarySchema.safeParse(entry)
         return parsed.success ? [parsed.data] : []
@@ -149,11 +160,12 @@ export const createLazyLocalCodingBridge = (
       const sessions = inventory.sessions.slice(offset, offset + 32)
       const end = offset + sessions.length >= inventory.sessions.length
       const complete = end && inventory.complete
-      const parsed = ExecutorSessionInventoryPageSchema.safeParse({
+      const page = toWireValue({
         sessions,
         inventory: { id: inventory.id, observedAt: inventory.observedAt, complete },
         nextCursor: end ? null : `${inventory.id}:${offset + sessions.length}`,
-      })
+      }, state.rootSet.rewriter)
+      const parsed = ExecutorSessionInventoryPageSchema.safeParse(page)
       return parsed.success ? parsed.data : undefined
     },
     modelCatalog: async () => {
@@ -161,7 +173,9 @@ export const createLazyLocalCodingBridge = (
       if (!state) return undefined
       if (reviewedDigest && state.loaded.digest !== reviewedDigest) return undefined
       if (state.loaded.config.roots.some((root) => root.isolationId)) return undefined
-      return await state.modelCatalog()
+      const raw = await state.modelCatalog()
+      const wire = toWireValue(raw, state.rootSet.rewriter)
+      return ExecutorCodingModelCatalogSchema.safeParse(wire).data
     },
     refreshExisting: async () => {
       const state = await loadState()
