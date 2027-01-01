@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,9 +31,19 @@ test('public source verification has no Prisma or private-package preflight', as
   assert.match(licence, /second anniversary/u)
 })
 
-test('Unix entry points retain executable Git modes after extraction on Windows', () => {
+test('Unix entry points retain executable Git modes after extraction on Windows', (t) => {
   const entries = ['guest/kernel/build.sh', 'guest/works.nessie.executor.guest',
     'menubar-macos/scripts/build-app.sh', 'menubar-macos/scripts/test-app.sh', 'vm/scripts/build-guest-initrd.sh']
+  if (!existsSync(join(root, '.git'))) {
+    if (process.platform === 'win32') {
+      t.skip('no .git directory in snapshot to verify POSIX executable index modes on Windows')
+      return
+    }
+    for (const path of entries) {
+      assert.ok((statSync(join(root, path)).mode & 0o111) !== 0, `${path} must retain executable permissions`)
+    }
+    return
+  }
   const modes = new Map(execFileSync('git', ['ls-files', '--stage', '--', ...entries],
     { cwd: root, encoding: 'utf8' }).trim().split('\n').map(line => {
     const [metadata, path] = line.split('\t')

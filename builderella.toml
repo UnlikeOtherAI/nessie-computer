@@ -64,7 +64,7 @@ description = "Full public workspace verification gate: build, lint, typecheck, 
 hosts = ["any"]
 requires = ["node>=24", "pnpm"]
 cpu = 2
-memory = "7GiB"
+memory = "10GiB"
 disk = "8GiB"
 timeout = "45m"
 caches = [
