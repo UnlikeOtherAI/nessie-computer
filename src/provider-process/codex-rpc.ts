@@ -5,17 +5,36 @@ import { createInterface } from 'node:readline'
 
 export class CodexOperationRejected extends Error {}
 
+const DEFAULT_IDLE_TIMEOUT_MS = 15_000
+
 /** Bounded native app-server transport shared by account probes and session control. */
 export class CodexRpc {
   private child: ChildProcessWithoutNullStreams | undefined
   private ready: Promise<void> | undefined
+  private idleTimer: NodeJS.Timeout | undefined
   private nextId = 0
   private pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
 
   constructor(
     private readonly program: string, private readonly env: NodeJS.ProcessEnv,
-    private readonly options: { prefix?: readonly string[]; timeoutMs?: number } = {},
+    private readonly options: { prefix?: readonly string[]; timeoutMs?: number; idleTimeoutMs?: number } = {},
   ) {}
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = undefined
+  }
+
+  private armIdleTimer(): void {
+    this.clearIdleTimer()
+    const idleMs = this.options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    if (idleMs <= 0 || !this.child || this.pending.size > 0) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined
+      if (this.pending.size === 0) this.close()
+    }, idleMs)
+    this.idleTimer.unref?.()
+  }
 
   private start(): Promise<void> {
     this.ready ??= (async () => {
@@ -46,6 +65,7 @@ export class CodexRpc {
         else pending.resolve(message.result)
       })
       const ended = (): void => {
+        this.clearIdleTimer()
         this.child = undefined
         this.ready = undefined
         for (const pending of this.pending.values()) {
@@ -82,11 +102,17 @@ export class CodexRpc {
   }
 
   async call(method: string, params: Record<string, unknown> | null): Promise<unknown> {
-    await this.start()
-    return this.request(method, params)
+    this.clearIdleTimer()
+    try {
+      await this.start()
+      return await this.request(method, params)
+    } finally {
+      this.armIdleTimer()
+    }
   }
 
   close(): void {
+    this.clearIdleTimer()
     // Only our metadata helper is owned here. No external provider process is signalled.
     this.child?.kill()
   }

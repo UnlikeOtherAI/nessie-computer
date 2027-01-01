@@ -72,10 +72,11 @@ runtime. The helper installs each launcher independently in Root-controlled
 
 ## Idle worker
 
-The broker and worker poll every three seconds. Between updates, they check
-for changes to the selected release and the worker's local inputs. A catalogue
-deadline, install retry, accepted transaction or changed input wakes the worker.
-Both processes repeat their full reconciliation after five minutes even when
+The broker wakes on mutating local control requests and checks every five seconds
+when idle for changes to the selected release and the worker's local inputs. A
+catalogue deadline, install retry, accepted transaction or changed input spawns
+`update-worker` on demand; once no work remains due, the worker exits rather
+than staying resident. Full reconciliation repeats after five minutes even when
 the selection appears unchanged. Each launch and replacement still verifies
 the protected image. An unchanged journal or admission record keeps its inode.
 

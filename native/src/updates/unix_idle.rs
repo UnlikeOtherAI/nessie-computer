@@ -58,6 +58,10 @@ impl<T: PartialEq> Poll<T> {
         self.0 = Some((inputs, Instant::now()));
         true
     }
+
+    pub(super) fn sync(&mut self, observed: io::Result<T>) {
+        self.0 = observed.ok().map(|inputs| (inputs, Instant::now()));
+    }
 }
 
 type WorkerInputs = (Stamp, [Option<Stamp>; 3]);
@@ -84,6 +88,10 @@ pub(super) fn worker_due(
     now: u64,
 ) -> UpdateResult<bool> {
     due(poll, store, selection(), now)
+}
+
+pub(super) fn sync_worker(poll: &mut Poll<WorkerInputs>, store: &Store) {
+    poll.sync(worker_inputs(store.root(), selection()));
 }
 
 fn due(

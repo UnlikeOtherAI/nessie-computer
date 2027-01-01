@@ -12,6 +12,22 @@ type McpCatalogSession = { client: Client; catalog?: SessionCatalog }
 const failure = (code: string, message: string): ExecutorMcpFailure => ({ code, message, success: false })
 const unavailable = (message: string): ExecutorMcpFailure => failure('EXECUTOR_MCP_UNAVAILABLE', message)
 
+export const buildExecutorMcpCatalog = (
+  server: string,
+  serverVersion: string | undefined,
+  tools: ExecutorMcpTool[],
+): SessionCatalog => {
+  const content: SessionCatalog['content'] = {
+    server,
+    ...(serverVersion === undefined ? {} : { serverVersion }),
+    tools,
+  }
+  return {
+    content,
+    digest: `sha256:${createHash('sha256').update(canonicalExecutorJson(content)).digest('hex')}`,
+  }
+}
+
 export const loadExecutorMcpCatalog = async (
     session: McpCatalogSession,
     server: string,
@@ -61,15 +77,7 @@ export const loadExecutorMcpCatalog = async (
       cursor = typeof page.nextCursor === 'string' && page.nextCursor ? page.nextCursor : undefined
     } while (cursor !== undefined)
     const serverVersion = session.client.getServerVersion()?.version
-    const content: SessionCatalog['content'] = {
-      server,
-      ...(serverVersion === undefined ? {} : { serverVersion }),
-      tools,
-    }
-    const catalog: SessionCatalog = {
-      content,
-      digest: `sha256:${createHash('sha256').update(canonicalExecutorJson(content)).digest('hex')}`,
-    }
+    const catalog = buildExecutorMcpCatalog(server, serverVersion, tools)
     session.catalog = catalog
     return catalog
   }

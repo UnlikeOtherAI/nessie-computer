@@ -67,7 +67,9 @@ const buildDaemonTools = (
     connection,
   })
   const localMcp = createLocalMcpReporter(servers, mcpSessions, {
-    codingSessions: codingBridge.report, codingModelCatalog: codingBridge.modelCatalog,
+    codingBridgeProbe: codingBridge.probe,
+    codingSessions: codingBridge.report,
+    codingModelCatalog: codingBridge.modelCatalog,
   })
   const relayScreens = createSessionViewRelay(codingBridge, ownerRequestsGate.understood, ownerRequestsGate.holdReports)
   void localMcp.refresh().catch(() => undefined)

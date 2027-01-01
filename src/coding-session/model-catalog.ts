@@ -200,13 +200,17 @@ const profileCatalog = async (agent: Agent, configured: CodingAgentConfig, env: 
   return rows.size > MAX_MODELS ? UNKNOWN : { status: 'listed' as const, models: [...rows.values()] }
 }
 
+const MODEL_CATALOG_CACHE_MS = 15 * 60_000
+
 /** Only the reviewed agents' native metadata, no prompts, credentials, repo settings or paid probes. */
 export const createCodingModelCatalog = (loaded: LoadedCodingSessionsConfig) => {
   let pending: Promise<ExecutorCodingModelCatalog> | undefined
   let recent: ExecutorCodingModelCatalog | undefined
   return (refresh = false): Promise<ExecutorCodingModelCatalog> => {
     if (pending) return pending
-    if (!refresh && recent && Date.now() - Date.parse(recent.checkedAt) < 60_000) return Promise.resolve(recent)
+    if (!refresh && recent && Date.now() - Date.parse(recent.checkedAt) < MODEL_CATALOG_CACHE_MS) {
+      return Promise.resolve(recent)
+    }
     const checkedAt = new Date().toISOString()
     if (loaded.config.roots.some(root => root.isolationId)) {
       return Promise.resolve({ configDigest: loaded.digest, checkedAt, providers: {} })

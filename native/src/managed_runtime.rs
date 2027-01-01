@@ -114,13 +114,16 @@ fn gated_child(
     release: &managed_release::Release,
     home: &Path,
     arguments: &[String],
+    runtime_flags: bool,
 ) -> Result<(i32, i32), NativeError> {
     let node = release.directory.join("nessie-executor-runtime");
     let bundle = release.directory.join("nessie-executor.cjs");
-    let mut values = vec![
-        CString::new(node.as_os_str().as_bytes()).map_err(|_| refused())?,
-        CString::new(bundle.as_os_str().as_bytes()).map_err(|_| refused())?,
-    ];
+    let mut values = vec![CString::new(node.as_os_str().as_bytes()).map_err(|_| refused())?];
+    if runtime_flags {
+        values.push(CString::new("--max-semi-space-size=2").map_err(|_| refused())?);
+        values.push(CString::new("--optimize-for-size").map_err(|_| refused())?);
+    }
+    values.push(CString::new(bundle.as_os_str().as_bytes()).map_err(|_| refused())?);
     for argument in arguments {
         values.push(CString::new(argument.as_bytes()).map_err(|_| refused())?);
     }
@@ -196,7 +199,7 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
     let journal = directory.join(format!("{stem}.json"));
     let listener = crate::managed_socket::bind(&directory, &socket_name)?;
     listener.set_nonblocking(true).map_err(|_| refused())?;
-    let (pid, gate) = gated_child(&release, &managed_runtime_context::home()?, arguments)?;
+    let (pid, gate) = gated_child(&release, &managed_runtime_context::home()?, arguments, true)?;
     let creation = (|| {
         let record = Record {
             protocol_version: 1,
@@ -315,6 +318,7 @@ mod tests {
             &release,
             directory.path(),
             &[marker.to_str().unwrap().to_owned()],
+            false,
         )
         .unwrap();
         assert!(!managed_runtime_context::birth(pid).unwrap().is_empty());
@@ -337,6 +341,7 @@ mod tests {
             &release,
             directory.path(),
             &[marker.to_str().unwrap().to_owned()],
+            false,
         )
         .unwrap();
         assert!(!marker.exists());

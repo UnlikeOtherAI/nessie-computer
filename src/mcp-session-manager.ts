@@ -42,9 +42,12 @@ const MCP_CALL_TIMEOUT_MS = EXECUTOR_MCP_CALL_TIMEOUT_MS
  */
 export const EXECUTOR_MCP_DAEMON_COMMAND_WORST_CASE_MS = MCP_SESSION_START_TIMEOUT_MS + MCP_CALL_TIMEOUT_MS
 // Sessions outlive single commands so a run's burst of tool calls reuses one
-// process. Ordinary local apps retire after a minute of quiet; the verified
-// coding bridge owns long-lived hosts and stays until normal daemon shutdown.
+// process. Ordinary local apps retire after a minute of quiet; a server that
+// was cold-started solely for a background probe retires right away so idle
+// computers do not keep probed processes running. The verified coding bridge
+// owns long-lived hosts and stays until normal daemon shutdown.
 const MCP_SESSION_IDLE_TIMEOUT_MS = 60_000
+const MCP_PROBE_ONLY_IDLE_TIMEOUT_MS = 250
 // A server that keeps failing to start is retried later and later (`mcp-start-backoff.ts`).
 // The control plane caps a terminal command result at 64 KiB
 // (executor-command-results.ts MAX_RESULT_BYTES). Images are out of the result
@@ -88,6 +91,8 @@ export type ExecutorMcpSessionManager = {
     guard?: ExecutorMcpCallGuard,
   ) => Promise<Record<string, unknown>>
   probe: (server: string) => Promise<ExecutorMcpProbeOutcome>
+  /** True when a session for `server` is live or starting. */
+  hasSession?: (server: string) => boolean
   /** The local apps whose last starts failed, and when each is tried again. */
   startFailures: () => LocalAppStartFailure[]
   stopAll: () => Promise<void>
@@ -108,6 +113,8 @@ type ActiveSession = {
   /** Aborts the probe's tools/list in flight, when one is. */
   probeInFlight?: AbortController
   queue: Promise<void>
+  /** True once a real command (not only a background probe) has used this session. */
+  usedByCommand: boolean
 }
 
 const withTimeout = async <T>(work: Promise<T>, timeoutMs: number): Promise<T> => {
@@ -192,9 +199,10 @@ export const createExecutorMcpSessionManager = (
   const armIdleTimer = (server: string, session: ActiveSession): void => {
     if (session.dead || session.pending > 0 || session.trustedCodingBridge) return
     clearTimeout(session.idleTimer)
+    const delayMs = session.usedByCommand ? idleTimeoutMs : Math.min(idleTimeoutMs, MCP_PROBE_ONLY_IDLE_TIMEOUT_MS)
     session.idleTimer = setTimeout(() => {
       void closeSession(server, session).catch(executorFaultHandler('local_mcp', 'session_close_failed'))
-    }, idleTimeoutMs)
+    }, delayMs)
   }
 
   const startSession = async (spec: ExecutorLocalMcpServer): Promise<ActiveSession | ExecutorMcpUnavailableReason> => {
@@ -244,6 +252,7 @@ export const createExecutorMcpSessionManager = (
         dead: false,
         pending: 0,
         queue: Promise.resolve(),
+        usedByCommand: false,
       }
       client.onclose = () => {
         // A crash is noticed here: the session is dropped, its in-flight call
@@ -349,6 +358,7 @@ export const createExecutorMcpSessionManager = (
       active.pending += 1
       const command = options.probe !== true
       if (command) {
+        active.usedByCommand = true
         active.commandsWaiting += 1
         active.probeInFlight?.abort()
       }
@@ -459,6 +469,10 @@ export const createExecutorMcpSessionManager = (
           : { serverVersion: outcome.content.serverVersion }),
         toolCount: outcome.content.tools.length,
       }
+    },
+    hasSession: (server) => {
+      const live = sessions.get(server)
+      return Boolean(live && !live.dead) || starting.has(server)
     },
     startFailures: () => backoff.snapshot(),
     stopAll: async () => {

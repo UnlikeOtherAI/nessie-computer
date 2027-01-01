@@ -3,7 +3,9 @@ use super::{channel::SOCKET, host::{self, Host}, unix_runtime};
 use nessie_executor_updater::{coordinator::{Coordinator, Installer}, network::Network, protocol::Request, storage::Store};
 use std::{fs, io::{BufRead, BufReader, Read, Write}, os::{fd::AsRawFd, unix::{fs::{FileTypeExt, MetadataExt, PermissionsExt},
     net::{UnixListener, UnixStream}, process::CommandExt}}, process::{Child, Command, Stdio},
-    sync::{atomic::{AtomicUsize, Ordering}, Arc}, time::{Duration, SystemTime, UNIX_EPOCH}};
+    sync::{atomic::{AtomicUsize, Ordering}, Arc, Condvar, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+
+type WorkerWake = Arc<(Mutex<bool>, Condvar)>;
 
 const ERROR: &str = "update.coordinator_unavailable";
 fn now() -> u64 {
@@ -22,7 +24,7 @@ fn spawn_worker() -> Result<Child, String> {
     unsafe { command.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
     command.spawn().map_err(|_| ERROR.into())
 }
-fn connection(stream: UnixStream) -> Result<(), String> {
+fn connection(stream: UnixStream, wake: &WorkerWake) -> Result<(), String> {
     let _ = super::unix_health::observe(&stream);
     #[cfg(target_os = "macos")]
     let _ = super::macos_applications::observe(&stream);
@@ -41,11 +43,19 @@ fn connection(stream: UnixStream) -> Result<(), String> {
             }
         }
         let request: Request = serde_json::from_slice(&bytes).map_err(|_| ERROR.to_owned())?;
+        let mutating = !matches!(request, Request::Status);
         let store = Store::new(host::root().map_err(str::to_owned)?);
         let network = Network::default();
         let installer = Host;
-        Coordinator { store: &store, network: &network, installer: &installer }.control(request, now())
-            .map(|value| serde_json::to_value(value).unwrap()).map_err(str::to_owned)
+        let outcome = Coordinator { store: &store, network: &network, installer: &installer }.control(request, now())
+            .map(|value| serde_json::to_value(value).unwrap()).map_err(str::to_owned);
+        if mutating && outcome.is_ok() {
+            if let Ok(mut pending) = wake.0.lock() {
+                *pending = true;
+                wake.1.notify_one();
+            }
+        }
+        outcome
     })();
     let response = response.unwrap_or_else(|code| serde_json::json!({"error":code}));
     let mut bytes = serde_json::to_vec(&response).map_err(|_| ERROR)?;
@@ -72,9 +82,11 @@ pub(super) fn run() -> Result<(), String> {
     fs::set_permissions(SOCKET, fs::Permissions::from_mode(0o666)).map_err(|_| ERROR)?;
     listener.set_nonblocking(true).map_err(|_| ERROR)?;
     let active = Arc::new(AtomicUsize::new(0));
+    let wake: WorkerWake = Arc::new((Mutex::new(false), Condvar::new()));
     // Signature/hash verification and worker startup can take seconds. They
     // must not stop the listener accepting bounded local control requests.
-    let supervisor = std::thread::spawn(supervise);
+    let supervisor_wake = Arc::clone(&wake);
+    let supervisor = std::thread::spawn(move || supervise(supervisor_wake));
     loop {
         if supervisor.is_finished() {
             return supervisor.join().unwrap_or_else(|_| Err(ERROR.into()));
@@ -89,7 +101,8 @@ pub(super) fn run() -> Result<(), String> {
             Ok((stream, _)) => {
                 active.fetch_add(1, Ordering::AcqRel);
                 let count = Arc::clone(&active);
-                std::thread::spawn(move || { let _ = connection(stream); count.fetch_sub(1, Ordering::AcqRel); });
+                let conn_wake = Arc::clone(&wake);
+                std::thread::spawn(move || { let _ = connection(stream, &conn_wake); count.fetch_sub(1, Ordering::AcqRel); });
             },
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 let mut fds = [libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
@@ -100,10 +113,23 @@ pub(super) fn run() -> Result<(), String> {
     }
 }
 
-fn supervise() -> Result<(), String> {
+fn supervise(wake: WorkerWake) -> Result<(), String> {
     let store = Store::new(host::root().map_err(str::to_owned)?);
+    if store.installation_enabled().unwrap_or(false) {
+        let started_at = now();
+        let _ = store.mutate_journal(|journal| {
+            if journal.check_failures == 0
+                && journal.last_check_attempt_at.saturating_add(60_000) <= started_at
+            {
+                journal.check_requested_at = Some(started_at);
+            }
+            Ok(())
+        });
+    }
     let mut worker: Option<Child> = None;
+    let mut last_worker_exit: Option<Instant> = None;
     let mut selection = super::unix_idle::Poll::default();
+    let mut worker_poll = super::unix_idle::Poll::default();
     loop {
         let check_image = store.journal().map_err(str::to_owned)?.pending.is_none()
             && selection.due(super::unix_idle::selection());
@@ -117,10 +143,33 @@ fn supervise() -> Result<(), String> {
                 return Err(error.to_string());
             }
         }
-        if worker.as_mut().is_none_or(|child| child.try_wait().ok().flatten().is_some()) {
-            worker = spawn_worker().ok();
+        if worker.as_mut().is_some_and(|child| child.try_wait().ok().flatten().is_some()) {
+            worker = None;
+            last_worker_exit = Some(Instant::now());
+            super::unix_idle::sync_worker(&mut worker_poll, &store);
         }
-        std::thread::sleep(Duration::from_secs(3));
+        let woken = wake.0.lock().map(|mut pending| std::mem::take(&mut *pending)).unwrap_or(false);
+        if worker.is_none() && store.installation_enabled().unwrap_or(false) {
+            let due = woken
+                || (last_worker_exit.is_none_or(|at| at.elapsed() >= Duration::from_secs(15))
+                    && super::unix_idle::worker_due(&mut worker_poll, &store, now()).unwrap_or(true));
+            if due {
+                worker = spawn_worker().ok();
+                if worker.is_some() {
+                    last_worker_exit = None;
+                } else {
+                    last_worker_exit = Some(Instant::now());
+                }
+            }
+        }
+        let wait_for = if worker.is_some() { Duration::from_secs(1) } else { Duration::from_secs(5) };
+        if let Ok(guard) = wake.0.lock() {
+            if !*guard {
+                let _ = wake.1.wait_timeout(guard, wait_for);
+            }
+        } else {
+            std::thread::sleep(wait_for);
+        }
     }
 }
 
@@ -129,15 +178,6 @@ pub(super) fn worker() -> Result<(), String> {
     let store = Store::new(host::root().map_err(str::to_owned)?);
     let _runner = store.runner().map_err(str::to_owned)?;
     if !store.installation_enabled().map_err(str::to_owned)? { return Ok(()); }
-    let started_at = now();
-    store.mutate_journal(|journal| {
-        if journal.check_failures == 0
-            && journal.last_check_attempt_at.saturating_add(60_000) <= started_at
-        {
-            journal.check_requested_at = Some(started_at);
-        }
-        Ok(())
-    }).map_err(str::to_owned)?;
     let network = Network::default();
     let installer = Host;
     let coordinator = Coordinator { store: &store, network: &network, installer: &installer };
@@ -145,8 +185,7 @@ pub(super) fn worker() -> Result<(), String> {
     loop {
         if !store.installation_enabled().map_err(str::to_owned)? { return Ok(()); }
         if !super::unix_idle::worker_due(&mut idle, &store, now()).map_err(str::to_owned)? {
-            std::thread::sleep(Duration::from_secs(3));
-            continue;
+            return Ok(());
         }
         match super::unix_legacy::bootstrap() {
             Ok(true) => {
@@ -156,19 +195,20 @@ pub(super) fn worker() -> Result<(), String> {
                 }).map_err(str::to_owned)?;
             },
             result => {
-                idle = super::unix_idle::Poll::default();
                 let code = result.err().unwrap_or("update.bootstrap_required");
                 store.mutate_journal(|journal| { journal.check_code = Some(code.into()); Ok(()) }).map_err(str::to_owned)?;
-                std::thread::sleep(Duration::from_secs(3));
-                continue;
+                return Ok(());
             },
         }
         coordinator.tick(now()).map_err(str::to_owned)?;
-        if store.journal().map_err(str::to_owned)?.pending.is_none()
+        let pending = store.journal().map_err(str::to_owned)?.pending.is_some();
+        if !pending
             && installer.installed().map_err(str::to_owned)?.source_commit != env!("NESSIE_EXECUTOR_SOURCE_COMMIT")
             && std::env::current_exe().ok().as_deref() != unix_runtime::worker_image().ok().as_deref() {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_secs(3));
+        if pending {
+            std::thread::sleep(Duration::from_secs(3));
+        }
     }
 }

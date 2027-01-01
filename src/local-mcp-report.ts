@@ -12,7 +12,7 @@ import {
 import { reportExecutorFault } from './error-reporting.js'
 import { describeKelpie } from './kelpie-detect.js'
 import type { ExecutorLocalMcpServer } from './mcp-servers.js'
-import type { ExecutorMcpSessionManager } from './mcp-session-manager.js'
+import type { ExecutorMcpProbeOutcome, ExecutorMcpSessionManager } from './mcp-session-manager.js'
 
 /**
  * What the daemon last observed about each MCP server its policy names.
@@ -38,6 +38,7 @@ export type LocalMcpReporter = {
 export type CodingSessionsReport = () => Promise<ExecutorCodingSessionSummary[] | undefined>
 
 type DescribeKelpie = typeof describeKelpie
+type CodingBridgeProbe = () => Promise<ExecutorMcpProbeOutcome | undefined>
 type CodingModelReport = () => Promise<ExecutorCodingModelCatalog | undefined>
 
 /** How long an ordinary local MCP server's clean probe is reused on background ticks without respawning it. */
@@ -49,11 +50,14 @@ const statusForServer = async (
   codingSessions: CodingSessionsReport | undefined,
   describe: DescribeKelpie,
   codingModelCatalog: CodingModelReport | undefined,
+  codingBridgeProbe: CodingBridgeProbe | undefined,
   cached?: ExecutorLocalMcpStatus,
 ): Promise<ExecutorLocalMcpStatus> => {
   if (cached) return cached
   const observedAt = new Date().toISOString()
-  const probe = await sessions.probe(spec.name)
+  const probe = (spec.name === EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME
+    ? await codingBridgeProbe?.().catch(() => undefined)
+    : undefined) ?? await sessions.probe(spec.name)
   if (!probe.available) {
     return { available: false, observedAt, reason: probe.reason, server: spec.name }
   }
@@ -101,6 +105,7 @@ export const createLocalMcpReporter = (
   servers: readonly ExecutorLocalMcpServer[],
   sessions: ExecutorMcpSessionManager,
   options: {
+    codingBridgeProbe?: CodingBridgeProbe
     codingSessions?: CodingSessionsReport
     codingModelCatalog?: CodingModelReport
     describe?: DescribeKelpie
@@ -134,7 +139,8 @@ export const createLocalMcpReporter = (
       servers.map(async spec => {
         const cached = cachedOrdinary(spec.name, reuseAvailable)
         const status = await statusForServer(
-          spec, sessions, options.codingSessions, describe, options.codingModelCatalog, cached,
+          spec, sessions, options.codingSessions, describe, options.codingModelCatalog,
+          options.codingBridgeProbe, cached,
         )
         if (!cached) {
           if (status.available) cachedAvailable.set(spec.name, { status, at: now() })
