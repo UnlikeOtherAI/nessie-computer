@@ -271,6 +271,14 @@ runtime left outside its group. On dictator, after 1.0.25 was installed, the
 lease the daemon never released, which kept ten journals, and the swap to the
 corrected runtime could not clear.
 
+## Package checks
+
+Run `node --test packaging/cli/mac-managed-release.test.mjs packaging/macos/managed-release.test.mjs`
+with Node 24. On every host, the CLI tests change each of the four files covered
+by the manifest in turn and check that staging stops before writing a payload.
+Run the package assembly tests on macOS or Linux to exercise the relative
+symlink and Unix permissions. Windows reports those tests as skipped.
+
 ## Recovering a stuck helper
 
 On 8 November the Mac's helper had run since 6 November with maintenance state
