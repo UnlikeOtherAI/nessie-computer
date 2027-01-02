@@ -42,6 +42,24 @@ test('the transcript preserves long content and recovers the sequence after a to
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
+test('reopening a transcript keeps the intact prefix and appends at the recovered byte offset', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nessie-transcript-'))
+  try {
+    const file = join(dir, 'transcript-v2.jsonl')
+    await appendFile(file, '{"seq":1,"unfinished":')
+    for (const text of ['první 🐈', 'druhý', 'třetí']) {
+      const writer = await openTranscript(dir, () => undefined, error => assert.fail(String(error)))
+      writer.append([{ kind: 'message', role: 'assistant', text }])
+      await writer.close()
+      if (text === 'druhý') await appendFile(file, '{"seq":3,')
+    }
+    const page = await readTranscript(dir, { seq: 0, offset: 0 })
+    assert.deepEqual(page?.events.map(({ seq, entry }) => [seq, 'text' in entry && entry.text]),
+      [[1, 'první 🐈'], [2, 'druhý'], [3, 'třetí']])
+    assert.equal(page?.more, false)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
 test('a partial provider message can publish a complete line without exposing a split known secret', () => {
   const projector = createProjector(createPathRewriter([], 'linux'))
   projector.redactSecrets(['abcde\nfghij'])
