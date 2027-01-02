@@ -454,7 +454,9 @@ release acceptance work.
 
 ## Windows source verification context
 
-Build the Debug helper with `cargo build --manifest-path native/Cargo.toml`.
+The Builderella `verify` recipe builds the Debug helper on Windows before
+running the public checks. For a manual run on Windows, first build the helper
+with `cargo build --locked --manifest-path native/Cargo.toml`.
 The Windows source runner places Node beside that helper for real DACL, Job Object
 and ConPTY checks. Release Job/terminal helpers require an installed signed factory;
 the source terminal driver selects only Debug, and source tests do not claim
