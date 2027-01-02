@@ -3,7 +3,12 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { nativeCiInputs } from './native-ci-inputs.mjs'
 
-const empty = { helper: false, linux_helper: false, updater: false, windows: false, vm: false, guest: false, macos_app: false, macos_tests: false }
+const empty = { helper: false, linux_helper: false, windows_helper: false, updater: false, windows: false, vm: false, guest: false, macos_app: false, macos_tests: false }
+
+test('a WiX-only edit runs the Windows helper admission test and Windows package checks', () => {
+  assert.deepEqual(nativeCiInputs(['packaging/windows/nessie-executor.wxs'], () => null, () => null),
+    { ...empty, windows_helper: true, windows: true })
+})
 
 test('a Linux package publisher rotation verifies only the Linux native trust consumer', () => {
   assert.deepEqual(nativeCiInputs(['packaging/linux/keys/unlikeotherai-executor.gpg'], () => null, () => null),

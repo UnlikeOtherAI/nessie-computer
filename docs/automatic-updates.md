@@ -184,8 +184,13 @@ the existing UnlikeOtherAI Azure Artifact Signing certificate profile and
 publisher. Builds run on Maxis; the lightweight signing step can reuse the
 existing Azure CLI identity on Minis. No private certificate key is copied.
 Unattended GitHub signing would need repository-specific federation configured
-separately; it is not a prerequisite for signing on Minis. Preserve the UpgradeCode,
-service account, state ACLs and publisher. macOS coordinates its signed app and
+separately; it is not a prerequisite for signing on Minis. The helper checks the
+MSI product name `Nessie Computer`. The installation folder still uses
+`Nessie Executor`. Preserve the UpgradeCode, service account, state ACLs and
+publisher. A helper that expects the old product name needs a signed installer
+upgrade before it can accept current packages through automatic updates.
+
+macOS coordinates its signed app and
 immutable protected runtime through an approved native installation helper;
 updating only the menu app leaves the runtime stale. Linux uses the signed
 APT/RPM package transaction. Homebrew installations retain Homebrew ownership.

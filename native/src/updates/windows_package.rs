@@ -30,14 +30,21 @@ pub fn verify_publishers(manifest: &Manifest, directory: &Path) -> UpdateResult<
     let _pin = release::pin_protected(&package, false).map_err(|_| "update.invalid_package")?;
     decide_release_signature(PIN, collect_signature_facts(&package))
         .map_err(|_| "update.wrong_publisher")?;
+    verify_properties(&manifest.version, |name| msi_property(&package, name))
+}
+
+fn verify_properties(
+    version: &str,
+    mut read: impl FnMut(&str) -> UpdateResult<String>,
+) -> UpdateResult<()> {
     for (property, expected) in [
-        ("ProductName", "Nessie Executor"),
+        ("ProductName", "Nessie Computer"),
         ("UpgradeCode", "{9A1C6D2E-4F3B-4A7D-9C1E-2B8F5D6A4E10}"),
-        ("ProductVersion", manifest.version.as_str()),
+        ("ProductVersion", version),
         ("NessieManagedRuntimeGuardVersion", "2"),
         ("NessieAutomaticUpdateProtocol", "1"),
     ] {
-        if msi_property(&package, property)? != expected {
+        if read(property)? != expected {
             return Err("update.invalid_package");
         }
     }
@@ -176,4 +183,57 @@ pub fn replace_when_clear(
         .set_target(Some(release.digest))
         .map_err(|_| "update.state_unavailable")?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_properties;
+
+    #[test]
+    fn accepts_the_authored_computer_msi_and_rejects_each_wrong_property() {
+        let wxs = include_str!("../../../packaging/windows/nessie-executor.wxs");
+        let package = wxs
+            .split_once("<Package")
+            .unwrap()
+            .1
+            .split_once('>')
+            .unwrap()
+            .0;
+        let attribute = |key: &str| {
+            let prefix = format!(r#"{key}=""#);
+            package
+                .split_once(prefix.as_str())
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0
+        };
+        let code = format!("{{{}}}", attribute("UpgradeCode").to_ascii_uppercase());
+        let properties = [
+            ("ProductName", attribute("Name")),
+            ("UpgradeCode", code.as_str()),
+            ("ProductVersion", "1.2.3"),
+            ("NessieManagedRuntimeGuardVersion", "2"),
+            ("NessieAutomaticUpdateProtocol", "1"),
+        ];
+        let check = |invalid: Option<&str>| {
+            verify_properties("1.2.3", |key| {
+                if Some(key) == invalid {
+                    let wrong = if key == "ProductName" {
+                        "Nessie Executor"
+                    } else {
+                        "0"
+                    };
+                    return Ok(wrong.to_owned());
+                }
+                let (_, value) = properties.iter().find(|(name, _)| *name == key).unwrap();
+                Ok(value.to_string())
+            })
+        };
+        assert_eq!(check(None), Ok(()));
+        for (key, _) in properties {
+            assert_eq!(check(Some(key)), Err("update.invalid_package"), "{key}");
+        }
+    }
 }
