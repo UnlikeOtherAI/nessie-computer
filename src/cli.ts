@@ -8,61 +8,21 @@
 import { dirname } from 'node:path'
 import { setExistingSessionsEnabled } from './existing-session/settings.js'
 
-import { claimExecutor, heartbeatExecutor } from './daemon.js'
 import { setOwnerPaused } from './owner-pause.js'
 import { answerProgramRequest, printProgramRequests } from './program-request-cli.js'
 import { ProgramRequestError } from './program-requests.js'
-import { runSessionsCommand } from './session-cli.js'
 import { ExecutorApiError } from './api-client.js'
 import { localCommandPolicyOf, type LocalCommandPolicy } from './command-policy.js'
-import { serveExecutor } from './daemon-server.js'
-import { stampDaemonLog } from './daemon-log-time.js'
-import { describeTeam } from './cli-describe.js'
 import { teamPaused } from './cli-teams.js'
-import { isUserCommand, runUserCli } from './cli-user.js'
-import { offerUpdateAtLaunch, runUpdateCli } from './updates/cli.js'
-import { runMacServiceCli } from './service-macos.js'
-import { runServiceRestartCli } from './service-restart-cli.js'
-import { runPairingCodeCli } from './pairing-code-cli.js'
-import { runLocalSettingsCli } from './local-settings-cli.js'
-import { runTeamNamesCli } from './team-names-cli.js'
-import { serveDeepTestSourceAdapter } from './deeptest-source-adapter.js'
-import { serveDeepTestExecutionAdapter } from './deeptest-execution-adapter.js'
-import { serveDeepTestInferenceAdapter } from './deeptest-inference-adapter.js'
-import { loadDeepTestInferenceGrant, publishDeepTestInferenceGrant, revokeDeepTestInferenceGrant,
-  type DeepTestInferenceEngine } from './deeptest-inference-grant.js'
-import { serveBrowserCookieImportNativeHost } from './browser-cookie-import-native-host.js'
-import { connectExecutorLocalInference } from './local-inference-runtime.js'
-import { connectTeam } from './cli-connect-team.js'
-import { runLocalInferenceCli } from './local-inference-cli.js'
+import type { DeepTestInferenceEngine } from './deeptest-inference-grant.js'
 import { readConfigurationInput, type ExecutorConfigurationInput } from './configuration-input.js'
-import { serveDirectLocalInference } from './direct-local-inference-runtime.js'
-import {
-  configureExecutorBrowserSandbox,
-  configureExecutorCodexSandbox,
-  configureExecutorLocalPolicy,
-  pairExecutor,
-} from './pair.js'
 import { assertPackagedExecutorRuntime } from './runtime-integrity.js'
-import {
-  disableExecutorService,
-  enableExecutorService,
-  executorServiceStatus,
-} from './service-linux.js'
 import { workspaceFoldersFromInput, type ExecutorWorkspaceFolder } from './workspace-folder-arguments.js'
 import { parseCommand, parseSessionsCommand, UnknownCommandError, type ParsedCommand } from './cli-arguments.js'
 import { requestedMcpServers } from './mcp-server-changes.js'
-import { runSyncCli } from './folder-sync/sync-cli.js'
-import { createFolderSyncTransport } from './folder-sync/transport.js'
 import { defaultPairingDirectory } from './pairing-code-directory.js'
 import {
-  loadExecutorDeepTestSourceGrant,
-  loadExecutorDeepTestExecutionGrant,
   loadExecutorState,
-  loadExecutorStatesFromRoot,
-  publishExecutorDeepTestSourceGrant,
-  publishExecutorDeepTestExecutionGrant,
-  revokeExecutorDeepTestExecutionGrant,
   type ExecutorLocalState,
 } from './state-store.js'
 
@@ -170,32 +130,47 @@ export const run = async (args: string[]): Promise<void> => {
   // The apps' Now working verbs (`session-cli.ts`); `nessie-computer sessions` without a state folder is a person's.
   const sessions = args.includes('--state-dir') ? parseSessionsCommand(args) : undefined
   if (sessions) {
+    const { runSessionsCommand } = await import('./session-cli.js')
     process.exitCode = await runSessionsCommand(sessions, (text) => { process.stdout.write(text) })
     return
   }
-  if (isUserCommand(args)) {
-    offerUpdateAtLaunch(args)
-    process.exitCode = await runUserCli(args)
-    return
+  const first = args[0]
+  const maybeOfferUpdate = async () => {
+    if (process.stdin.isTTY && process.stderr.isTTY && !args.includes('--json')) {
+      (await import('./updates/cli.js')).offerUpdateAtLaunch(args)
+    }
   }
-  if (await (await import('./chatgpt-service-attestation.js')).runChatgptServiceAttestation(args)) return
-  if (await (await import('./personal-chatgpt-cli.js')).runPersonalChatgptCli(args)) return
-  if (await (await import('./chatgpt-credential-runtime.js')).runChatgptCredentialRuntime(args)) return
-  if (await runUpdateCli(args)) return
-  offerUpdateAtLaunch(args)
-  if (await runMacServiceCli(args)) return
-  if (await runServiceRestartCli(args)) return
-  if (await runLocalInferenceCli(args)) return
-  if (await runPairingCodeCli(args)) return
-  if (await (await import('./t3-session/source/management-cli.js')).runRetainedManagementCli(args)) return
-  if (await runLocalSettingsCli(args)) return
-  if (await runTeamNamesCli(args)) return
+  if (first !== 'serve' && first !== 'describe') {
+    const { isUserCommand, runUserCli } = await import('./cli-user.js')
+    if (isUserCommand(args)) {
+      await maybeOfferUpdate()
+      process.exitCode = await runUserCli(args)
+      return
+    }
+    if (await (await import('./chatgpt-service-attestation.js')).runChatgptServiceAttestation(args)) return
+    if (await (await import('./personal-chatgpt-cli.js')).runPersonalChatgptCli(args)) return
+    if (await (await import('./chatgpt-credential-runtime.js')).runChatgptCredentialRuntime(args)) return
+    if (first === 'updates' && await (await import('./updates/cli.js')).runUpdateCli(args)) return
+    await maybeOfferUpdate()
+    if (process.platform === 'darwin' && ['enable', 'disable', 'status'].includes(first ?? '')
+      && await (await import('./service-macos.js')).runMacServiceCli(args)) return
+    if (first === 'autorestart' && await (await import('./service-restart-cli.js')).runServiceRestartCli(args)) return
+    if (await (await import('./local-inference-cli.js')).runLocalInferenceCli(args)) return
+    if (await (await import('./pairing-code-cli.js')).runPairingCodeCli(args)) return
+    if (await (await import('./t3-session/source/management-cli.js')).runRetainedManagementCli(args)) return
+    if (['teams', 'permissions', 'daemon'].includes(first ?? '')
+      && await (await import('./local-settings-cli.js')).runLocalSettingsCli(args)) return
+    if (first === 'team-names' && await (await import('./team-names-cli.js')).runTeamNamesCli(args)) return
+  } else {
+    await maybeOfferUpdate()
+  }
   let command: ParsedCommand
   try {
     command = parseCommand(args)
   } catch (error) {
     if (!(error instanceof UnknownCommandError)) throw error
     // No command by that name: the commands people type say so, with a pointer to help.
+    const { runUserCli } = await import('./cli-user.js')
     process.exitCode = await runUserCli(args)
     return
   }
@@ -206,6 +181,7 @@ export const run = async (args: string[]): Promise<void> => {
         challenge: command.challenge ?? await readPairingChallenge(),
         workspaceFolders: command.workspaceFolders!,
       }
+    const { pairExecutor } = await import('./pair.js')
     const paired = await pairExecutor({
       ...command,
       ...input,
@@ -216,18 +192,25 @@ export const run = async (args: string[]): Promise<void> => {
     return
   }
   if (command.kind === 'enable') {
+    const { enableExecutorService } = await import('./service-linux.js')
     await enableExecutorService(command)
     return
   }
   if (command.kind === 'disable') {
+    const { disableExecutorService } = await import('./service-linux.js')
     await disableExecutorService(command)
     return
   }
   if (command.kind === 'status') {
+    const { executorServiceStatus } = await import('./service-linux.js')
     await executorServiceStatus(command)
     return
   }
   if (command.kind === 'native-browser-cookie-import') {
+    const [{ serveBrowserCookieImportNativeHost }, { loadExecutorStatesFromRoot }] = await Promise.all([
+      import('./browser-cookie-import-native-host.js'),
+      import('./state-store.js'),
+    ])
     await serveBrowserCookieImportNativeHost({
       callerOrigin: command.callerOrigin,
       expectedExtensionOrigin: command.expectedExtensionOrigin,
@@ -237,20 +220,27 @@ export const run = async (args: string[]): Promise<void> => {
     return
   }
   if (command.kind === 'publish-deeptest-source-grant') {
+    const { publishExecutorDeepTestSourceGrant } = await import('./state-store.js')
     const grantPath = await publishExecutorDeepTestSourceGrant(command.stateDir)
     process.stdout.write(`${grantPath}\n`)
     return
   }
   if (command.kind === 'publish-deeptest-execution-grant') {
+    const { publishExecutorDeepTestExecutionGrant } = await import('./state-store.js')
     process.stdout.write(`${await publishExecutorDeepTestExecutionGrant(command.stateDir, { activeTesting: true })}\n`)
     return
   }
   if (command.kind === 'revoke-deeptest-execution-grant') {
+    const { revokeExecutorDeepTestExecutionGrant } = await import('./state-store.js')
     await revokeExecutorDeepTestExecutionGrant(command.stateDir)
     return
   }
   if (command.kind === 'deeptest-source') {
     await assertPackagedExecutorRuntime()
+    const [{ loadExecutorDeepTestSourceGrant }, { serveDeepTestSourceAdapter }] = await Promise.all([
+      import('./state-store.js'),
+      import('./deeptest-source-adapter.js'),
+    ])
     const grant = await loadExecutorDeepTestSourceGrant(command.sourceGrantFile)
     await serveDeepTestSourceAdapter(
       grant,
@@ -261,16 +251,22 @@ export const run = async (args: string[]): Promise<void> => {
     return
   }
   if (command.kind === 'publish-deeptest-inference-grant') {
+    const { publishDeepTestInferenceGrant } = await import('./deeptest-inference-grant.js')
     process.stdout.write(`${await publishDeepTestInferenceGrant(command.stateDir, command.engines as DeepTestInferenceEngine[], true,
       { ollamaContextLength: command.ollamaContextLength })}\n`)
     return
   }
   if (command.kind === 'revoke-deeptest-inference-grant') {
+    const { revokeDeepTestInferenceGrant } = await import('./deeptest-inference-grant.js')
     await revokeDeepTestInferenceGrant(command.stateDir)
     return
   }
   if (command.kind === 'deeptest-inference') {
     await assertPackagedExecutorRuntime()
+    const [{ loadDeepTestInferenceGrant }, { serveDeepTestInferenceAdapter }] = await Promise.all([
+      import('./deeptest-inference-grant.js'),
+      import('./deeptest-inference-adapter.js'),
+    ])
     const grant = await loadDeepTestInferenceGrant(command.inferenceGrantFile)
     await serveDeepTestInferenceAdapter(dirname(command.inferenceGrantFile), grant, process.stdin, process.stdout,
       () => loadDeepTestInferenceGrant(command.inferenceGrantFile))
@@ -278,6 +274,10 @@ export const run = async (args: string[]): Promise<void> => {
   }
   if (command.kind === 'deeptest-execution') {
     await assertPackagedExecutorRuntime()
+    const [{ loadExecutorDeepTestExecutionGrant }, { serveDeepTestExecutionAdapter }] = await Promise.all([
+      import('./state-store.js'),
+      import('./deeptest-execution-adapter.js'),
+    ])
     const grant = await loadExecutorDeepTestExecutionGrant(command.executionGrantFile)
     await serveDeepTestExecutionAdapter(
       dirname(command.executionGrantFile),
@@ -290,10 +290,15 @@ export const run = async (args: string[]): Promise<void> => {
   }
   if (command.kind === 'serve-direct-local-inference') {
     await assertPackagedExecutorRuntime()
+    const { serveDirectLocalInference } = await import('./direct-local-inference-runtime.js')
     await serveDirectLocalInference()
     return
   }
   if (command.kind === 'sync') {
+    const [{ runSyncCli }, { createFolderSyncTransport }] = await Promise.all([
+      import('./folder-sync/sync-cli.js'),
+      import('./folder-sync/transport.js'),
+    ])
     const stateDir = command.stateDir ?? await defaultPairingDirectory(command.executorId)
     process.exitCode = await runSyncCli(command, {
       stdin: process.stdin, stdout: process.stdout, stateDir, state: await loadExecutorState(stateDir),
@@ -316,6 +321,7 @@ export const run = async (args: string[]): Promise<void> => {
   }
   const state = await loadExecutorState(command.stateDir)
   if (command.kind === 'configure') {
+    const { configureExecutorLocalPolicy } = await import('./pair.js')
     const input: Partial<ExecutorConfigurationInput> = command.configurationInputFromStandardInput
       ? await readConfigurationInput()
       : {
@@ -350,6 +356,7 @@ export const run = async (args: string[]): Promise<void> => {
     return
   }
   if (command.kind === 'configure-browser') {
+    const { configureExecutorBrowserSandbox } = await import('./pair.js')
     const updated = await configureExecutorBrowserSandbox(command.stateDir, state, command)
     process.stdout.write(
       `Browser sandbox proposal saved as revision ${updated.descriptor.revision}. `
@@ -358,6 +365,7 @@ export const run = async (args: string[]): Promise<void> => {
     return
   }
   if (command.kind === 'configure-codex') {
+    const { configureExecutorCodexSandbox } = await import('./pair.js')
     const updated = await configureExecutorCodexSandbox(command.stateDir, state, command)
     process.stdout.write(
       `Codex session policy saved as revision ${updated.descriptor.revision}. Run connect (or restart serve), then have a person review it in Nessie.\n`,
@@ -365,10 +373,20 @@ export const run = async (args: string[]): Promise<void> => {
     return
   }
   if (command.kind === 'describe') {
+    const { describeTeam } = await import('./cli-describe.js')
     process.stdout.write(`${JSON.stringify(await describeTeam(command.stateDir, state), undefined, 2)}\n`)
     return
   }
   if (command.kind === 'connect') {
+    const [
+      { connectTeam },
+      { claimExecutor, heartbeatExecutor },
+      { connectExecutorLocalInference },
+    ] = await Promise.all([
+      import('./cli-connect-team.js'),
+      import('./daemon.js'),
+      import('./local-inference-runtime.js'),
+    ])
     await connectTeam(command.stateDir, state, {
       claim: claimExecutor,
       // A paused team connects paused: Nessie hears it before it could route anything here.
@@ -383,6 +401,7 @@ export const run = async (args: string[]): Promise<void> => {
     return
   }
   if (command.kind === 'heartbeat') {
+    const { heartbeatExecutor } = await import('./daemon.js')
     await heartbeatExecutor(state, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       await ownerPauseReport(command.stateDir))
     process.stdout.write('Nessie heard from this computer.\n')
@@ -391,6 +410,10 @@ export const run = async (args: string[]): Promise<void> => {
   // A packaged daemon proves its release integrity before it serves anything;
   // outside a package this is a no-op (see runtime-integrity.ts).
   await assertPackagedExecutorRuntime()
+  const [{ stampDaemonLog }, { serveExecutor }] = await Promise.all([
+    import('./daemon-log-time.js'),
+    import('./daemon-server.js'),
+  ])
   stampDaemonLog()
   await serveExecutor(command.stateDir, state, {
     ...(command.parentLivenessFromStandardInput ? { parentLiveness: process.stdin } : {}),

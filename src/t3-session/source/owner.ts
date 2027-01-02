@@ -1,5 +1,3 @@
-import * as Schema from 'effect/Schema'
-import { SourceContracts } from '@nessie/t3-session-source/engine'
 import { loadExecutorState } from '../../state-store.js'
 import type { AdmittedT3SourcePort, ProvenT3Source, T3SourceManifest } from '../import/manifest.js'
 import { checkT3SourceLayout } from './layout-check.js'
@@ -93,6 +91,10 @@ export function registerMachineT3Sources(stateDirectory: string, executorId: str
           && description.sidecarIdentities.every(value => typeof value === 'string')
           && description.legacyCopyProvenance === 'not_attested_by_original_source',
         't3_source_native_protocol_invalid')
+        const [Schema, { SourceContracts }] = await Promise.all([
+          import('effect/Schema'),
+          import('@nessie/t3-session-source/engine'),
+        ])
         const source = Object.freeze({ ...raw,
           environmentId: Schema.decodeUnknownSync(SourceContracts.EnvironmentId)(raw.environmentId) })
         const binding: LivePhysicalT3Binding = Object.freeze({ source, executorId,

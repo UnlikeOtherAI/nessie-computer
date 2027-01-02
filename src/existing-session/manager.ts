@@ -112,8 +112,10 @@ export class ExistingSessions {
    * every `minimumMs`, without their history: true when a thread's status or
    * what it waits on changed, so the daemon reports at once.
    */
-  async refreshStatuses(minimumMs = 5_000): Promise<boolean> {
-    if (this.rows.length === 0 || Date.now() - this.statusesAt < minimumMs) return false
+  async refreshStatuses(minimumMs?: number): Promise<boolean> {
+    const activeCodex = this.rows.some((row) => row.provider === 'codex' && (row.status === 'working' || row.pending))
+    const cadenceMs = minimumMs ?? (activeCodex ? 5_000 : 60_000)
+    if (this.rows.length === 0 || Date.now() - this.statusesAt < cadenceMs) return false
     if (!await existingAuthorityIsLive(this.stateDir) || !await this.enabled()) return false
     const codex = (await this.connect()).codex
     if (!codex?.statuses) return false

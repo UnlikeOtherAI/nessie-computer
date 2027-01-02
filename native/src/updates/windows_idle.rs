@@ -62,6 +62,10 @@ impl<T: PartialEq> Poll<T> {
         self.0 = Some((inputs, Instant::now()));
         true
     }
+
+    pub(in crate::updates) fn sync(&mut self, observed: io::Result<T>) {
+        self.0 = observed.ok().map(|inputs| (inputs, Instant::now()));
+    }
 }
 
 pub(in crate::updates) type WorkerInputs = ([Option<Stamp>; 2], [Option<Stamp>; 4]);
@@ -94,6 +98,11 @@ pub(in crate::updates) fn worker_due(
 ) -> UpdateResult<bool> {
     let observed = install_root().and_then(|installed| worker_inputs(store.root(), &installed));
     due(poll, store, observed, now)
+}
+
+pub(in crate::updates) fn sync_worker(poll: &mut Poll<WorkerInputs>, store: &Store) {
+    let observed = install_root().and_then(|installed| worker_inputs(store.root(), &installed));
+    poll.sync(observed);
 }
 
 fn due(

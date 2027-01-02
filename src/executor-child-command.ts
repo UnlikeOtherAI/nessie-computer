@@ -4,6 +4,9 @@ export type ExecutorChildRuntime = {
   execPath: string; execArgv: readonly string[]; entry: string; packaged: boolean
 }
 
+/** Fixed V8 memory flags passed by the native managed-runtime launcher (never loader flags). */
+const MANAGED_RUNTIME_NODE_FLAGS = new Set(['--max-semi-space-size=2', '--optimize-for-size'])
+
 /** Every eligible compiled child joins its fixed native creation path. */
 export const executorChildCommand = (
   runtime: ExecutorChildRuntime, arguments_: readonly string[], platform: NodeJS.Platform = process.platform,
@@ -16,7 +19,8 @@ export const executorChildCommand = (
       || platform === 'win32' && basename(runtime.execPath) === 'nessie-executor-runtime.exe'
     if (managed) {
       const executable = platform === 'win32' ? 'nessie-executor-runtime.exe' : 'nessie-executor-runtime'
-      if (runtime.execArgv.length !== 0 || resolve(runtime.entry) !== join(directory, 'nessie-executor.cjs')
+      if (runtime.execArgv.some((arg) => !MANAGED_RUNTIME_NODE_FLAGS.has(arg))
+        || resolve(runtime.entry) !== join(directory, 'nessie-executor.cjs')
         || resolve(runtime.execPath) !== join(directory, executable)) {
         throw new Error('A managed child process must use its fixed release without Node loader arguments.')
       }

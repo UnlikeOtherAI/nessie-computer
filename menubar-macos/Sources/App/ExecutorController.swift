@@ -25,6 +25,8 @@ final class ExecutorController: ObservableObject {
     private var daemon: SupervisedDaemon?
     private var refreshPending = false
     private var refreshTimer: Timer?
+    private var lastDescribeFingerprint: ExecutorStateFingerprint?
+    private var lastUnavailableDescribeAt: Date?
     private var startAfterRefresh = false
     /// A daemon that stopped, or a start that failed, is tried again when
     /// `restarts` is due, if `AutoRestart` is on.
@@ -85,11 +87,29 @@ final class ExecutorController: ObservableObject {
     func start() {
         pairing.restore()
         refresh(startWhenPaired: true)
-        // The daemon's own lease and a child that exited on its own are both
-        // facts this app has to notice without being clicked, so the icon can
-        // never be showing something that stopped being true.
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+        // Check local process state and cheap file stats periodically without
+        // spawning a Node `describe` process while everything is unchanged.
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollChanges() }
+        }
+    }
+
+    private func pollChanges() {
+        guard !retired, !ComputerRuntimeGate.held else { return }
+        let lease = DaemonLeaseReader.read(in: stateDirectory)
+        let nextDaemon = currentDaemonState(lease: lease)
+        if nextDaemon != model.daemon {
+            model = ConnectionModel(pairing: model.pairing, daemon: nextDaemon)
+        }
+        startIfRequested()
+        let fingerprint = ExecutorStateFingerprint.read(in: stateDirectory)
+        if fingerprint != lastDescribeFingerprint {
+            refresh()
+            return
+        }
+        if model.description == nil, ExecutorPaths.hasPairingFile(stateDirectory) {
+            let due = lastUnavailableDescribeAt.map { Date().timeIntervalSince($0) >= 30 } ?? true
+            if due { refresh() }
         }
     }
 
@@ -118,6 +138,7 @@ final class ExecutorController: ObservableObject {
         let stateDirectory = self.stateDirectory
         let reading: Reading = await withCheckedContinuation { continuation in
             work.async {
+                let fingerprint = ExecutorStateFingerprint.read(in: stateDirectory)
                 let completion = try? runner.run(ExecutorCLI.describe(stateDirectory: stateDirectory))
                 let description = completion.flatMap { completion -> ExecutorDescription? in
                     guard completion.succeeded else { return nil }
@@ -125,11 +146,14 @@ final class ExecutorController: ObservableObject {
                 }
                 continuation.resume(returning: Reading(
                     description: description, completion: completion,
-                    lease: DaemonLeaseReader.read(in: stateDirectory)
+                    lease: DaemonLeaseReader.read(in: stateDirectory),
+                    fingerprint: fingerprint
                 ))
             }
         }
         guard !retired else { return }
+        lastDescribeFingerprint = reading.fingerprint
+        lastUnavailableDescribeAt = reading.description == nil ? Date() : nil
         apply(description: reading.description, completion: reading.completion, lease: reading.lease)
         startIfRequested()
         readProgramRequests()
@@ -140,6 +164,7 @@ final class ExecutorController: ObservableObject {
         let description: ExecutorDescription?
         let completion: ExecutorProcessRunner.Completion?
         let lease: DaemonLease
+        let fingerprint: ExecutorStateFingerprint
     }
 
     private func apply(
@@ -354,6 +379,9 @@ extension ExecutorController {
             let spawned = SupervisedDaemon(process: process, parentLiveness: parentLiveness)
             daemon = spawned
             failure = nil
+            process.terminationHandler = { [weak self] _ in
+                Task { @MainActor [weak self] in self?.pollChanges() }
+            }
             // Disconnected while it was starting: it is tracked until it
             // exits, so a stop that waited for this start waits for it too.
             if retired { spawned.signalStop() }

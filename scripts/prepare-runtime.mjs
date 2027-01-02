@@ -144,6 +144,7 @@ export const prepareExecutorRuntime = async ({
     },
     entryPoints: [resolve(entryPoint)],
     format: 'cjs',
+    minify: true,
     outfile: executorBundlePath,
     platform: 'node',
     target: 'node24',

@@ -154,3 +154,40 @@ test('two refreshes at once join one sweep rather than racing probes', async () 
     reporter.stop()
   }
 })
+
+test('periodic background sweeps reuse cached available ordinary servers without respawning them', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let now = 1_800_000_000_000
+  const probed: string[] = []
+  const reporter = createLocalMcpReporter(
+    [
+      { command: ['other'], name: 'other' },
+      { command: ['kelpie', 'mcp'], name: 'kelpie' },
+    ],
+    sessionsAnswering(
+      {
+        other: { available: true, catalogDigest: `sha256:${'a'.repeat(64)}`, toolCount: 2 },
+        kelpie: { available: true, catalogDigest: `sha256:${'b'.repeat(64)}`, toolCount: 4 },
+      },
+      (server) => probed.push(server),
+    ),
+    { describe: async () => undefined, intervalMs: 120_000, now: () => now },
+  )
+  try {
+    await reporter.refresh()
+    assert.deepEqual(probed.sort(), ['kelpie', 'other'])
+    probed.length = 0
+    now += 120_000
+    t.mock.timers.tick(120_000)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(probed, ['kelpie'], 'ordinary available servers stay cached on background ticks')
+    assert.equal(reporter.current()?.find((s) => s.server === 'other')?.available, true)
+    probed.length = 0
+    now += 30 * 60_000
+    t.mock.timers.tick(120_000)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(probed.sort(), ['kelpie', 'other'], 'ordinary servers re-verify once cache expires')
+  } finally {
+    reporter.stop()
+  }
+})

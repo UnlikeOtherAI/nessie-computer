@@ -44,10 +44,12 @@ import {
   codingSessionsPolicyOf,
   codingSessionsServerConfigPath,
   isBuiltinCodingSessionsServer,
+  isTrustedCodingControlBridge,
 } from './coding-sessions-policy.js'
+import { createLazyLocalCodingBridge } from './coding-session/lazy-local-bridge.js'
 import { SUPERVISOR_ENVIRONMENT_VARIABLE } from './host-platform.js'
 import type { ExecutorLocalMcpServer } from './mcp-servers.js'
-import type { ExecutorMcpSessionManager } from './mcp-session-manager.js'
+import type { ExecutorMcpProbeOutcome, ExecutorMcpSessionManager } from './mcp-session-manager.js'
 import { readTranscriptUpload } from './coding-session/transcript-upload.js'
 
 /**
@@ -145,6 +147,8 @@ export type CodingSessionsDaemon = {
   close: (instructions: unknown) => Promise<void>
   /** At shutdown, when the reviewed configuration opts in. */
   shutdown: () => Promise<void>
+  /** In-process catalog probe when the trusted bridge has not been spawned yet. */
+  probe?: () => Promise<ExecutorMcpProbeOutcome | undefined>
   /** The open sessions for the local-MCP report, or undefined when the bridge could not say. */
   report: () => Promise<ExecutorCodingSessionSummary[] | undefined>
   modelCatalog: () => Promise<import('@nessie/executor-protocol').ExecutorCodingModelCatalog | undefined>
@@ -199,6 +203,10 @@ export const createCodingSessionsDaemon = (input: {
   const bridgeConfig = bridge ? codingSessionsServerConfigPath(bridge) : undefined
   const bridgeStateDir = bridgeConfig ? join(dirname(bridgeConfig), 'coding-sessions') : undefined
   const changeMarker = bridgeStateDir ? codingSessionChangeMarker(bridgeStateDir) : undefined
+  const lazyLocal = bridge && bridgeConfig && input.sessions.hasSession && isTrustedCodingControlBridge(bridge)
+    ? createLazyLocalCodingBridge(bridge.name, bridgeConfig, input.facts?.configDigest)
+    : undefined
+  const useLazyLocal = () => Boolean(lazyLocal && bridge && !input.sessions.hasSession?.(bridge.name))
   const log = input.log ?? ((message: string) => { console.error(`[nessie-executor] ${message}`) })
   const connection = input.connection ?? createCodingSessionConnection({
     epoch: input.connectionEpoch, readsRequests: input.serverReadsRequests, now: input.now, log,
@@ -231,6 +239,11 @@ export const createCodingSessionsDaemon = (input: {
 
   const closeAll = (reason: string): Promise<void> => serially(async () => {
     if (!bridge || (!earlierSessionsMayExist && owners.size === 0)) return
+    if (useLazyLocal() && !(await lazyLocal!.hasOpenManagedSessions())) {
+      earlierSessionsMayExist = false
+      owners.clear()
+      return
+    }
     const dispatched = [...owners]
     if (await daemonCall('session_close_all', { reason })) {
       earlierSessionsMayExist = false
@@ -245,6 +258,10 @@ export const createCodingSessionsDaemon = (input: {
   }, closeAll)
 
   const sessionReport = async (tool: 'session_inventory' | 'session_list_all') => {
+    if (tool === 'session_list_all' && useLazyLocal()) {
+      const local = await lazyLocal!.report()
+      if (local !== undefined) return local
+    }
     const answer = await serially(() => daemonCall(tool, {}))
     if (!answer || !Array.isArray(answer.sessions)) return undefined
     return answer.sessions.flatMap((entry) => {
@@ -280,6 +297,10 @@ export const createCodingSessionsDaemon = (input: {
       return parsed.success ? parsed.data : { id: action.id, state: 'outcome_unknown', code: 'delivery_unknown' }
     },
     inventory: async (cursor) => {
+      if (useLazyLocal()) {
+        const local = await lazyLocal!.inventory(cursor)
+        if (local !== undefined) return local
+      }
       const answer = await serially(() => daemonCall('session_inventory', cursor ? { cursor } : {}))
       const parsed = ExecutorSessionInventoryPageSchema.safeParse(answer)
       return parsed.success ? parsed.data : undefined
@@ -378,22 +399,34 @@ export const createCodingSessionsDaemon = (input: {
     }),
     shutdown: async () => {
       await health.stop()
-      if (!bridge) return
-      const configPath = codingSessionsServerConfigPath(bridge)
-      const loaded = configPath ? await loadCodingSessionsConfig(configPath).catch(() => undefined) : undefined
-      // A configuration that no longer matches its review cannot be trusted to
-      // have opted out, so it is read as having opted in.
-      const optedIn = loaded?.digest !== input.facts?.configDigest || loaded?.config.closeOnDaemonShutdown === true
-      if (optedIn) await serially(async () => { await daemonCall('session_close_all', { reason: 'daemon_shutdown' }) })
+      try {
+        if (!bridge) return
+        const configPath = codingSessionsServerConfigPath(bridge)
+        const loaded = configPath ? await loadCodingSessionsConfig(configPath).catch(() => undefined) : undefined
+        // A configuration that no longer matches its review cannot be trusted to
+        // have opted out, so it is read as having opted in.
+        const optedIn = loaded?.digest !== input.facts?.configDigest || loaded?.config.closeOnDaemonShutdown === true
+        if (optedIn && !(useLazyLocal() && !(await lazyLocal!.hasOpenManagedSessions()))) {
+          await serially(async () => { await daemonCall('session_close_all', { reason: 'daemon_shutdown' }) })
+        }
+      } finally {
+        await lazyLocal?.close()
+      }
     },
+    probe: async () => (useLazyLocal() ? lazyLocal!.probe() : undefined),
     report: () => sessionReport('session_list_all'),
     modelCatalog: async () => {
+      if (useLazyLocal()) {
+        const local = await lazyLocal!.modelCatalog()
+        if (local !== undefined) return local
+      }
       const result = await daemonCall('session_model_catalog', {})
       return ExecutorCodingModelCatalogSchema.safeParse(result?.modelCatalog).data
     },
     changeMarker: () => changeMarker,
     refreshExisting: async () => {
       if (!bridge || !input.facts?.existingSessions) return false
+      if (useLazyLocal()) return lazyLocal!.refreshExisting()
       const answer = await serially(() => daemonCall('existing_session_refresh', {})).catch(() => undefined)
       return answer?.changed === true
     },

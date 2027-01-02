@@ -12,7 +12,7 @@ import {
 import { reportExecutorFault } from './error-reporting.js'
 import { describeKelpie } from './kelpie-detect.js'
 import type { ExecutorLocalMcpServer } from './mcp-servers.js'
-import type { ExecutorMcpSessionManager } from './mcp-session-manager.js'
+import type { ExecutorMcpProbeOutcome, ExecutorMcpSessionManager } from './mcp-session-manager.js'
 
 /**
  * What the daemon last observed about each MCP server its policy names.
@@ -38,7 +38,11 @@ export type LocalMcpReporter = {
 export type CodingSessionsReport = () => Promise<ExecutorCodingSessionSummary[] | undefined>
 
 type DescribeKelpie = typeof describeKelpie
+type CodingBridgeProbe = () => Promise<ExecutorMcpProbeOutcome | undefined>
 type CodingModelReport = () => Promise<ExecutorCodingModelCatalog | undefined>
+
+/** How long an ordinary local MCP server's clean probe is reused on background ticks without respawning it. */
+const ORDINARY_AVAILABLE_CACHE_MS = 30 * 60_000
 
 const statusForServer = async (
   spec: ExecutorLocalMcpServer,
@@ -46,9 +50,14 @@ const statusForServer = async (
   codingSessions: CodingSessionsReport | undefined,
   describe: DescribeKelpie,
   codingModelCatalog: CodingModelReport | undefined,
+  codingBridgeProbe: CodingBridgeProbe | undefined,
+  cached?: ExecutorLocalMcpStatus,
 ): Promise<ExecutorLocalMcpStatus> => {
+  if (cached) return cached
   const observedAt = new Date().toISOString()
-  const probe = await sessions.probe(spec.name)
+  const probe = (spec.name === EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME
+    ? await codingBridgeProbe?.().catch(() => undefined)
+    : undefined) ?? await sessions.probe(spec.name)
   if (!probe.available) {
     return { available: false, observedAt, reason: probe.reason, server: spec.name }
   }
@@ -96,6 +105,7 @@ export const createLocalMcpReporter = (
   servers: readonly ExecutorLocalMcpServer[],
   sessions: ExecutorMcpSessionManager,
   options: {
+    codingBridgeProbe?: CodingBridgeProbe
     codingSessions?: CodingSessionsReport
     codingModelCatalog?: CodingModelReport
     describe?: DescribeKelpie
@@ -104,27 +114,50 @@ export const createLocalMcpReporter = (
   } = {},
 ): LocalMcpReporter => {
   const describe = options.describe ?? describeKelpie
+  const now = options.now ?? Date.now
   let last: ExecutorLocalMcpReport | undefined
+  const cachedAvailable = new Map<string, { status: ExecutorLocalMcpStatus; at: number }>()
   let timer: NodeJS.Timeout | undefined
   let inFlight: Promise<ExecutorLocalMcpReport> | undefined
 
-  const sweep = async (): Promise<ExecutorLocalMcpReport> => {
+  const cachedOrdinary = (name: string, reuseAvailable: boolean): ExecutorLocalMcpStatus | undefined => {
+    if (
+      !reuseAvailable
+      || name === EXECUTOR_KELPIE_MCP_SERVER_NAME
+      || name === EXECUTOR_CODING_SESSIONS_MCP_SERVER_NAME
+    ) {
+      return undefined
+    }
+    const entry = cachedAvailable.get(name)
+    return entry && now() - entry.at < ORDINARY_AVAILABLE_CACHE_MS ? entry.status : undefined
+  }
+
+  const sweep = async (reuseAvailable: boolean): Promise<ExecutorLocalMcpReport> => {
     // Servers are probed in parallel: one Kelpie taking its full discovery
     // timeout must not delay the answer about an unrelated server.
     const statuses = await Promise.all(
-      servers.map(spec => statusForServer(
-        spec, sessions, options.codingSessions, describe, options.codingModelCatalog,
-      )),
+      servers.map(async spec => {
+        const cached = cachedOrdinary(spec.name, reuseAvailable)
+        const status = await statusForServer(
+          spec, sessions, options.codingSessions, describe, options.codingModelCatalog,
+          options.codingBridgeProbe, cached,
+        )
+        if (!cached) {
+          if (status.available) cachedAvailable.set(spec.name, { status, at: now() })
+          else cachedAvailable.delete(spec.name)
+        }
+        return status
+      }),
     )
     const report = ExecutorLocalMcpReportSchema.parse(statuses)
     last = report
     return report
   }
 
-  const refresh = async (): Promise<ExecutorLocalMcpReport> => {
+  const runRefresh = async (reuseAvailable: boolean): Promise<ExecutorLocalMcpReport> => {
     // A slow sweep must not stack behind the interval timer; a second caller
     // joins the one in flight rather than starting a competing set of probes.
-    inFlight ??= sweep().catch((error: unknown) => {
+    inFlight ??= sweep(reuseAvailable).catch((error: unknown) => {
       reportExecutorFault('local_mcp', 'refresh_failed', error)
       throw error
     }).finally(() => {
@@ -133,10 +166,12 @@ export const createLocalMcpReporter = (
     return inFlight
   }
 
+  const refresh = (): Promise<ExecutorLocalMcpReport> => runRefresh(false)
+
   const intervalMs = options.intervalMs ?? LOCAL_MCP_REFRESH_INTERVAL_MS
   if (servers.length > 0) {
     timer = setInterval(() => {
-      void refresh().catch(() => undefined)
+      void runRefresh(true).catch(() => undefined)
     }, intervalMs)
     timer.unref?.()
   }
