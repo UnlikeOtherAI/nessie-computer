@@ -25,7 +25,9 @@ const cleanup = async (root) => {
   await rm(root, { recursive: true, force: true })
 }
 
-test('Mac candidate binds signed byte hashes, readonly release and one retained machine barrier installer', async () => {
+test('Mac candidate stages a readonly release and one retained machine barrier installer', {
+  skip: process.platform === 'win32' ? 'macOS package symlinks and permission checks require POSIX' : false,
+}, async () => {
   const { root, runtime } = await fixture()
   try {
     const candidate = await stageMacManagedRelease(runtime.runtimeDirectory, join(root, 'payload'), join(root, 'scripts'))
@@ -41,11 +43,18 @@ test('Mac candidate binds signed byte hashes, readonly release and one retained 
   } finally { await cleanup(root) }
 })
 
-test('Mac candidate refuses modified bytes rather than rewriting their authority manifest', async () => {
-  const { root, runtime } = await fixture()
-  try {
-    await writeFile(runtime.nodePath, 'replacement after signature')
-    await assert.rejects(stageMacManagedRelease(runtime.runtimeDirectory, join(root, 'payload'), join(root, 'scripts')),
-      /does not match/u)
-  } finally { await cleanup(root) }
-})
+// Manifest verification runs before any platform-specific package assembly.
+const manifestFiles = [
+  'nessie-executor-runtime', 'nessie-executor-native', 'nessie-executor.cjs', 'resources/manifest.json',
+]
+for (const name of manifestFiles) {
+  test(`Mac candidate rejects modified ${name} before staging`, async () => {
+    const { root, runtime } = await fixture()
+    try {
+      await writeFile(join(runtime.runtimeDirectory, name), 'replacement after signature')
+      await assert.rejects(stageMacManagedRelease(runtime.runtimeDirectory, join(root, 'payload'), join(root, 'scripts')),
+        /does not match/u)
+      await assert.rejects(stat(join(root, 'payload')), { code: 'ENOENT' })
+    } finally { await cleanup(root) }
+  })
+}
