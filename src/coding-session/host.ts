@@ -281,6 +281,8 @@ const serveSession = async (context: HostContext, lock: HeldHostLock): Promise<S
     if (unconfirmed && !effect && !inputId) update({ firstPrompt: held === undefined ? text : `${held}\n\n${text}` })
     try {
       const currentDriver = await prepare()
+      // A provider can ask immediately, before the next periodic lease read.
+      if (meta.agent !== 'terminal') await refreshOwnerLease()
       await verifyOrganization?.()
       await currentDriver.send(message, inputId ?? randomUUID(), effect)
     } catch (error) {

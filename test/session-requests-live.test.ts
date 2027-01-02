@@ -15,8 +15,6 @@ import { ownerRequestsLeaseWriter } from '../src/coding-session/owner-requests-l
 import { codingSessionPaths } from '../src/coding-session/session-files.js'
 import { alive, createCodingHarness, SCRIPTED_AGENT, waitUntil, type CodingHarness } from './coding-session-harness.js'
 
-const delay = (ms: number): Promise<void> => new Promise((settle) => { setTimeout(settle, ms) })
-
 /**
  * Live questions, approvals and secrets, through the real bridge and host,
  * with the scripted agent speaking Claude Code's permission prompts and
@@ -545,10 +543,20 @@ test('until Nessie shows it reads requests, every prompt is turned down at once,
 
       // Once the daemon says Nessie reads requests, the next prompt waits for the owner.
       await harness.ownerRequests(true)
-      await delay(1_200)
-      await harness.call('session_send', { sessionId: claude, message: '#permit again' }, { owner: OWNER })
+      const send = () => harness.call('session_send', { sessionId: claude, message: '#permit again' }, { owner: OWNER })
+      assert.equal((await send()).ok, true)
       const waiting = await pendingOf(harness, claude, 'command')
       assert.equal(waiting.answerable, true)
+      assert.equal((await reply(harness, claude, { requestId: waiting.id, decision: 'decline' })).state, 'accepted')
+      await harness.waitForStatus(claude, s => s.turn === 2 && s.status === 'waiting_for_input', OWNER)
+
+      // A follow-up sent immediately after disconnect must not open a new owner prompt.
+      await harness.ownerRequests(false)
+      assert.equal((await send()).ok, true)
+      await harness.waitForStatus(claude, s => s.turn === 3 && s.status === 'waiting_for_input', OWNER)
+      const answers = (await harness.agents()).filter(a => a.agent === 'claude' && a.event === 'permission')
+      assert.equal(answers.length, 3)
+      assert.deepEqual(answers[2]?.response, permission.response)
     } finally {
       await harness.cleanup()
     }

@@ -63,7 +63,9 @@ publish the first lease before a session host starts. After a failed heartbeat,
 a ready from that epoch cannot reopen the lease until a heartbeat succeeds.
 A ready for the new connection epoch can reopen it immediately. It is granted
 only while the reviewed facts also say the owner answers prompts
-(`ownerAnswers`, below). Without it a host turns every provider prompt down at
+(`ownerAnswers`, below). The host checks the lease before sending the first
+message or a follow-up to an agent. It also checks periodically during a turn.
+Without a live lease the host turns every provider prompt down at
 once, exactly as before a prompt could reach the owner: Claude Code is denied
 with "No person is at this terminal to approve this, so it was denied." and
 its turn goes on; Codex is declined (no feedback, the turn goes on); a
