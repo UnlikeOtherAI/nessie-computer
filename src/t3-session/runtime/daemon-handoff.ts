@@ -4,7 +4,6 @@ import { z } from 'zod'
 import type { ExecutorLocalState } from '../../state-store.js'
 import type { T3SessionLaneRuntime } from '../../t3-session-lane.js'
 import { requireCapture } from '../state/sqlite.js'
-import { withCapturedRetainedRuntime } from './retained-capture.js'
 
 export const RetainedParentRequest = z.discriminatedUnion('operation', [
   z.object({ version: z.literal(1), operation: z.literal('retained-import.begin'),
@@ -98,6 +97,7 @@ export function createRetainedDaemonRuntime(stateDirectory: string, state: () =>
     // publication, graph demand, native/source release or server withdrawal.
     job.done = (async () => {
       try {
+        const { withCapturedRetainedRuntime } = await import('./retained-capture.js')
         await withCapturedRetainedRuntime(stateDirectory, { challenge, receipt }, async runtime => {
           if (job.stop.signal.aborted) return
           await runtime.graph.publish(runtime.held.local.bootstrapAuthority('publish'), state, runtime.signal)

@@ -155,6 +155,8 @@ enum ExecutorUpdateControl {
 final class ExecutorUpdateMonitor {
     private var task: Task<Void, Never>?
     private var announced: String?
+    private var resumedPersonalForVersion: String?
+    private var wasDraining = false
     private let restart = ExecutorApplicationRestart()
 
     func start(console: ConsoleWindowController, connections: ExecutorConnections, bringingRuntime: Bool) {
@@ -171,16 +173,25 @@ final class ExecutorUpdateMonitor {
                 }
                 let status = try? await ExecutorUpdateControl.run(["operation": "status"])
                 await self?.restartHelperIfNeeded(status, connections: connections)
+                var idleSleep = false
                 if let status, let self, let console {
                     let version = status["availableVersion"] as? String
-                    if status["phase"] as? String == "waiting", status["draining"] as? Bool == true {
+                    let phase = status["phase"] as? String
+                    let draining = status["draining"] as? Bool == true
+                    let installed = status["installedVersion"] as? String ?? ""
+                    if phase == "waiting", draining {
                         self.restart.start()
                     }
                     if status["canInstall"] as? Bool == true,
-                       status["draining"] as? Bool != true || (status["phase"] as? String == "restarting"
-                        && status["installedVersion"] as? String == status["targetVersion"] as? String) {
-                        connections?.controllers.forEach { $0.resumePersonalUpdate() }
+                       !draining || (phase == "restarting" && installed == status["targetVersion"] as? String) {
+                        if self.wasDraining || self.resumedPersonalForVersion != installed {
+                            self.resumedPersonalForVersion = installed
+                            connections?.controllers.forEach { $0.resumePersonalUpdate() }
+                        }
                     }
+                    self.wasDraining = draining
+                    idleSleep = !draining && (phase == nil || phase == "idle" || phase == "available")
+                        && ComputerUpdateHealth.shared.failures == 0
                     let notify = status["notify"] as? Bool == true && status["automatic"] as? Bool == false
                         && status["canInstall"] as? Bool == true && version != nil
                     if notify && self.announced != version {
@@ -188,7 +199,8 @@ final class ExecutorUpdateMonitor {
                         console.showUpdate()
                     } else if !notify { self.announced = nil }
                 }
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                let delaySeconds: UInt64 = idleSleep ? 60 : 15
+                try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
                 // A registration macOS refused, by the restart or at launch, is
                 // made again here, a bounded number of times for this version.
                 ComputerUpdateService.prepare()

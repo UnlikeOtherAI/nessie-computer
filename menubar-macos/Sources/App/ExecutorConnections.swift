@@ -178,7 +178,7 @@ final class ExecutorConnections: ObservableObject {
 
     func start() {
         controllers.forEach { $0.start() }
-        discoveryTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        discoveryTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.adoptNewTeams() }
         }
         refreshTeamNames()

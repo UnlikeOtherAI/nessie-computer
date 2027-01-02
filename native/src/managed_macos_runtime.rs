@@ -8,7 +8,8 @@ use std::{collections::{BTreeMap, HashMap}, ffi::CString, fs::{self, File, OpenO
 
 fn refused() -> NativeError { NativeError::new("EXECUTOR_MANAGED_LAUNCH_REJECTED") }
 static CHILD: AtomicI32 = AtomicI32::new(0);
-const TREE_POLL: Duration = Duration::from_millis(250);
+const TREE_POLL: Duration = Duration::from_secs(1);
+const DRAIN_POLL: Duration = Duration::from_millis(25);
 extern "C" fn forward(signal: i32) {
     let pid = CHILD.load(Ordering::Relaxed);
     if pid > 0 { unsafe { libc::kill(-pid, signal); } }
@@ -66,11 +67,17 @@ fn gated_child(release: &managed_release::Release, home: &Path, arguments: &[Str
         return Err(refused());
     }
     let executable = unsafe { std::ffi::CStr::from_ptr(path.as_ptr()) }.to_owned();
-    let arguments = std::iter::once(executable.clone())
-        .chain(std::iter::once(CString::new(release.directory.join("nessie-executor.cjs").as_os_str().as_bytes())
-            .map_err(|_| refused())?))
-        .chain(arguments.iter().map(|value| CString::new(value.as_bytes())).collect::<Result<Vec<_>, _>>()
-            .map_err(|_| refused())?).collect::<Vec<_>>();
+    let mut arguments_vec = vec![executable.clone()];
+    if executable.as_bytes().ends_with(b"/nessie-executor-runtime") {
+        arguments_vec.push(CString::new("--max-semi-space-size=2").map_err(|_| refused())?);
+        arguments_vec.push(CString::new("--optimize-for-size").map_err(|_| refused())?);
+    }
+    arguments_vec.push(CString::new(release.directory.join("nessie-executor.cjs").as_os_str().as_bytes())
+        .map_err(|_| refused())?);
+    for value in arguments {
+        arguments_vec.push(CString::new(value.as_bytes()).map_err(|_| refused())?);
+    }
+    let arguments = arguments_vec;
     let mut argv = arguments.iter().map(|value| value.as_ptr()).collect::<Vec<_>>(); argv.push(std::ptr::null());
     let environment = managed_release::environment(home).into_iter().map(|(key, value)| {
         let mut bytes = key.as_bytes().to_vec(); bytes.push(b'='); bytes.extend_from_slice(value.as_bytes());
@@ -133,6 +140,7 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
         unsafe { libc::kill(-pid, libc::SIGKILL); libc::kill(pid, libc::SIGKILL); libc::waitpid(pid, std::ptr::null_mut(), 0); }
         return Err(error);
     } };
+    let waiter = macos_processes::SupervisorWaiter::new(pid, listener.as_raw_fd()).ok();
     let mut tree = RuntimeTree::new(pid, &record.child_started_at);
     let mut draining = false;
     let mut exited = None;
@@ -152,7 +160,7 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
         }
         if draining || last_tree.is_none_or(|at| at.elapsed() >= TREE_POLL) {
             last_tree = Some(Instant::now());
-            let snapshot = macos_processes::tree();
+            let snapshot = macos_processes::tree_for(pid, tree.group_ended, &tree.members);
             settling.looked(snapshot.is_ok());
             let tree_live = snapshot.as_ref().is_ok_and(|processes| tree.observe(processes));
             if draining {
@@ -187,9 +195,16 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
             }
         }
         if !draining {
-            if let Ok((stream, _)) = listener.accept() { let _ = probe(stream, &record); }
+            while let Ok((stream, _)) = listener.accept() { let _ = probe(stream, &record); }
+            if let Some(waiter) = &waiter {
+                let remaining = last_tree.map_or(Duration::ZERO, |at| TREE_POLL.saturating_sub(at.elapsed()));
+                if !remaining.is_zero() { waiter.wait(remaining); }
+            } else {
+                std::thread::sleep(DRAIN_POLL);
+            }
+        } else {
+            std::thread::sleep(DRAIN_POLL);
         }
-        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

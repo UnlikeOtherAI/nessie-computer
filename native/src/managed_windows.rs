@@ -148,9 +148,7 @@ pub fn run(arguments: &[String]) -> Result<i32, NativeError> {
     let name = format!("Global\\NessieCustody-{}", nonce()?);
     let job = job(&name, &own.sid)?;
     let mut command = Command::new(&release.runtime.node_executable);
-    command
-        .arg(release.runtime.bundle())
-        .args(arguments)
+    command.args(["--max-semi-space-size=2", "--optimize-for-size"]).arg(release.runtime.bundle()).args(arguments)
         .env("NESSIE_EXECUTOR_PACKAGED_CLI", "1")
         .env(
             "NESSIE_EXECUTOR_SUPERVISOR",

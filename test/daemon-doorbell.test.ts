@@ -348,3 +348,22 @@ test('the change watcher fires once per burst and never for its first look', { t
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('cadence nextDueMs sleeps until the next exchange instead of polling at 250 ms while idle', async () => {
+  let now = 100_000
+  let scheduled = 0
+  const idleTask = (): CadenceTask => ({ current: () => null, run: async () => undefined })
+  const cadence = createDaemonCadence({
+    commands: idleTask(), sessions: idleTask(), heartbeat: idleTask(),
+    sessionsHot: () => false, onSchedule: () => { scheduled += 1 }, now: () => now,
+  })
+  cadence.ready(60)
+  assert.equal(cadence.nextDueMs(), 0)
+  cadence.tick()
+  assert.equal(cadence.nextDueMs(), 20_000, 'idle heartbeat is 20 s away while doorbell polls every 60 s')
+  now += 5_000
+  assert.equal(cadence.nextDueMs(), 15_000)
+  cadence.down()
+  assert.equal(cadence.nextDueMs(), 0, 'losing the doorbell makes the 1 s poll due immediately')
+  assert.ok(scheduled >= 2)
+})

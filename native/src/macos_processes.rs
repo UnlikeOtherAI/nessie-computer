@@ -155,13 +155,30 @@ pub fn all() -> Result<Vec<Process>, NativeError> {
     Ok(found)
 }
 
+/// Every process id for one UID, refusing a filled buffer: a truncated list cannot establish absence.
+fn pids_of_uid(uid: u32) -> Result<Vec<i32>, NativeError> {
+    let mut pids = vec![0_i32; 16_384];
+    let capacity = (pids.len() * std::mem::size_of::<i32>()) as i32;
+    // libproc.h PROC_UID_ONLY
+    let bytes = unsafe { proc_listpids(4, uid, pids.as_mut_ptr().cast(), capacity) };
+    if bytes < 0 || bytes >= capacity || bytes % 4 != 0 { return Err(refused()); }
+    Ok(pids.into_iter().take(bytes as usize / 4).filter(|pid| *pid > 0).collect())
+}
+
+/// Process IDs visible to supervision: the caller's own UID and (when non-root) UID 0.
+fn supervised_pids(own: u32) -> Result<Vec<i32>, NativeError> {
+    let mut list = pids_of_uid(own)?;
+    if own != 0 { list.extend(pids_of_uid(0)?); }
+    Ok(list)
+}
+
 /// Tree-only snapshot for runtime descendant supervision. Omits `proc_pidpath`
 /// lookups (leaving `executable` empty) because supervision only tracks pid,
 /// parent, process group, birth generation and zombie state.
 pub fn tree() -> Result<Vec<Process>, NativeError> {
     let own = unsafe { libc::getuid() };
     let mut found = Vec::new();
-    for pid in pids()? {
+    for pid in supervised_pids(own)? {
         let Some(info) = short(pid)? else { continue };
         if info.pbsi_uid != own {
             if info.pbsi_uid != 0 { continue; }
@@ -179,6 +196,101 @@ pub fn tree() -> Result<Vec<Process>, NativeError> {
         });
     }
     Ok(found)
+}
+
+/// Targeted tree snapshot for a managed runtime: reads cheap `short` records
+/// for the caller's UID (plus root product processes) and calls `record` only
+/// on processes relevant to the managed child or already tracked members.
+pub fn tree_for(
+    child: i32,
+    group_ended: bool,
+    members: &std::collections::BTreeMap<i32, String>,
+) -> Result<Vec<Process>, NativeError> {
+    let own = unsafe { libc::getuid() };
+    let mut shorts = std::collections::HashMap::<i32, libc::proc_bsdshortinfo>::new();
+    for pid in supervised_pids(own)? {
+        let Some(info) = short(pid)? else { continue };
+        if info.pbsi_uid != own {
+            if info.pbsi_uid != 0 { continue; }
+            if !product_name(command(&info.pbsi_comm)?) { continue; }
+        }
+        shorts.insert(pid, info);
+    }
+    let mut relevant = std::collections::HashSet::<i32>::new();
+    if shorts.contains_key(&child) { relevant.insert(child); }
+    for &pid in members.keys() {
+        if shorts.contains_key(&pid) { relevant.insert(pid); }
+    }
+    for (&pid, info) in &shorts {
+        if info.pbsi_status == 5 { continue; }
+        let mut cur = info;
+        let mut chain = Vec::new();
+        for _ in 0..shorts.len() {
+            chain.push(cur.pbsi_pid as i32);
+            let orig_group = !group_ended && (cur.pbsi_pid as i32 == child || cur.pbsi_pgid as i32 == child);
+            let parent = cur.pbsi_ppid as i32;
+            let missing_parent = parent > 1 && !shorts.contains_key(&parent)
+                && ((!group_ended && parent == child) || members.contains_key(&parent));
+            if orig_group || missing_parent || members.contains_key(&(cur.pbsi_pid as i32)) {
+                relevant.extend(chain);
+                break;
+            }
+            if parent <= 1 { break; }
+            let Some(anc) = shorts.get(&parent) else { break; };
+            cur = anc;
+        }
+        let _ = pid;
+    }
+    let mut found = Vec::with_capacity(relevant.len());
+    for pid in relevant {
+        let Some(full) = record(pid)? else { continue };
+        found.push(Process {
+            pid,
+            parent_pid: full.pbi_ppid as i32,
+            group: full.pbi_pgid as i32,
+            uid: full.pbi_uid,
+            started_at: kernel_context::started(&full)?,
+            executable: PathBuf::new(),
+            zombie: full.pbi_status == 5, // sys/proc.h SZOMB
+        });
+    }
+    Ok(found)
+}
+
+/// Event-driven waiter for a managed runtime supervisor: blocks in `kqueue`
+/// until the child exits, a probe connects on the listener, or the timeout elapses.
+pub struct SupervisorWaiter(File);
+impl SupervisorWaiter {
+    pub fn new(child_pid: i32, listener_fd: i32) -> Result<Self, NativeError> {
+        let fd = unsafe { libc::kqueue() };
+        if fd < 0 { return Err(refused()); }
+        let file = unsafe { File::from_raw_fd(fd) };
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 { return Err(refused()); }
+        let events = [
+            libc::kevent {
+                ident: listener_fd as libc::uintptr_t, filter: libc::EVFILT_READ,
+                flags: libc::EV_ADD | libc::EV_CLEAR, fflags: 0, data: 0, udata: std::ptr::null_mut(),
+            },
+            libc::kevent {
+                ident: child_pid as libc::uintptr_t, filter: libc::EVFILT_PROC,
+                flags: libc::EV_ADD | libc::EV_ONESHOT, fflags: libc::NOTE_EXIT, data: 0, udata: std::ptr::null_mut(),
+            },
+        ];
+        // Ignore ESRCH on EVFILT_PROC if the child already exited before registration;
+        // the caller checks `exit_pending` immediately after wait or before waiting.
+        let _ = unsafe { libc::kevent(fd, events.as_ptr(), 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        let _ = unsafe { libc::kevent(fd, events[1..].as_ptr(), 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        Ok(Self(file))
+    }
+
+    pub fn wait(&self, timeout: std::time::Duration) {
+        let mut out = [std::mem::MaybeUninit::<libc::kevent>::zeroed(); 4];
+        let ts = libc::timespec {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_nsec: timeout.subsec_nanos() as libc::c_long,
+        };
+        let _ = unsafe { libc::kevent(self.0.as_raw_fd(), std::ptr::null(), 0, out.as_mut_ptr().cast(), 4, &ts) };
+    }
 }
 
 pub struct Observations(File);
@@ -239,6 +351,13 @@ mod tests {
                 && !process.zombie
                 && process.started_at == kernel_context::birth(pid).unwrap()
         }));
+        let targeted = tree_for(pid, false, &std::collections::BTreeMap::new()).unwrap();
+        assert!(targeted.iter().any(|process| {
+            process.pid == pid
+                && !process.zombie
+                && process.started_at == kernel_context::birth(pid).unwrap()
+        }));
+        assert!(targeted.len() <= light.len());
     }
 
     /// Read throughout its exit, as a snapshot reads the helpers other apps

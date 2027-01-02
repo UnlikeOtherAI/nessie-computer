@@ -37,6 +37,14 @@ test('macOS and Windows compiled children cannot bypass native managed creation'
       assert.deepEqual(executorChildCommand(packaged, [command], platform),
         [`${directory}${separator}${helper}`, 'managed-runtime', '--', command])
     }
+    assert.deepEqual(
+      executorChildCommand(
+        { ...packaged, execArgv: ['--max-semi-space-size=2', '--optimize-for-size'] },
+        ['serve-coding-session-mcp'],
+        platform,
+      ),
+      [`${directory}${separator}${helper}`, 'managed-runtime', '--', 'serve-coding-session-mcp'],
+    )
     assert.throws(() => executorChildCommand({ ...packaged, execArgv: ['--import', 'unknown'] }, [], platform))
   }
 })

@@ -37,6 +37,8 @@ export type DaemonCadence = {
   sessionChanged: () => void
   /** The current slow interval while the doorbell is open, for logs and tests. */
   pollMs: () => number | undefined
+  /** Milliseconds until the next exchange is due, so the caller can sleep instead of polling at 250 ms. */
+  nextDueMs: () => number
 }
 
 export const createDaemonCadence = (input: {
@@ -49,6 +51,8 @@ export const createDaemonCadence = (input: {
   commandsHot?: () => boolean
   /** Host readings only travel while a short-lived monitor request is active. */
   monitorHot?: () => boolean
+  /** Called whenever cadence timing changes so a dynamic timer can reschedule. */
+  onSchedule?: () => void
   now?: () => number
 }): DaemonCadence => {
   const now = input.now ?? Date.now
@@ -64,28 +68,44 @@ export const createDaemonCadence = (input: {
     started.set(task, now())
     void task.run().catch(() => undefined).finally(() => {
       if (again.delete(task)) launch(task, false)
+      else input.onSchedule?.()
     })
   }
 
   const due = (task: CadenceTask, intervalMs: number): boolean => now() - (started.get(task) ?? -Infinity) >= intervalMs
+  const commandsInterval = () => (
+    slowMs === undefined ? FAST_MS : input.commandsHot?.() ? Math.min(slowMs, HELD_MS) : slowMs
+  )
+  const sessionsInterval = () => (slowMs === undefined || input.sessionsHot() ? FAST_MS : slowMs)
+  const heartbeatInterval = () => (
+    input.monitorHot?.() ? EXECUTOR_MONITOR_UPLOAD_INTERVAL_MS : EXECUTOR_HEARTBEAT_INTERVAL_MS
+  )
+  const remaining = (task: CadenceTask, intervalMs: number): number => {
+    const last = started.get(task)
+    if (last === undefined) return 0
+    return Math.max(0, last + intervalMs - now())
+  }
 
   return {
     tick: () => {
-      const commandsMs = slowMs === undefined ? FAST_MS : input.commandsHot?.() ? Math.min(slowMs, HELD_MS) : slowMs
-      if (due(input.commands, commandsMs)) launch(input.commands, false)
-      const sessionsMs = slowMs === undefined || input.sessionsHot() ? FAST_MS : slowMs
-      if (due(input.sessions, sessionsMs)) launch(input.sessions, false)
-      const heartbeatMs = input.monitorHot?.() ? EXECUTOR_MONITOR_UPLOAD_INTERVAL_MS : EXECUTOR_HEARTBEAT_INTERVAL_MS
-      if (due(input.heartbeat, heartbeatMs)) launch(input.heartbeat, false)
+      if (due(input.commands, commandsInterval())) launch(input.commands, false)
+      if (due(input.sessions, sessionsInterval())) launch(input.sessions, false)
+      if (due(input.heartbeat, heartbeatInterval())) launch(input.heartbeat, false)
     },
-    ready: (pollSeconds) => { slowMs = pollSeconds * 1_000 },
-    down: () => { slowMs = undefined },
+    ready: (pollSeconds) => { slowMs = pollSeconds * 1_000; input.onSchedule?.() },
+    down: () => { slowMs = undefined; input.onSchedule?.() },
     wake: (topics) => {
       for (const topic of topics) {
         launch(topic === 'commands' ? input.commands : topic === 'session_views' ? input.sessions : input.heartbeat, true)
       }
+      input.onSchedule?.()
     },
-    sessionChanged: () => launch(input.sessions, true),
+    sessionChanged: () => { launch(input.sessions, true); input.onSchedule?.() },
     pollMs: () => slowMs,
+    nextDueMs: () => Math.min(
+      remaining(input.commands, commandsInterval()),
+      remaining(input.sessions, sessionsInterval()),
+      remaining(input.heartbeat, heartbeatInterval()),
+    ),
   }
 }

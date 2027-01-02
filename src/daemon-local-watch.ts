@@ -36,7 +36,7 @@ export const watchLocalFiles = (input: {
       checking = false
     }
   }
-  const timer = setInterval(() => { void check() }, input.intervalMs ?? 250)
+  const timer = setInterval(() => { void check() }, input.intervalMs ?? 1_000)
   timer.unref()
   void check()
   return { stop: () => clearInterval(timer) }
