@@ -55,8 +55,8 @@ caches = [
 steps = [
   { name = "install", run = "pnpm install --frozen-lockfile" },
   { name = "build", needs = ["install"], run = "pnpm exec turbo run build --root-turbo-json=scripts/turbo.public.json --concurrency=2" },
-  { name = "lint", needs = ["build"], run = "pnpm run lint" },
-  { name = "typecheck", needs = ["build"], run = "pnpm run typecheck" },
+  { name = "lint", needs = ["build"], run = "pnpm exec turbo run lint --root-turbo-json=scripts/turbo.public.json --concurrency=2" },
+  { name = "typecheck", needs = ["lint"], run = "pnpm exec turbo run typecheck --root-turbo-json=scripts/turbo.public.json --concurrency=2" },
 ]
 
 [recipes.verify]
