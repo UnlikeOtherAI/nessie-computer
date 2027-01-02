@@ -69,7 +69,9 @@ export function nativeCiInputs(files, before, after) {
     macosApp ||= file.startsWith('menubar-macos/') || file.startsWith('packaging/macos/') || file === '.swiftlint.yml'
   }
   macosApp ||= helperPayload || runtime
-  return { helper, linux_helper: linuxHelper, updater, windows: windows || helperPayload || runtime, vm, guest, macos_app: macosApp,
+  // The Windows helper's admission test embeds the installer authoring.
+  const windowsHelper = files.includes('packaging/windows/nessie-executor.wxs')
+  return { helper, linux_helper: linuxHelper, windows_helper: windowsHelper, updater, windows: windows || helperPayload || runtime, vm, guest, macos_app: macosApp,
     macos_tests: macosTests || macosApp }
 }
 
