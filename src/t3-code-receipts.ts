@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, rename } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { renameWithRetry } from './file-rename.js'
 import { ownedFile, t3DataDir } from './t3-connect-discovery.js'
 import type { ReadTool } from './t3-code-catalog.js'
 
@@ -29,13 +30,19 @@ type Observation = { executedModel: string; effort: string }
 async function writeReceipt(path: string, intent: string, receipt: () => Receipt & { branch: string }) {
   const staging = path + '.' + randomUUID()
   const file = await open(staging, 'wx', 0o600)
-  const confirmed = receipt()
   try {
-    await file.writeFile(JSON.stringify({ intent, receipt: confirmed }))
-    await file.sync()
-  } finally { await file.close() }
-  await rename(staging, path)
-  return confirmed
+    let confirmed: ReturnType<typeof receipt>
+    try {
+      confirmed = receipt()
+      await file.writeFile(JSON.stringify({ intent, receipt: confirmed }))
+      await file.sync()
+    } finally { await file.close() }
+    await renameWithRetry(staging, path)
+    return confirmed
+  } catch (error) {
+    await unlink(staging).catch(() => undefined)
+    throw error
+  }
 }
 
 export async function launchT3Once(input: {
