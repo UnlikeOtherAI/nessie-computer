@@ -274,3 +274,45 @@ test('the local organizer returns observed state with an ambiguous acknowledgeme
   })
   assert.deepEqual(result, { ok: false, code: 'unknown', row: { ...row, group: null } })
 })
+
+test('ticket watch emits structural attention tokens for pending requests, subagents, terminal stops and archives', async t => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 't3-watch-stop-')))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const database = join(directory, 'statev2.sqlite')
+  const db = new DatabaseSync(database)
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads(thread_id, project_id, title, updated_at, archived_at, deleted_at, payload_json);
+    CREATE TABLE orchestration_v2_projection_runs(run_id, thread_id, ordinal, status);
+    CREATE TABLE orchestration_v2_projection_runtime_requests(runtime_request_id, thread_id, status, created_at);
+    INSERT INTO orchestration_v2_projection_threads VALUES
+      ('w-run','p','Running','2026-01-01',NULL,NULL,'{}'),
+      ('w-stop','p','Stopped','2026-01-01',NULL,NULL,'{}'),
+      ('w-arch','p','Archived','2026-01-01','2026-01-02',NULL,'{}'),
+      ('c-sub','p','Child','2026-01-01',NULL,NULL,'{"lineage":{"parentThreadId":"w-run","relationshipToParent":"subagent"}}');
+    INSERT INTO orchestration_v2_projection_runs VALUES
+      ('r-1','w-run',1,'running'),
+      ('r-2','w-stop',1,'failed'),
+      ('r-3','w-arch',1,'running');
+    INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+      ('req-sub','c-sub','pending','2026-01-01');
+  `)
+  db.close()
+  await chmod(database, 0o600)
+  const first = await readT3SessionDatabase(database, false, undefined, ['w-run', 'w-stop', 'w-arch'])
+  assert.ok(first && first !== 'busy')
+  const map1 = new Map<string, string[]>()
+  for (const [writer, token] of first.attention ?? []) map1.set(writer, [...(map1.get(writer) ?? []), token])
+  assert.equal(map1.get('w-run')?.length, 1, 'subagent pending request surfaces on parent writer')
+  assert.equal(map1.get('w-stop')?.length, 1, 'failed run surfaces immediately')
+  assert.equal(map1.get('w-arch')?.length, 1, 'archived thread surfaces immediately')
+
+  // Transitioning w-run from running -> completed emits a brand-new stop token distinct from the subagent request.
+  const db2 = new DatabaseSync(database)
+  db2.exec("UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='r-1'")
+  db2.close()
+  const second = await readT3SessionDatabase(database, false, undefined, ['w-run', 'w-stop', 'w-arch'])
+  assert.ok(second && second !== 'busy')
+  const wRunTokens = (second.attention ?? []).filter(([w]) => w === 'w-run').map(([, tok]) => tok)
+  assert.equal(wRunTokens.length, 2)
+  assert.notEqual(wRunTokens[0], wRunTokens[1])
+})

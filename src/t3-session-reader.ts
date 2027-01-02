@@ -86,9 +86,10 @@ try {
       return new Set(db.prepare("PRAGMA table_info(" + name + ")").all().map(c => String(c.name)))
     }
     if (workerData.writers) {
-      // A pending child's parent is just a hint. The server must prove the originating turn
-      // against its own grants before it can notify anyone. Read no request bodies.
-      const pending = db.prepare(
+      // A pending child's parent or terminal run state is just a hint. The server must prove
+      // the originating turn against its own grants before it can notify anyone. Read no bodies.
+      const writersJson = JSON.stringify(workerData.writers)
+      const pending = hasTable('orchestration_v2_projection_runtime_requests') ? db.prepare(
         "WITH watched AS (SELECT value AS id FROM json_each(?)) " +
         "SELECT CASE WHEN q.thread_id IN watched THEN q.thread_id ELSE " +
         "json_extract(t.payload_json, '$.lineage.parentThreadId') END AS writer, q.runtime_request_id AS id " +
@@ -98,9 +99,29 @@ try {
         "json_extract(t.payload_json, '$.lineage.relationshipToParent')='subagent' " +
         "AND json_extract(t.payload_json, '$.lineage.parentThreadId') IN watched ELSE 0 END " +
         "ORDER BY q.created_at DESC, q.runtime_request_id LIMIT 256"
-      ).all(JSON.stringify(workerData.writers))
+      ).all(writersJson) : []
       const { createHash } = require('node:crypto')
       const attention = pending.map(row => [row.writer, createHash('sha256').update(row.id).digest('hex')])
+      const rCols = tableCols('orchestration_v2_projection_runs')
+      if (hasTable('orchestration_v2_projection_threads') && rCols.size > 0) {
+        const runKeyCol = rCols.has('run_id') ? 'r.run_id' : 'CAST(r.ordinal AS TEXT)'
+        const stopped = db.prepare(
+          "WITH watched AS (SELECT value AS id FROM json_each(?)) " +
+          "SELECT t.thread_id AS writer, t.archived_at AS archivedAt, t.deleted_at AS deletedAt, " +
+          "(SELECT " + runKeyCol + " FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runKey, " +
+          "(SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS runStatus " +
+          "FROM orchestration_v2_projection_threads t WHERE t.thread_id IN watched " +
+          "ORDER BY t.thread_id LIMIT 256"
+        ).all(writersJson)
+        const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'])
+        for (const row of stopped) {
+          if (row.archivedAt != null || row.deletedAt != null || terminal.has(row.runStatus)) {
+            const token = JSON.stringify(['stop', row.writer, row.runKey ?? null, row.runStatus ?? null,
+              row.archivedAt != null, row.deletedAt != null])
+            attention.push([row.writer, createHash('sha256').update(token).digest('hex')])
+          }
+        }
+      }
       parentPort.postMessage({ rows: [], more: false, attention })
       return
     }
