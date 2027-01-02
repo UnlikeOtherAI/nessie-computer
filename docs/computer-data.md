@@ -218,5 +218,11 @@ instance label) and T3's own counters for input, cache reads, cache writes and
 output, with native subagents and compaction counted apart. Input includes the
 cache counters. A counter the provider did not report is null, never zero, and a
 run whose work is only partly reported says so. No text, title, path, account or
-balance is sent. T3 returns the latest runs of a thread, so older runs can be
-missing; run ordinals show the gap.
+balance is sent. When T3 returns only recent runs, Nessie Computer can recover
+older counters from the same installation’s read-only SQLite projection. It
+checks the session and latest finished run against the authenticated response
+before reading up to 32 earlier runs per request, within the 100-run report
+limit. Repeated requests page backwards and Nessie counts a run only once.
+An unavailable projection, deleted history, a full report or a session with no
+recent finished run can leave gaps. No transcript or command history is read
+from SQLite.

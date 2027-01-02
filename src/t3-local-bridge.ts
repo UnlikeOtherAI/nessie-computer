@@ -14,6 +14,7 @@ import { t3DataDir } from './t3-connect-discovery.js'
 import { verifiedT3Runtime } from './t3-local-sessions.js'
 import { projectBridgeCatalogue, type T3BridgeCatalogue } from './t3-bridge-catalogue.js'
 import { projectBridgeSnapshot } from './t3-bridge-projection.js'
+import { createUsageHistory } from './t3-usage-history.js'
 import { projectThreadUsageDetail, type ProjectedThreadUsage } from './t3-thread-usage.js'
 import { localT3Json, LocalT3HttpError, readT3Descriptor } from './t3-code-loopback.js'
 import type { LocalCommandPolicy } from './command-policy.js'
@@ -86,7 +87,8 @@ export type LocalT3BridgeClient = {
     request: T3LocalBridgeRequest, current: () => boolean, rules: LocalCommandPolicy,
   ) => Promise<T3LocalBridgeReply>
   /** What a thread's finished runs used and its delegated children; empty when T3 no longer has the thread. */
-  usage: (environmentId: string, threadId: string, rules: LocalCommandPolicy) => Promise<ProjectedThreadUsage>
+  usage: (environmentId: string, threadId: string, rules: LocalCommandPolicy,
+    current?: () => boolean) => Promise<ProjectedThreadUsage>
   dispose: () => Promise<void>
 }
 
@@ -200,6 +202,7 @@ async function compressPayload(value: unknown): Promise<string> {
 }
 
 export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir): LocalT3BridgeClient {
+  const addHistory = createUsageHistory()
   let cachedToken: CachedToken | undefined
   let issuingToken: Promise<CachedToken> | undefined
   let cachedCatalogue: CachedCatalogue | undefined
@@ -459,14 +462,24 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
         return { id: request.id, ok: false, status: 502, code: 't3_bridge_error', error: message.slice(0, 480) }
       }
     },
-    async usage(environmentId, threadId, rules) {
+    async usage(environmentId, threadId, rules, current = () => true) {
+      const cycle = generation
       const runtime = await verifyRuntime()
       if (runtime?.environmentId !== environmentId || !await mayIssue(runtime, rules)) {
         throw new Error('T3 Code is unavailable.')
       }
       try {
-        return projectThreadUsageDetail(await authedGetJson(runtime, '/api/orchestration/threads/'
+        const recent = projectThreadUsageDetail(await authedGetJson(runtime, '/api/orchestration/threads/'
           + encodeURIComponent(threadId) + '/bounded?compactTurnItems=1&dedupeBodies=1&deferWork=1'), threadId)
+        const check = async () => {
+          await ensureCurrent(runtime)
+          if (cycle !== generation || !current()) throw new Error('Connection closed.')
+        }
+        await check()
+        if ((recent.runs.at(-1)?.ordinal ?? 0) <= recent.runs.length) return recent
+        const detail = await addHistory(runtime.file, threadId, recent)
+        await check()
+        return detail
       } catch (error) {
         if (error instanceof LocalBridgeHttpError && error.status === 404) return { runs: [], childThreads: [] }
         throw error
