@@ -36,6 +36,9 @@ test('only the first snapshot gets 30 seconds and its deadline closes the T3 HTT
     const server = createServer((req, res) => {
       if (req.url === '/.well-known/t3/environment') {
         res.end(JSON.stringify({ environmentId: envId }))
+      } else if (req.url?.includes('/usage-thread/bounded?')) {
+        res.end(JSON.stringify({ projection: { thread: { id: 'usage-thread' }, attempts: [], providerTurns: [],
+          runs: [{ id: 'retained', ordinal: 1, status: 'completed', startedAt: '2027-01-01T08:00:00.000Z' }] } }))
       } else if (req.url?.includes('/bounded?') && !hold) {
         res.end(JSON.stringify({ snapshotSequence: 1, hasMoreHistory: false, projection: {
           thread: { id: 'test-thread', title: 'Fixture' }, runs: [], runtimeRequests: [],
@@ -86,6 +89,12 @@ test('only the first snapshot gets 30 seconds and its deadline closes the T3 HTT
     assert.equal(deadlines.at(-1), 30_000)
     assert.equal((await execute({ kind: 'history_page', threadId: 'test-thread', cursor: 'earlier' })).ok, true)
     assert.equal(deadlines.at(-1), 15_000)
+
+    // A contiguous but empty run must reach history. Even a failed SQLite
+    // read (this fixture has no projection) must check the live gate again.
+    let checks = 0
+    await assert.rejects(client.usage(envId, 'usage-thread', rules, () => ++checks === 1), /Connection closed/)
+    assert.equal(checks, 2)
 
     hold = true
     const closed = new Promise<void>(resolve => { closeRead = resolve })

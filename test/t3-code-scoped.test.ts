@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs/promises'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -98,11 +100,29 @@ test('standalone T3 checks the approved repository, base and required executable
   const unknown = { executedModel: 'unknown', effort: 'unknown' }
   evidence = 'delayed'
   assert.deepEqual(await launch(next), unknown)
-  finishObservation()
   const saved = join(deps.receiptDirectory, receiptHash([teamId, next.requestKey]) + '.json')
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (JSON.parse(await readFile(saved, 'utf8')).receipt.executedModel === 'executed') break
-    await delay(10)
+  // A concurrent Windows reader can briefly prevent replacing the receipt.
+  const rename = fs.rename
+  let denied = false
+  const spy = t.mock.method(fs, 'rename', async (...args: Parameters<typeof rename>) => {
+    if (args[1] === saved && !denied) {
+      denied = true
+      throw Object.assign(new Error('Reader still open'), { code: 'EPERM' })
+    }
+    return rename(...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    finishObservation()
+    const deadline = Date.now() + 5_000
+    while (JSON.parse(await readFile(saved, 'utf8')).receipt.executedModel !== 'executed') {
+      assert.ok(Date.now() < deadline, 'the late observation must reach the original receipt')
+      await delay(25)
+    }
+    assert.equal(denied, true)
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
   }
   const reads = observationReads
   assert.deepEqual(await launch(next), { executedModel: 'executed', effort: 'medium' })

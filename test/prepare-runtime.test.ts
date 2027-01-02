@@ -11,7 +11,12 @@ import { nodeExecutableName, nodeLicensePath, prepareExecutorRuntime } from '../
 import { inspectPackagedNodeRuntime } from '../scripts/packaged-node.mjs'
 import { collectExecutorRuntimeFacts, verifyExecutorRuntime } from '../src/runtime-integrity.js'
 
-const ENTRY_POINT = fileURLToPath(new URL('../src/index.ts', import.meta.url))
+// Builderella snapshots have no .git directory. Use the packager's explicit
+// source input for these temporary layouts and check it reaches the manifest.
+const fixtureSource = {
+  entryPoint: fileURLToPath(new URL('../src/index.ts', import.meta.url)),
+  executorSourceCommit: 'a'.repeat(40),
+}
 
 test('the selected Node executes SQLite authorization and reports its own version', () => {
   assert.deepEqual(inspectPackagedNodeRuntime(process.execPath), { nodeVersion: process.versions.node })
@@ -28,7 +33,7 @@ test('missing SQLite authorization refuses preparation before replacing staged b
     const producer = new URL('../scripts/prepare-runtime.mjs', import.meta.url).href
     const result = spawnSync(process.execPath, ['--input-type=module', '-e',
       `import {prepareExecutorRuntime} from ${JSON.stringify(producer)};`
-      + `await prepareExecutorRuntime(${JSON.stringify({ entryPoint: ENTRY_POINT, outputDirectory,
+      + `await prepareExecutorRuntime(${JSON.stringify({ ...fixtureSource, outputDirectory,
         nodeLicenseContents: 'fixture license' })});`], {
       encoding: 'utf8', timeout: 30_000,
       env: { ...process.env, NODE_OPTIONS: `--require="${preload.replaceAll('\\', '/')}"` },
@@ -47,13 +52,14 @@ test('the shared preparation writes the exact runtime layout both supervisors ve
   const directory = await mkdtemp(join(tmpdir(), 'nessie-prepare-'))
   try {
     const prepared = await prepareExecutorRuntime({
-      entryPoint: ENTRY_POINT,
+      ...fixtureSource,
       nodeLicenseContents: Buffer.from('node license'),
       outputDirectory: join(directory, 'executor-runtime'),
     })
 
     const manifest = JSON.parse(await readFile(prepared.manifestPath, 'utf8')) as Record<string, unknown>
     assert.equal(manifest.format, 1)
+    assert.equal(manifest.executorSourceCommit, fixtureSource.executorSourceCommit)
     assert.equal(manifest.nodeVersion, process.versions.node)
     assert.equal(manifest.nodeExecutable, nodeExecutableName(process.platform))
     assert.equal(manifest.nodeSha256, await digest(prepared.nodePath))
@@ -112,7 +118,7 @@ test('the Windows layout ships nessie-executor-runtime.exe and the licence insta
     assert.equal(nodeLicensePath(nodeExecutablePath, 'win32'), join(nodeHome, 'LICENSE'))
 
     const prepared = await prepareExecutorRuntime({
-      entryPoint: ENTRY_POINT,
+      ...fixtureSource,
       nativeHelperPath: helperSourcePath,
       nodeExecutablePath,
       outputDirectory: join(directory, 'executor-runtime'),
@@ -151,7 +157,7 @@ test('the POSIX layout reads the licence one directory above the Node binary', a
     assert.equal(nodeLicensePath(nodeExecutablePath, 'linux'), join(directory, 'nodejs', 'LICENSE'))
 
     const prepared = await prepareExecutorRuntime({
-      entryPoint: ENTRY_POINT,
+      ...fixtureSource,
       nodeExecutablePath,
       outputDirectory: join(directory, 'executor-runtime'),
       platform: 'linux',
@@ -178,7 +184,7 @@ test('a Node install with no licence beside it stops the build', async () => {
 
     await assert.rejects(
       prepareExecutorRuntime({
-        entryPoint: ENTRY_POINT,
+        ...fixtureSource,
         nodeExecutablePath,
         outputDirectory: join(directory, 'executor-runtime'),
         platform: 'win32',
@@ -198,7 +204,7 @@ test('an installer-facing caller can provide the official licence when Node omit
     await copyFile(process.execPath, nodeExecutablePath)
 
     const prepared = await prepareExecutorRuntime({
-      entryPoint: ENTRY_POINT,
+      ...fixtureSource,
       nodeExecutablePath,
       nodeLicenseContents: Buffer.from('official node license'),
       outputDirectory: join(directory, 'executor-runtime'),

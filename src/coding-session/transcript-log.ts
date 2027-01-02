@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -44,15 +45,19 @@ export const eventTranscript = (body: CodingEventBody): TranscriptDraft[] => {
 export const openTranscript = async (
   dir: string, changed: () => void, failed: (error: unknown) => void,
 ) => {
-  const handle = await open(pathOf(dir), 'a+', 0o600)
+  // Windows append handles cannot truncate a torn line. The sole writer
+  // appends at the last complete byte and can roll back a short write.
+  const handle = await open(pathOf(dir), constants.O_CREAT | constants.O_RDWR, 0o600)
   let seq = 0
-  let offset = (await handle.stat()).size
+  let offset: number
   let pending = Promise.resolve()
   try {
+    offset = (await handle.stat()).size
     // Complete lines fit one window. The window may also contain a torn final write.
     const start = Math.max(0, offset - 2 * READ_BYTES)
     const bytes = Buffer.alloc(offset - start)
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, start)
+    if (bytesRead !== bytes.length) throw new Error('Incomplete transcript tail read')
     const end = bytes.subarray(0, bytesRead).lastIndexOf(10)
     if (end >= 0) {
       const prev = bytes.lastIndexOf(10, end - 1)
@@ -76,7 +81,7 @@ export const openTranscript = async (
           const event = ExecutorTranscriptEventSchema.parse({ seq: seq + 1, at, entry })
           const line = Buffer.from(JSON.stringify(event) + '\n')
           try {
-            const { bytesWritten } = await handle.write(line)
+            const { bytesWritten } = await handle.write(line, 0, line.length, offset)
             if (bytesWritten !== line.length) throw new Error('Incomplete transcript write')
           } catch (error) {
             await handle.truncate(offset)

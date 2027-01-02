@@ -127,7 +127,9 @@ It confines files to the discovered provider history root, checks native IDs and
 ownership where supported, and handles Windows long-path prefixes without widening
 that root. Transcripts pass through the existing secret/path projection. Managed
 history reads the projected log independently; it never advances the agent cursor
-or starts a host. Native history remains on the computer. Conversation writers explicitly negotiate conversationVersion=1 before the API
+or starts a host. When a managed session host reopens its transcript after an
+interruption, it removes any unfinished final line and resumes after the last
+complete event. Native history remains on the computer. Conversation writers explicitly negotiate conversationVersion=1 before the API
 offers human actions; older strict relays keep the original requests-only response.
 Browser conversation reads opt in with view?conversation=1 and include the
 receiving executor label; original view reads retain their strict screen-only
@@ -218,5 +220,13 @@ instance label) and T3's own counters for input, cache reads, cache writes and
 output, with native subagents and compaction counted apart. Input includes the
 cache counters. A counter the provider did not report is null, never zero, and a
 run whose work is only partly reported says so. No text, title, path, account or
-balance is sent. T3 returns the latest runs of a thread, so older runs can be
-missing; run ordinals show the gap.
+balance is sent. When T3 returns only recent runs, Nessie Computer can recover
+older counters from the same installation’s read-only SQLite projection. It
+checks the session and latest finished run against the authenticated response
+before reading up to 32 runs per request, within the 100-run report limit.
+A run listed without its attempts can be filled in place, even on a full
+report, when its ID, number and status still match. Repeated requests page
+backwards and Nessie counts a run only once.
+Deleted history, an unavailable projection, oversized runs or a session
+with no recent finished run can leave gaps. A full report leaves no room for
+additional runs. No transcript or command history is read from SQLite.

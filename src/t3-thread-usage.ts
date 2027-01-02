@@ -120,8 +120,8 @@ function extractChildThreads(rawSubagents: readonly unknown[], selfThreadId: str
 
 /**
  * The usage of a thread's finished runs and any app-owned delegated child
- * threads from T3's own thread snapshot. T3 returns every provider turn of the
- * runs it includes, so a run here is whole.
+ * threads from T3's own thread snapshot. A bounded snapshot can retain
+ * a run for its todo list while omitting that run's attempts and turns.
  */
 export function projectThreadUsageDetail(raw: unknown, threadId: string): ProjectedThreadUsage {
   const { projection } = snapshot.parse(raw)

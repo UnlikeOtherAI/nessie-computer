@@ -41,7 +41,7 @@ export function createT3ThreadUsageHeartbeat(
       for (const threadId of new Set(request.threadIds)) {
         if (!current()) return
         // One unreadable thread is left out and asked for again; the others still answer.
-        const detail = await client.usage(request.environmentId, threadId, rules).catch(() => undefined)
+        const detail = await client.usage(request.environmentId, threadId, rules, current).catch(() => undefined)
         if (detail) {
           threads.push({
             threadId, runs: detail.runs,
