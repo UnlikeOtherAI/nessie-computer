@@ -475,9 +475,7 @@ export function createLocalT3BridgeClient(directoryOf: () => string = t3DataDir)
           await ensureCurrent(runtime)
           if (cycle !== generation || !current()) throw new Error('Connection closed.')
         }
-        await check()
-        if ((recent.runs.at(-1)?.ordinal ?? 0) <= recent.runs.length) return recent
-        const detail = await addHistory(runtime.file, threadId, recent)
+        const detail = await addHistory(runtime.file, threadId, recent, check)
         await check()
         return detail
       } catch (error) {

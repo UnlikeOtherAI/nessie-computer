@@ -221,8 +221,10 @@ run whose work is only partly reported says so. No text, title, path, account or
 balance is sent. When T3 returns only recent runs, Nessie Computer can recover
 older counters from the same installation’s read-only SQLite projection. It
 checks the session and latest finished run against the authenticated response
-before reading up to 32 earlier runs per request, within the 100-run report
-limit. Repeated requests page backwards and Nessie counts a run only once.
-An unavailable projection, deleted history, a full report or a session with no
-recent finished run can leave gaps. No transcript or command history is read
-from SQLite.
+before reading up to 32 runs per request, within the 100-run report limit.
+A run listed without its attempts can be filled in place, even on a full
+report, when its ID, number and status still match. Repeated requests page
+backwards and Nessie counts a run only once.
+Deleted history, an unavailable projection, oversized runs or a session
+with no recent finished run can leave gaps. A full report leaves no room for
+additional runs. No transcript or command history is read from SQLite.

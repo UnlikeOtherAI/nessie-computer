@@ -12,10 +12,23 @@ const completedAt = '2027-01-01T08:03:00.000Z'
 const snapshot = (...ordinals: number[]) => projectThreadUsageDetail({ projection: {
   thread: { id: 'ticket' }, runs: ordinals.map(ordinal => ({
     id: 'r' + ordinal, ordinal, status: 'completed', startedAt, completedAt,
-  })), attempts: [], providerTurns: [], subagents: [{ origin: 'app_owned', childThreadId: 'review' }],
+  })),
+  attempts: ordinals.map(i => ({ id: 'live-' + i, runId: 'r' + i, attemptOrdinal: 1 })),
+  providerTurns: ordinals.map(i => ({ id: 'turn-' + i, runAttemptId: 'live-' + i,
+    turnTokenUsage: { usageStatus: 'complete', inputTokens: 9, outputTokens: 1 } })),
+  subagents: [{ origin: 'app_owned', childThreadId: 'review' }],
 } }, 'ticket')
 
-async function fixture(t: TestContext, first: number, last: number) {
+function retained(ordinal: number, ...live: number[]) {
+  const recent = snapshot(...live)
+  const owner = projectThreadUsageDetail({ projection: {
+    thread: { id: 'ticket' }, runs: [{ id: 'r' + ordinal, ordinal, status: 'completed', startedAt, completedAt }],
+    attempts: [], providerTurns: [],
+  } }, 'ticket')
+  return { ...recent, runs: [...owner.runs, ...recent.runs].sort((a, b) => a.ordinal - b.ordinal) }
+}
+
+async function fixture(t: TestContext, first: number, last: number, owner = 22) {
   const dir = await mkdtemp(join(tmpdir(), 't3-usage-'))
   const file = join(dir, 'statev2.sqlite')
   const db = new DatabaseSync(file)
@@ -35,14 +48,15 @@ async function fixture(t: TestContext, first: number, last: number) {
       thread_id TEXT, payload_json TEXT);
     INSERT INTO orchestration_v2_projection_threads VALUES ('ticket', NULL);
     INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', 'ticket', '{"driver":"codex"}');
-    INSERT INTO orchestration_v2_projection_run_attempts VALUES ('a','ticket','r22',1),('b','other','r22',2);
+    INSERT INTO orchestration_v2_projection_run_attempts VALUES
+      ('a','ticket','r${owner}',1),('b','other','r${owner}',2);
   `)
   const run = db.prepare('INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)')
   const payload = JSON.stringify({ startedAt, modelSelection: { options: [{ id: 'effort', value: 'high' }] },
     message: 'private' })
   for (let i = first; i <= last; i++) run.run('r' + i, 'ticket', i, 'p', 'completed', completedAt, payload)
   run.run('foreign', 'other', 2, 'p', 'completed', completedAt, payload)
-  run.run('active', 'ticket', 3, 'p', 'running', null, payload)
+  run.run('active', 'ticket', last + 1, 'p', 'running', null, payload)
   const turn = db.prepare('INSERT INTO orchestration_v2_projection_provider_turns VALUES (?,?,?,?,?,?)')
   const tokens = JSON.stringify({ model: 'm', turnTokenUsage: { inputTokens: 100, cachedInputTokens: 40,
     outputTokens: 7, usageStatus: 'complete', text: 'private' } })
@@ -92,4 +106,43 @@ test('pages backwards without evicting recent runs and safely replays after rest
   assert.deepEqual(first.runs.slice(10), recent.runs)
   assert.equal((await read(file, 'ticket', recent)).runs[0]?.ordinal, 36)
   assert.deepEqual(await createUsageHistory()(file, 'ticket', recent), first)
+})
+
+test('a retained todo owner can be enriched without duplicating it or replacing live counters', async t => {
+  const { file, db } = await fixture(t, 5, 26, 5)
+  const recent = retained(5, 24, 25, 26)
+  assert.equal(recent.runs[0]?.coverage, 'unavailable')
+  const read = createUsageHistory()
+  const result = await read(file, 'ticket', recent)
+  assert.deepEqual(result.runs.map(r => r.ordinal), Array.from({ length: 22 }, (_, i) => i + 5))
+  assert.equal(result.runs[0]?.inputTokens, 200)
+  assert.deepEqual(result.runs.slice(-3), recent.runs.slice(-3))
+  db.exec("UPDATE orchestration_v2_projection_runs SET run_id='different' WHERE ordinal=5")
+  const changed = await read(file, 'ticket', recent)
+  assert.deepEqual(changed.runs.filter(r => r.ordinal === 5), [recent.runs[0]])
+})
+
+test('contiguous ordinals, a retained anchor and a full report still allow in-place recovery', async t => {
+  const { file } = await fixture(t, 1, 100, 1)
+  for (const live of [[2, 3, 4], [], Array.from({ length: 99 }, (_, i) => i + 2)]) {
+    const recent = retained(1, ...live)
+    const result = await createUsageHistory()(file, 'ticket', recent)
+    assert.equal(result.runs[0]?.inputTokens, 200)
+    assert.deepEqual(result.runs.slice(1), recent.runs.slice(1))
+  }
+})
+
+test('a single oversized run cannot truncate its counters or strand older runs', async t => {
+  const { file, db } = await fixture(t, 22, 25)
+  db.exec(`
+    INSERT INTO orchestration_v2_projection_run_attempts
+    WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n<513)
+    SELECT 'many-' || n, 'ticket', 'r23', n FROM nums;
+  `)
+  const read = createUsageHistory()
+  const recent = snapshot(24, 25)
+  assert.deepEqual(await read(file, 'ticket', recent), recent)
+  const next = await read(file, 'ticket', recent)
+  assert.deepEqual(next.runs.map(r => r.ordinal), [22, 24, 25])
+  assert.equal(next.runs[0]?.inputTokens, 200)
 })
