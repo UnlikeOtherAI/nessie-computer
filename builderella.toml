@@ -62,7 +62,7 @@ steps = [
 [recipes.verify]
 description = "Full public workspace verification gate: build, lint, typecheck, and test"
 hosts = ["any"]
-requires = ["node>=24", "pnpm"]
+requires = ["node>=24", "pnpm", "cargo"]
 cpu = 2
 memory = "10GiB"
 disk = "8GiB"
@@ -73,5 +73,7 @@ caches = [
 ]
 steps = [
   { name = "install", run = "pnpm install --frozen-lockfile" },
-  { name = "verify", kind = "test", needs = ["install"], run = "pnpm run verify" },
+  # Windows source tests run Node beside the Debug helper for real ACL and process checks.
+  { name = "test-runtime", needs = ["install"], run = ["node", "-e", "if (process.platform === 'win32') require('node:child_process').execFileSync('cargo', ['build', '--locked', '--manifest-path', 'native/Cargo.toml', '--jobs', '2'], {stdio: 'inherit'})"] },
+  { name = "verify", kind = "test", needs = ["test-runtime"], run = "pnpm run verify" },
 ]
